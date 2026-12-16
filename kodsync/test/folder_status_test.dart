@@ -1,0 +1,315 @@
+import 'dart:async';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/testing.dart'
+    show MemorySecretStore, MemorySyncStateStore;
+import 'package:test/test.dart';
+
+import 'support/folder_group.dart';
+
+import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
+
+import 'support/memory_feed_archive.dart';
+
+// Every device here points at an unresolvable server. A folder pool that
+// reached for it would fail, so each assertion below also proves that no call
+// on a folder pool went to the server.
+Kodsync _liveDevice(String name, int seed, MemoryFolderStore folder) => Kodsync(
+  folder: FolderMode(store: folder, archive: MemoryFeedArchive()),
+  config: SyncConfig(
+    appId: folderTestApp,
+    server: Uri.parse('https://sync.invalid'),
+    client: 'notes/1',
+    platform: 'test',
+    deviceName: name,
+  ),
+  secrets: MemorySecretStore(),
+  state: MemorySyncStateStore(),
+  random: Random(seed),
+  sleep: (d) => Future<void>.delayed(d),
+);
+
+/// A folder whose wrap writes fail while [failWraps] is set, as a provider
+/// that drops the owner's rotation would. The removal entry lands before the
+/// rotation, so the chain is left with a rotation due.
+class _WrapFailingStore extends MemoryFolderStore {
+  bool failWraps = false;
+
+  @override
+  Future<bool> writeOnce(String path, Uint8List bytes) async {
+    if (failWraps && path.startsWith('wraps/')) {
+      throw StateError('the provider dropped the wrap');
+    }
+    return super.writeOnce(path, bytes);
+  }
+}
+
+void main() {
+  group('status on a folder pool', () {
+    test('lists the chain members with the owner verified', () async {
+      final g = await folderGroup(3);
+      final s = await g.owner.status();
+      final ids = {for (final m in s.members) m.id};
+      expect(ids, {for (final d in g.devices) d.device.id});
+      final self = s.members.singleWhere((m) => m.isThisDevice);
+      expect(self.id, g.owner.device.id);
+      expect(s.members.every((m) => m.verified), isTrue);
+      expect(s.members.every((m) => m.status == 'active'), isTrue);
+      expect(s.singleActiveDevice, isFalse);
+      expect(s.currentEpoch, 1);
+      expect(s.protocol, isNonNegative);
+    });
+
+    test('reports no server fields and the folder read caps', () async {
+      final g = await folderGroup(2);
+      final s = await g.owner.status();
+      expect(s.serverWarnings, isEmpty);
+      expect(s.notices, isEmpty);
+      expect(s.limits, isNull);
+      expect(s.bytes, greaterThan(0));
+      expect(s.recordCount, greaterThanOrEqualTo(0));
+      expect(s.refusals, isEmpty);
+      expect(s.silentMembers, isEmpty);
+    });
+
+    test(
+      'lastFullSync is null until a sync reads the folder to its end',
+      () async {
+        final g = await folderGroup(2);
+        final owner = g.owner;
+        expect((await owner.status()).lastFullSync, isNull);
+        await owner.sync(g.ownerAdapter);
+        final synced = (await owner.status()).lastFullSync;
+        expect(synced, isNotNull);
+        expect(DateTime.now().difference(synced!).inMinutes.abs(), lessThan(5));
+      },
+    );
+
+    test('reports a refused feed entry from the folder read', () async {
+      final g = await folderGroup(2);
+      final member = g.devices[1].device.id;
+      g.folder.files['feeds/$member/bad\u0001.seg'] = Uint8List(4);
+      final s = await g.owner.status();
+      expect(
+        s.refusals.where(
+          (r) => r.kind == FolderRefusalKind.malformed && r.deviceId == member,
+        ),
+        isNotEmpty,
+      );
+    });
+
+    test('a sync refuses a feed directory with an unsafe name and still '
+        'applies the rest', () async {
+      final g = await folderGroup(2);
+      g.folder.files['feeds/evil\u0001dir/0.seg'] = Uint8List(4);
+      g.adapters[1].put('notes', 'n1', 'v1', modifiedMs: 1);
+      await g.devices[1].sync(g.adapters[1]);
+
+      final report = await g.owner.sync(g.ownerAdapter);
+
+      expect(
+        report.refusals.where(
+          (r) => r.kind == FolderRefusalKind.malformed && r.deviceId == null,
+        ),
+        hasLength(1),
+      );
+      expect(report.pulled, 1);
+    });
+
+    test(
+      'a sync skips an unparseable segment when it checks for a delete',
+      () async {
+        final g = await folderGroup(2);
+        final member = g.devices[1].device.id;
+        g.folder.files['feeds/$member/77.seg'] = Uint8List.fromList([1, 2, 3]);
+
+        final report = await g.owner.sync(g.ownerAdapter);
+
+        expect(g.owner.pool, isNotNull);
+        expect(
+          report.refusals.map((r) => r.kind),
+          isNot(contains(FolderRefusalKind.emptied)),
+        );
+      },
+    );
+
+    test(
+      'reports an active member with no accepted segment as silent',
+      () async {
+        final g = await folderGroup(2);
+        final member = g.devices[1].device.id;
+        g.folder.files.removeWhere((k, _) => k.startsWith('feeds/$member/'));
+        final s = await g.owner.status();
+        expect(s.silentMembers, contains(member));
+      },
+    );
+
+    test('reports writes held while a removal rotation is due', () async {
+      final store = _WrapFailingStore();
+      final g = await folderGroup(3, folder: store);
+      final removed = g.devices[2].device.id;
+      store.failWraps = true;
+      await expectLater(g.owner.removeDevice(removed), throwsStateError);
+      final held = await g.devices[1].status();
+      expect(held.rotationDue, isTrue);
+      expect(held.writesHeld, isTrue);
+      expect(
+        held.members.singleWhere((m) => m.id == removed).status,
+        'removed',
+      );
+
+      store.failWraps = false;
+      await g.owner.sync(g.ownerAdapter);
+      final landed = await g.devices[1].status();
+      expect(landed.rotationDue, isFalse);
+      expect(landed.writesHeld, isFalse);
+    });
+
+    test(
+      'reports a recovery the folder holds, and none once there is none',
+      () async {
+        final g = await folderGroup(2);
+        expect((await g.owner.status()).recoveryAttempt, isNull);
+        final recoverer = _liveDevice('recoverer', 77, g.folder);
+        await recoverer.open();
+        await recoverer.recover(
+          poolId: g.poolId,
+          words: g.wordsText,
+          folder: FolderMode(store: g.folder, archive: MemoryFeedArchive()),
+        );
+        final attempt = (await g.owner.status()).recoveryAttempt;
+        expect(attempt, isNotNull);
+        expect(attempt!.deviceId, recoverer.device.id);
+        expect(attempt.completesAt.isAfter(attempt.startedAt), isTrue);
+      },
+    );
+  });
+
+  group('other public calls on a folder pool', () {
+    test('checkRecoveryWords accepts the pool kit and refuses another', () async {
+      final g = await folderGroup(2);
+      // Another seed: the same seed would make the same kit and the same words.
+      final other = await folderGroup(1, seed: 9);
+      expect(await g.owner.checkRecoveryWords(g.wordsText), isTrue);
+      expect(await g.owner.checkRecoveryWords(other.wordsText), isFalse);
+    });
+
+    test(
+      'checkRecoveryWords refuses text that is not a recovery phrase',
+      () async {
+        final g = await folderGroup(2);
+        expect(
+          await g.owner.checkRecoveryWords('not a recovery phrase'),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'leavePool forgets the pool and the owner lists the device as removed',
+      () async {
+        final g = await folderGroup(3);
+        final leaver = g.devices[1];
+        await leaver.leavePool(adapter: g.adapters[1]);
+        await expectLater(leaver.status(), throwsA(isA<NotInPoolException>()));
+        final s = await g.owner.status();
+        expect(
+          s.members.singleWhere((m) => m.id == leaver.device.id).status,
+          'removed',
+        );
+      },
+    );
+
+    test('changes reports a resync, then the record a member writes', () async {
+      // The owner polls on real timers: the group's devices sleep without
+      // waiting, and a poll loop that never yields to timers would starve.
+      final g = await folderGroup(
+        2,
+        ownerSleep: (d) => Future<void>.delayed(d),
+      );
+      final seen = <PoolChange>[];
+      final listened = g.owner
+          .changes(pollEvery: const Duration(milliseconds: 1))
+          .listen(seen.add);
+      addTearDown(listened.cancel);
+      await _settle(() => seen.isNotEmpty, 'the first resync');
+      g.adapters[1].put('notes', 'n-poll', 'v-poll', modifiedMs: 3);
+      await g.devices[1].sync(g.adapters[1]);
+      await _settle(
+        () => seen.any((c) => c.kind == PoolChangeKind.records),
+        'a records change',
+      );
+      expect(seen.first.kind, PoolChangeKind.resync);
+    });
+
+    test('changes reports a membership change, then keeps polling past an '
+        'unreadable folder', () async {
+      final store = _CountingFolder();
+      final g = await folderGroup(
+        2,
+        folder: store,
+        ownerSleep: (d) => Future<void>.delayed(d),
+      );
+      final seen = <PoolChange>[];
+      final errors = <Object>[];
+      final first = store.feedListings;
+      final listened = g.owner
+          .changes(pollEvery: const Duration(milliseconds: 1))
+          .listen(seen.add, onError: errors.add);
+      addTearDown(listened.cancel);
+      // Two listings mean the baseline read is done.
+      await _settle(() => store.feedListings >= first + 2, 'the baseline');
+      await g.owner.removeDevice(g.devices[1].device.id);
+      await _settle(
+        () => seen.any((c) => c.kind == PoolChangeKind.membership),
+        'a membership change',
+      );
+
+      final saved = Map.of(store.files);
+      store.files.clear();
+      await _settle(() => errors.isNotEmpty, 'an error for the emptied folder');
+      expect(errors.first, isA<KodsyncException>());
+      store.files.addAll(saved);
+      final seenBefore = seen.length;
+      g.ownerAdapter.put('notes', 'n-after', 'v', modifiedMs: 9);
+      await g.owner.sync(g.ownerAdapter);
+      await _settle(() => seen.length > seenBefore, 'polling to go on');
+    });
+
+    test('changes reports a deleted pool and ends', () async {
+      final g = await folderGroup(
+        1,
+        ownerSleep: (d) => Future<void>.delayed(d),
+      );
+      final errors = <Object>[];
+      final done = Completer<void>();
+      final listened = g.owner
+          .changes(pollEvery: const Duration(milliseconds: 1))
+          .listen((_) {}, onError: errors.add, onDone: done.complete);
+      addTearDown(listened.cancel);
+      await g.owner.deletePool();
+      await done.future.timeout(const Duration(seconds: 20));
+      expect(errors.last, isA<NotInPoolException>());
+    });
+  });
+}
+
+Future<void> _settle(bool Function() done, String what) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 20));
+  while (!done()) {
+    if (DateTime.now().isAfter(deadline)) fail('timed out waiting for $what');
+    await Future<void>.delayed(const Duration(milliseconds: 2));
+  }
+}
+
+class _CountingFolder extends MemoryFolderStore {
+  int feedListings = 0;
+
+  @override
+  Future<List<String>> list(String dir) {
+    if (dir == 'feeds') feedListings++;
+    return super.list(dir);
+  }
+}

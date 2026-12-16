@@ -1,0 +1,130 @@
+name: OpenSSL binaries
+
+# Builds the OpenSSL that the package's build hook bundles into apps, one file
+# per target, with tool/openssl/build.sh. Run by hand on main, it publishes the
+# files as the GitHub release named in kodsync/hook/openssl_assets.dart and
+# prints the SHA-256 table to paste into that file. A release that already
+# exists is never overwritten: bump the release suffix to publish a rebuild.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - tool/openssl/**
+      - kodsync/hook/**
+      - .github/workflows/openssl.yml
+
+permissions:
+  contents: read
+
+env:
+  DART_VERSION: 3.14.0
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: macos-arm64, runner: macos-latest, run: true }
+          - { target: macos-x64, runner: macos-latest }
+          - { target: ios-arm64, runner: macos-latest }
+          - { target: iossim-arm64, runner: macos-latest }
+          - { target: iossim-x64, runner: macos-latest }
+          - { target: android-arm64, runner: ubuntu-latest }
+          - { target: android-arm, runner: ubuntu-latest }
+          - { target: android-x64, runner: ubuntu-latest }
+          - { target: linux-x64, runner: ubuntu-latest, run: true }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm, run: true }
+          - { target: windows-x64, runner: ubuntu-latest }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install mingw-w64
+        if: matrix.target == 'windows-x64'
+        run: sudo apt-get install --yes --no-install-recommends gcc-mingw-w64-x86-64
+      - name: Build
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET" == android-* ]]; then
+            export ANDROID_NDK_ROOT="$ANDROID_NDK_LATEST_HOME"
+          fi
+          tool/openssl/build.sh "$TARGET" "dist/$TARGET"
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        if: matrix.run
+        with:
+          sdk: ${{ env.DART_VERSION }}
+      # A target the runner can execute loads the file through the build hook,
+      # so a library the loader cannot find or use fails before it is published.
+      - name: Load through the build hook
+        if: matrix.run
+        run: tool/openssl/probe.sh "$GITHUB_WORKSPACE/dist"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: dist/${{ matrix.target }}/*
+          if-no-files-found: error
+
+  # The Windows file is cross-built; this loads it on Windows before publishing.
+  windows-load:
+    needs: build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          sdk: ${{ env.DART_VERSION }}
+      - name: Fetch the Windows build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh run download "$GITHUB_RUN_ID" --name windows-x64 --dir dist/windows-x64
+      - name: Load through the build hook
+        run: tool/openssl/probe.sh "$GITHUB_WORKSPACE/dist"
+
+  publish:
+    needs: [build, windows-load]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Publish the release and print the pin table
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          release=$(sed -n "s/^const String kOpenSslRelease = '\(.*\)';/\1/p" kodsync/hook/openssl_assets.dart)
+          gh run download "$GITHUB_RUN_ID" --dir dist
+          mkdir upload
+          {
+            echo '```dart'
+            echo 'const Map<String, String> kOpenSslAssets = {'
+            for dir in dist/*/; do
+              target=$(basename "$dir")
+              file=$(find "$dir" -type f | head -n 1)
+              cp "$file" "upload/$target-$(basename "$file")"
+              echo "  '$target': '$(sha256sum "$file" | cut -d' ' -f1)',"
+            done
+            echo '};'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          (cd upload && sha256sum -- * > SHA256SUMS)
+          curl --fail --silent --show-error --location --output upload/OPENSSL-LICENSE.txt \
+            https://raw.githubusercontent.com/openssl/openssl/openssl-4.1.1/LICENSE.txt
+          gh release create "$release" upload/* --title "OpenSSL for kodsync ($release)" \
+            --notes "OpenSSL built unmodified from its release tarball by tool/openssl/build.sh, one library per target, for the kodsync build hook. OpenSSL is under the Apache License 2.0 (OPENSSL-LICENSE.txt)."

@@ -1,0 +1,98 @@
+# Quickstart
+
+One page to a working sync between two devices. The rest is in [integration.md](integration.md).
+
+## 1. Run a server
+
+With Docker:
+
+```sh
+tool/serve.sh
+```
+
+This starts the server behind an nginx TLS proxy and waits until `/healthz` answers on the proxy's loopback port. The proxy serves only TLS 1.3 with ML-KEM-1024 and needs an ML-DSA-87 certificate in `server/secrets/tls` (`fullchain.pem`, `privkey.pem`); [server/README.md](../server/README.md#tls-proxy) shows how to make one. The app must trust the CA that signed it (`trustAnchorsPem` in [integration.md](integration.md#openssl-and-trust-anchors)). The first build takes several minutes. Pool creation is closed by default, and the image binds a non-loopback address, so the server refuses `KODSYNC_OPEN_POOL_CREATION=true` there: anyone on the network could fill the pool count. To create pools on this stack, set `KODSYNC_ENTITLEMENT_KEYS` and `KODSYNC_PUBLIC_ORIGIN` and have the app's backend mint entitlement tokens ([integration.md](integration.md#entitlement-gate)). To try the library first, use the development server below.
+
+Without Docker, for development:
+
+```sh
+tool/dev-server.sh
+```
+
+It listens on `http://127.0.0.1:8080` with pool creation open and a scratch database that is removed on exit. Clients accept plain `http` for loopback hosts only.
+
+From a release, without building: each tag's GitHub release carries `kodsync-server-<tag>.tar.gz`.
+
+```sh
+gunzip -c kodsync-server-v1.0.0.tar.gz | docker load
+docker run -p 127.0.0.1:8080:8080 -v kodsync-data:/data \
+  -e KODSYNC_PUBLIC_ORIGIN=https://sync.example.com \
+  kodsync:v1.0.0
+```
+
+The image serves plain HTTP on port 8080. Put a TLS proxy in front of it, as the compose file does, or reach it only from the same host. The command publishes the port on loopback only. Pool creation is closed and answers `403 pool_creation_closed` until `KODSYNC_ENTITLEMENT_KEYS` is set.
+
+The settings a public server needs, TLS and backups are in [server/README.md](../server/README.md#settings).
+
+## 2. Add the package
+
+In the app's `pubspec.yaml`, depend on a release tag of this repository:
+
+```yaml
+dependencies:
+  kodsync:
+    git:
+      url: https://github.com/kodsama/Kodsync.git
+      path: kodsync
+      ref: v1.0.0
+```
+
+`pubspec.lock` pins the commit. To upgrade, change `ref` to a newer tag and read `CHANGELOG.md`.
+
+The package bundles OpenSSL 4.1.1 into the app through its build hook; nothing to install ([integration.md](integration.md#openssl-and-trust-anchors)).
+
+Wire a `Kodsync` once at start up, as [integration.md](integration.md#wiring) shows, with `server` set to the origin of the server from step 1.
+
+## 3. Create a pool
+
+On the first device:
+
+```dart
+await sync.open();
+final kit = await sync.createPool();
+// Show kit.words once. Every device you add shows the same two-word keyword.
+```
+
+## 4. Add a second device
+
+On the new device, `joinPool` opens the offer, waits for a member to approve it and asks the person for the six digits:
+
+```dart
+final membership = await sync.joinPool(
+  adapter: adapter,
+  showQr: (qrText) => showQrScreen(qrText), // keep it on screen until joinPool returns
+  askDigits: () => askForSixDigits(), // null if the person gives up
+);
+```
+
+It returns the new membership, or null when the person gave up, the offer expired or `cancelled` said so. Any error cancels the offer and is rethrown. `DigitsMismatchException` means the digits differed, so the device did not join.
+
+On the device already in the pool, scan the QR and call `addDevice`:
+
+```dart
+final joined = await sync.addDevice(
+  scannedText,
+  showDigits: (digits) => showDigitsScreen(digits), // the person compares them with the new device
+);
+```
+
+It returns true once the new device is a member. `OfferExpiredException`, `OfferTakenException` and `AlreadyInPoolException` pass through for the app to show.
+
+Both devices show the same six digits. The person types them on the new device, and a wrong entry never joins. The step-by-step calls behind these two, for apps that show the keyword or need more control, are in [integration.md](integration.md). Most apps need only `joinPool` and `addDevice`.
+
+## 5. Sync
+
+```dart
+await sync.sync(adapter); // push local changes, then pull remote ones
+```
+
+Run it when the app starts, after local writes, and when the app returns to the foreground. [integration.md](integration.md#when-to-run-sync) covers the rest, including the screens the person must see.

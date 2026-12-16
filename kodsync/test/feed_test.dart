@@ -1,0 +1,1752 @@
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:kodsync/kodsync.dart' show FolderRefusalKind;
+import 'package:kodsync/src/adapter.dart';
+import 'package:kodsync/src/chain.dart';
+import 'package:kodsync/src/codec.dart';
+import 'package:kodsync/src/crypto.dart';
+import 'package:kodsync/src/errors.dart';
+import 'package:kodsync/src/feed.dart';
+import 'package:kodsync/src/feed_state.dart';
+import 'package:kodsync/src/pool_keys.dart';
+import 'package:kodsync/src/wrap.dart';
+import 'package:test/test.dart';
+
+import 'support/memory_feed_archive.dart';
+
+const _app = 'notes';
+const _pool = 'K7M2XD4RTPV9QW3H';
+// Device ids are 16 random bytes in base64url; readable prefixes keep the
+// tests legible while passing the id check.
+const _owner = 'OWNERAAAAAAAAAAAAAAAAA';
+const _bob = 'BOBAAAAAAAAAAAAAAAAAAA';
+const _carol = 'CAROLAAAAAAAAAAAAAAAAA';
+const _dave = 'DAVEAAAAAAAAAAAAAAAAAA';
+const _erin = 'ERINAAAAAAAAAAAAAAAAAA';
+
+final Random _rnd = Random(11);
+
+SignKey _key(int seedByte) =>
+    SignKey.fromSeed(Uint8List.fromList(List.filled(32, seedByte)));
+
+// Feed tests never open a wrap, so a fixed naming key is enough here.
+PoolKeys _poolKeys() => PoolKeys(
+  app: _app,
+  poolId: _pool,
+  naming: Uint8List(kNamingBytes),
+  epochs: {1: Uint8List.fromList(List.filled(64, 5))},
+);
+
+Uint8List _zeros(int n) => Uint8List(n);
+
+/// Appends chain entries the way a member would: each names the hash of the
+/// entry before it.
+class _Chain {
+  Uint8List head = ChainHead.zeroHash;
+  int seq = 0;
+
+  Future<Uint8List> add({
+    required ChainKind kind,
+    required String actor,
+    required Uint8List payload,
+    required SignKey signer,
+  }) async {
+    final raw = await buildChainEntry(
+      app: _app,
+      poolId: _pool,
+      seq: seq,
+      prev: head,
+      kind: kind,
+      actor: actor,
+      payload: payload,
+      signer: signer,
+      random: _rnd,
+    );
+    head = await ChainEntry.parse(raw).hash();
+    seq++;
+    return raw;
+  }
+}
+
+Future<Uint8List> _segment({
+  required String device,
+  required SignKey signer,
+  required int seq,
+  required Uint8List prev,
+  required List<FeedEntry> entries,
+}) => buildSegment(
+  app: _app,
+  poolId: _pool,
+  deviceId: device,
+  seq: seq,
+  prev: prev,
+  entries: entries,
+  signer: signer,
+  random: _rnd,
+);
+
+FeedEntry _chainEntry(Uint8List raw) => FeedEntry(FeedKind.chain, raw);
+
+Future<FeedEntry> _recordEntry(
+  PoolKeys keys,
+  String localId,
+  String text, {
+  String writer = _bob,
+  List<Uint8List> parents = const [],
+  int modifiedMs = 1,
+}) async {
+  final v = await sealRecordVersion(
+    writerHead: ChainHead(0, ChainHead.zeroHash),
+    keys: keys,
+    collection: 'notes',
+    localId: localId,
+    body: Uint8List.fromList(utf8Bytes(text)),
+    modifiedMs: modifiedMs,
+    schema: 1,
+    writerDeviceId: writer,
+    parents: parents,
+    random: _rnd,
+  );
+  return FeedEntry(FeedKind.record, v.encode());
+}
+
+/// Owner, Bob and Carol keys and the chain that admits Bob and then removes
+/// him. Owner segment 0 holds genesis and Bob's add; Bob writes segment 0 with
+/// one record. Owner segment 1 removes Bob and cuts him at seq 0.
+class _World {
+  late SignKey owner;
+  late SignKey bob;
+  late SignKey carol;
+  late PoolKeys keys;
+  late Uint8List ownerSeg0;
+  late Uint8List bobSeg0;
+  late Uint8List ownerSeg1;
+  late Uint8List addBobRaw;
+  late Uint8List removeBobRaw;
+
+  Future<void> build() async {
+    owner = _key(1);
+    bob = _key(2);
+    carol = _key(3);
+    keys = _poolKeys();
+    final chain = _Chain();
+    final genesis = await chain.add(
+      kind: ChainKind.genesis,
+      actor: _owner,
+      signer: owner,
+      payload: ChainPayload.genesis(
+        kitPackage: Uint8List(366),
+        kitWrapCommit: Uint8List(64),
+        deviceId: _owner,
+        signPub: owner.publicKey,
+        boxPub: Uint8List(kKemPubBytes),
+        kitSignPub: Uint8List(kSignPubBytes),
+        kitId: Uint8List(32),
+        kitBoxPub: Uint8List(kKemPubBytes),
+      ),
+    );
+    addBobRaw = await chain.add(
+      kind: ChainKind.add,
+      actor: _owner,
+      signer: owner,
+      payload: ChainPayload.add(
+        deviceId: _bob,
+        signPub: bob.publicKey,
+        boxPub: Uint8List(kKemPubBytes),
+      ),
+    );
+    ownerSeg0 = await _segment(
+      device: _owner,
+      signer: owner,
+      seq: 0,
+      prev: _zeros(64),
+      entries: [_chainEntry(genesis), _chainEntry(addBobRaw)],
+    );
+    bobSeg0 = await _segment(
+      device: _bob,
+      signer: bob,
+      seq: 0,
+      prev: _zeros(64),
+      entries: [await _recordEntry(keys, 'a', 'from bob')],
+    );
+    removeBobRaw = await chain.add(
+      kind: ChainKind.remove,
+      actor: _owner,
+      signer: owner,
+      payload: ChainPayload.remove(deviceId: _bob),
+    );
+    ownerSeg1 = await _segment(
+      device: _owner,
+      signer: owner,
+      seq: 1,
+      prev: await sha512(ownerSeg0),
+      entries: [
+        _chainEntry(removeBobRaw),
+        FeedEntry(FeedKind.cut, RemovalCut(deviceId: _bob, seq: 0).encode()),
+      ],
+    );
+  }
+}
+
+/// A fake app side: `resolve` records each call and answers with [choice].
+class _Adapter implements SyncAdapter {
+  _Adapter(this.choice);
+
+  final ConflictChoice Function(OutgoingChange, IncomingChange) choice;
+  final List<(String, String)> calls = [];
+
+  @override
+  Future<ConflictChoice> resolve(
+    OutgoingChange local,
+    IncomingChange remote,
+  ) async {
+    calls.add((
+      utf8.decode(local.body ?? Uint8List(0)),
+      utf8.decode(remote.body ?? Uint8List(0)),
+    ));
+    return choice(local, remote);
+  }
+
+  @override
+  Future<List<OutgoingChange>> pendingChanges({required int limit}) =>
+      throw UnimplementedError();
+  @override
+  Future<void> markPushed(List<OutgoingChange> changes) =>
+      throw UnimplementedError();
+  @override
+  Future<void> applyRemote(List<IncomingChange> changes) =>
+      throw UnimplementedError();
+  @override
+  Future<bool> hasPendingChange(String collection, String id) =>
+      throw UnimplementedError();
+  @override
+  Future<bool> hasData() => throw UnimplementedError();
+  @override
+  Future<void> wipe() => throw UnimplementedError();
+}
+
+Future<String> _recordId(String localId) =>
+    _poolKeys().recordId('notes', localId);
+
+void main() {
+  late _World w;
+
+  setUpAll(() async {
+    w = _World();
+    await w.build();
+  });
+
+  group('segment format', () {
+    test('builds, parses back and verifies under the signer key', () async {
+      final seg = Segment.parse(w.bobSeg0);
+      expect(seg.deviceId, _bob);
+      expect(seg.seq, 0);
+      expect(seg.entries.single.kind, FeedKind.record);
+      expect(await seg.verify(w.bob.publicKey), isTrue);
+    });
+
+    test('a signature by another key does not verify', () async {
+      final seg = Segment.parse(w.bobSeg0);
+      expect(await seg.verify(w.carol.publicKey), isFalse);
+    });
+
+    test('refuses truncated input and a wrong magic', () {
+      expect(
+        () => Segment.parse(Uint8List.sublistView(w.bobSeg0, 0, 40)),
+        throwsFormatException,
+      );
+      final wrong = Uint8List.fromList(w.bobSeg0)..[0] = 0x58;
+      expect(() => Segment.parse(wrong), throwsFormatException);
+    });
+
+    test('a record version round trips and keeps its id', () async {
+      final v = await sealRecordVersion(
+        writerHead: ChainHead(0, ChainHead.zeroHash),
+        keys: _poolKeys(),
+        collection: 'notes',
+        localId: 'x',
+        body: Uint8List.fromList(utf8Bytes('body')),
+        modifiedMs: 3,
+        schema: 1,
+        writerDeviceId: _bob,
+        parents: [_zeros(64)],
+        random: _rnd,
+      );
+      final back = RecordVersion.parse(v.encode());
+      expect(back.recordId, v.recordId);
+      expect(back.parents.single, _zeros(64));
+      expect(await back.id(), await v.id());
+    });
+  });
+
+  group('authority', () {
+    test('an add by a non-member is not part of the chain', () async {
+      final chain = _Chain();
+      final genesis = await chain.add(
+        kind: ChainKind.genesis,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.genesis(
+          kitPackage: Uint8List(366),
+          deviceId: _owner,
+          signPub: w.owner.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+          kitSignPub: Uint8List(kSignPubBytes),
+          kitId: Uint8List(32),
+          kitBoxPub: Uint8List(kKemPubBytes),
+          kitWrapCommit: Uint8List(64),
+        ),
+      );
+      final forged = await chain.add(
+        kind: ChainKind.add,
+        actor: _carol,
+        signer: w.carol,
+        payload: ChainPayload.add(
+          deviceId: 'MALLORYAAAAAAAAAAAAAAA',
+          signPub: w.carol.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+        ),
+      );
+      final view = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [genesis, forged],
+      );
+      expect(view.members.keys, [_owner]);
+    });
+
+    test('a removal by a member who is not the owner is refused', () async {
+      final chain = _Chain();
+      final genesis = await chain.add(
+        kind: ChainKind.genesis,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.genesis(
+          kitPackage: Uint8List(366),
+          deviceId: _owner,
+          signPub: w.owner.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+          kitSignPub: Uint8List(kSignPubBytes),
+          kitId: Uint8List(32),
+          kitBoxPub: Uint8List(kKemPubBytes),
+          kitWrapCommit: Uint8List(64),
+        ),
+      );
+      final add = await chain.add(
+        kind: ChainKind.add,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.add(
+          deviceId: _bob,
+          signPub: w.bob.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+        ),
+      );
+      final add2 = await chain.add(
+        kind: ChainKind.add,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.add(
+          deviceId: _carol,
+          signPub: w.carol.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+        ),
+      );
+      final badRemove = await chain.add(
+        kind: ChainKind.remove,
+        actor: _bob,
+        signer: w.bob,
+        payload: ChainPayload.remove(deviceId: _carol),
+      );
+      final view = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [genesis, add, add2, badRemove],
+      );
+      expect(view.isActive(_carol), isTrue);
+      expect(view.head!.seq, 2);
+    });
+
+    test(
+      'a valid entry that does not name the chain head is not linked',
+      () async {
+        final chain = _Chain();
+        final genesis = await chain.add(
+          kind: ChainKind.genesis,
+          actor: _owner,
+          signer: w.owner,
+          payload: ChainPayload.genesis(
+            kitPackage: Uint8List(366),
+            kitWrapCommit: Uint8List(64),
+            deviceId: _owner,
+            signPub: w.owner.publicKey,
+            boxPub: Uint8List(kKemPubBytes),
+            kitSignPub: Uint8List(kSignPubBytes),
+            kitId: Uint8List(32),
+            kitBoxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+        // Correctly signed by the owner, but its prev is not genesis's hash.
+        final unlinked = await buildChainEntry(
+          app: _app,
+          poolId: _pool,
+          seq: 1,
+          prev: _zeros(64),
+          kind: ChainKind.add,
+          actor: _owner,
+          payload: ChainPayload.add(
+            deviceId: _bob,
+            signPub: w.bob.publicKey,
+            boxPub: Uint8List(kKemPubBytes),
+          ),
+          signer: w.owner,
+          random: _rnd,
+        );
+        final view = await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: [genesis, unlinked],
+        );
+        expect(view.head!.seq, 0);
+        expect(view.members.keys, [_owner]);
+      },
+    );
+
+    test('a chain entry signed for another pool is refused', () async {
+      final raw = await buildChainEntry(
+        app: _app,
+        poolId: 'AAAAAAAAAAAAAAAA',
+        seq: 0,
+        prev: ChainHead.zeroHash,
+        kind: ChainKind.genesis,
+        actor: _owner,
+        payload: ChainPayload.genesis(
+          kitPackage: Uint8List(366),
+          deviceId: _owner,
+          signPub: w.owner.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+          kitSignPub: Uint8List(kSignPubBytes),
+          kitId: Uint8List(32),
+          kitBoxPub: Uint8List(kKemPubBytes),
+          kitWrapCommit: Uint8List(64),
+        ),
+        signer: w.owner,
+        random: _rnd,
+      );
+      final view = await evaluateChain(app: _app, poolId: _pool, raw: [raw]);
+      expect(view.head, isNull);
+    });
+
+    test('a forged segment claiming a member device is ignored', () async {
+      // Carol signs a segment that names Bob as its device.
+      final forged = await _segment(
+        device: _bob,
+        signer: w.carol,
+        seq: 1,
+        prev: await sha512(w.bobSeg0),
+        entries: [await _recordEntry(w.keys, 'forged', 'not bob')],
+      );
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [w.ownerSeg0, w.bobSeg0, forged],
+        archive: MemoryFeedArchive(),
+      );
+      expect(view.rejectedSegments, 1);
+      expect(view.heads.containsKey(await _recordId('forged')), isFalse);
+    });
+
+    test(
+      'a removed device\'s later segments are ignored from the cut',
+      () async {
+        // Bob writes after his removal. Owner segment 1 cut him at seq 0.
+        final late = await _segment(
+          device: _bob,
+          signer: w.bob,
+          seq: 1,
+          prev: await sha512(w.bobSeg0),
+          entries: [await _recordEntry(w.keys, 'late', 'after removal')],
+        );
+        final view = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [w.ownerSeg0, w.bobSeg0, w.ownerSeg1, late],
+          archive: MemoryFeedArchive(),
+        );
+        expect(view.chain.isActive(_bob), isFalse);
+        expect(view.heads.containsKey(await _recordId('late')), isFalse);
+        expect(view.heads.containsKey(await _recordId('a')), isTrue);
+      },
+    );
+
+    test('a removed device cannot shorten its own cut', () async {
+      // The remover cuts Bob at seq 1, so his seq 1 record counts. Bob then
+      // writes a cut at seq 0 to drop it. Only the remover's cut counts.
+      final ownerCut = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 1,
+        prev: await sha512(w.ownerSeg0),
+        entries: [
+          _chainEntry(w.removeBobRaw),
+          FeedEntry(FeedKind.cut, RemovalCut(deviceId: _bob, seq: 1).encode()),
+        ],
+      );
+      final bobSeg1 = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 1,
+        prev: await sha512(w.bobSeg0),
+        entries: [await _recordEntry(w.keys, 'kept', 'seq 1 counts')],
+      );
+      final bobSeg2 = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 2,
+        prev: await sha512(bobSeg1),
+        entries: [
+          FeedEntry(FeedKind.cut, RemovalCut(deviceId: _bob, seq: 0).encode()),
+        ],
+      );
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [w.ownerSeg0, w.bobSeg0, ownerCut, bobSeg1, bobSeg2],
+        archive: MemoryFeedArchive(),
+      );
+      expect(view.heads.containsKey(await _recordId('kept')), isTrue);
+    });
+  });
+
+  group('folder integrity', () {
+    test('a rollback below what the archive holds is refused', () async {
+      final archive = MemoryFeedArchive();
+      // Bob is still a member here, so his seq 1 record would count.
+      final bobSeg1 = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 1,
+        prev: await sha512(w.bobSeg0),
+        entries: [await _recordEntry(w.keys, 'b', 'later')],
+      );
+      final seen = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [w.ownerSeg0, w.bobSeg0, bobSeg1],
+        archive: archive,
+      );
+      expect(seen.heads.containsKey(await _recordId('b')), isTrue);
+      // The folder now shows Bob at seq 0 only.
+      final rolledBack = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [w.ownerSeg0, w.bobSeg0],
+        archive: archive,
+      );
+      expect(rolledBack.refused[_bob], FeedRefusal.rollback);
+      expect(rolledBack.heads.containsKey(await _recordId('b')), isFalse);
+    });
+
+    test('a prefix deleted from a feed with no snapshot is refused', () async {
+      final archive = MemoryFeedArchive();
+      await archive.store(_bob, 0, w.bobSeg0);
+      final bobSeg1 = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 1,
+        prev: await sha512(w.bobSeg0),
+        entries: [await _recordEntry(w.keys, 'b', 'one')],
+      );
+      await archive.store(_bob, 1, bobSeg1);
+      final bobSeg2 = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 2,
+        prev: await sha512(bobSeg1),
+        entries: [await _recordEntry(w.keys, 'c', 'two')],
+      );
+      await archive.store(_bob, 2, bobSeg2);
+      // The folder deletes Bob's first two segments. The link to the archive
+      // holds, so only the missing snapshot shows the deletion.
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [w.ownerSeg0, bobSeg2],
+        archive: archive,
+      );
+      expect(view.refused[_bob], FeedRefusal.broken);
+      expect(view.heads.containsKey(await _recordId('c')), isFalse);
+    });
+
+    test(
+      'a tampered folder file is dropped, and its records with it',
+      () async {
+        final tampered = Uint8List.fromList(w.bobSeg0);
+        tampered[tampered.length - 10] ^= 0x01;
+        final view = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [w.ownerSeg0, tampered],
+          archive: MemoryFeedArchive(),
+        );
+        expect(view.rejectedSegments, 1);
+        expect(view.heads.containsKey(await _recordId('a')), isFalse);
+      },
+    );
+
+    group('refusals are reported, not thrown', () {
+      test('a clean read reports nothing', () async {
+        final view = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [w.ownerSeg0, w.bobSeg0],
+          archive: MemoryFeedArchive(),
+        );
+        expect(view.refusals, isEmpty);
+      });
+
+      test('unparsable bytes are reported as malformed', () async {
+        final view = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [w.ownerSeg0, w.bobSeg0.sublist(0, 10)],
+          archive: MemoryFeedArchive(),
+        );
+        expect(view.refusals.single.kind, FolderRefusalKind.malformed);
+        expect(view.refusals.single.deviceId, isNull);
+      });
+
+      test(
+        'a segment from a device the chain does not know is forged',
+        () async {
+          final forged = await _segment(
+            device: 'ghost',
+            signer: w.carol,
+            seq: 0,
+            prev: _zeros(64),
+            entries: [await _recordEntry(w.keys, 'g', 'ghost')],
+          );
+          final view = await readFeeds(
+            signatures: SignatureCache(),
+            app: _app,
+            poolId: _pool,
+            segments: [w.ownerSeg0, w.bobSeg0, forged],
+            archive: MemoryFeedArchive(),
+          );
+          expect(view.refusals.single.kind, FolderRefusalKind.forged);
+          expect(view.refusals.single.deviceId, 'ghost');
+        },
+      );
+
+      test('a segment signed by another key is a bad signature', () async {
+        final forged = await _segment(
+          device: _bob,
+          signer: w.carol,
+          seq: 1,
+          prev: await sha512(w.bobSeg0),
+          entries: [await _recordEntry(w.keys, 'forged', 'not bob')],
+        );
+        final view = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [w.ownerSeg0, w.bobSeg0, forged],
+          archive: MemoryFeedArchive(),
+        );
+        expect(view.refusals.single.kind, FolderRefusalKind.badSignature);
+        expect(view.refusals.single.deviceId, _bob);
+        expect(view.refusals.single.seq, 1);
+      });
+
+      test('two segments with one seq are equivocation', () async {
+        final other = await _segment(
+          device: _bob,
+          signer: w.bob,
+          seq: 0,
+          prev: _zeros(64),
+          entries: [await _recordEntry(w.keys, 'alt', 'other history')],
+        );
+        final view = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [w.ownerSeg0, w.bobSeg0, other],
+          archive: MemoryFeedArchive(),
+        );
+        expect(view.refused[_bob], FeedRefusal.equivocation);
+        expect(view.refusals.single.kind, FolderRefusalKind.equivocation);
+        expect(view.refusals.single.deviceId, _bob);
+      });
+
+      test('a missing middle seq is a broken feed', () async {
+        final later = await _segment(
+          device: _bob,
+          signer: w.bob,
+          seq: 2,
+          prev: _zeros(64),
+          entries: [await _recordEntry(w.keys, 'late', 'after a gap')],
+        );
+        final view = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [w.ownerSeg0, w.bobSeg0, later],
+          archive: MemoryFeedArchive(),
+        );
+        expect(view.refused[_bob], FeedRefusal.broken);
+        expect(view.refusals.single.kind, FolderRefusalKind.broken);
+        expect(view.refusals.single.deviceId, _bob);
+      });
+
+      test(
+        'a folder copy that differs from the archive is a changed segment',
+        () async {
+          final view = await readFeeds(
+            signatures: SignatureCache(),
+            app: _app,
+            poolId: _pool,
+            segments: [w.ownerSeg0, w.bobSeg0],
+            archive: MemoryFeedArchive(),
+            changedSegments: {
+              _bob: [0],
+            },
+          );
+          expect(view.refusals.single.kind, FolderRefusalKind.changedSegment);
+          expect(view.refusals.single.deviceId, _bob);
+          expect(view.refusals.single.seq, 0);
+        },
+      );
+    });
+
+    group('chain refusals are reported', () {
+      Future<({_Chain chain, Uint8List genesis, Uint8List addBob})>
+      startChain() async {
+        final chain = _Chain();
+        final genesis = await chain.add(
+          kind: ChainKind.genesis,
+          actor: _owner,
+          signer: w.owner,
+          payload: ChainPayload.genesis(
+            kitPackage: Uint8List(366),
+            kitWrapCommit: Uint8List(64),
+            deviceId: _owner,
+            signPub: w.owner.publicKey,
+            boxPub: Uint8List(kKemPubBytes),
+            kitSignPub: Uint8List(kSignPubBytes),
+            kitId: Uint8List(32),
+            kitBoxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+        final addBob = await chain.add(
+          kind: ChainKind.add,
+          actor: _owner,
+          signer: w.owner,
+          payload: ChainPayload.add(
+            deviceId: _bob,
+            signPub: w.bob.publicKey,
+            boxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+        return (chain: chain, genesis: genesis, addBob: addBob);
+      }
+
+      test(
+        'an entry that fails the chain rules at its seq is reported',
+        () async {
+          final c = await startChain();
+          final forged = await c.chain.add(
+            kind: ChainKind.add,
+            actor: _carol,
+            signer: w.carol,
+            payload: ChainPayload.add(
+              deviceId: 'MALLORYAAAAAAAAAAAAAAA',
+              signPub: w.carol.publicKey,
+              boxPub: Uint8List(kKemPubBytes),
+            ),
+          );
+          final view = await readFeeds(
+            signatures: SignatureCache(),
+            app: _app,
+            poolId: _pool,
+            segments: const [],
+            loose: [c.genesis, c.addBob, forged],
+            archive: MemoryFeedArchive(),
+          );
+          expect(
+            view.chain.members.containsKey('MALLORYAAAAAAAAAAAAAAA'),
+            isFalse,
+          );
+          expect(
+            view.refusals.single.kind,
+            FolderRefusalKind.refusedChainEntry,
+          );
+          expect(view.refusals.single.deviceId, _carol);
+          expect(view.refusals.single.seq, 2);
+        },
+      );
+
+      test('two valid entries at one seq are reported as a fork', () async {
+        final c = await startChain();
+        final seq = c.chain.seq;
+        final prev = c.chain.head;
+        Future<Uint8List> admit(String id) => buildChainEntry(
+          app: _app,
+          poolId: _pool,
+          seq: seq,
+          prev: prev,
+          kind: ChainKind.add,
+          actor: _owner,
+          payload: ChainPayload.add(
+            deviceId: id,
+            signPub: w.carol.publicKey,
+            boxPub: Uint8List(kKemPubBytes),
+          ),
+          signer: w.owner,
+          random: _rnd,
+        );
+        final view = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: const [],
+          loose: [
+            c.genesis,
+            c.addBob,
+            await admit('carol1AAAAAAAAAAAAAAAA'),
+            await admit('daveAAAAAAAAAAAAAAAAAA'),
+          ],
+          archive: MemoryFeedArchive(),
+        );
+        expect(view.chain.forks.single.seq, seq);
+        expect(view.refusals.single.kind, FolderRefusalKind.fork);
+        expect(view.refusals.single.seq, seq);
+      });
+
+      group('adds by different members at one head', () {
+        Future<Uint8List> addBy(
+          int seq,
+          Uint8List prev,
+          String actor,
+          SignKey signer,
+          String id,
+          SignKey subject,
+        ) => buildChainEntry(
+          app: _app,
+          poolId: _pool,
+          seq: seq,
+          prev: prev,
+          kind: ChainKind.add,
+          actor: actor,
+          payload: ChainPayload.add(
+            deviceId: id,
+            signPub: subject.publicKey,
+            boxPub: Uint8List(kKemPubBytes),
+          ),
+          signer: signer,
+          random: _rnd,
+        );
+
+        test('both are admitted, in either read order, to one head', () async {
+          final c = await startChain();
+          final carolAdd = await c.chain.add(
+            kind: ChainKind.add,
+            actor: _owner,
+            signer: w.owner,
+            payload: ChainPayload.add(
+              deviceId: _carol,
+              signPub: w.carol.publicKey,
+              boxPub: Uint8List(kKemPubBytes),
+            ),
+          );
+          final seq = c.chain.seq;
+          final prev = c.chain.head;
+          final fromBob = await addBy(seq, prev, _bob, w.bob, _dave, _key(4));
+          final fromCarol = await addBy(
+            seq,
+            prev,
+            _carol,
+            w.carol,
+            _erin,
+            _key(5),
+          );
+          Future<ChainView> read(List<Uint8List> order) async =>
+              (await readFeeds(
+                signatures: SignatureCache(),
+                app: _app,
+                poolId: _pool,
+                segments: const [],
+                loose: [c.genesis, c.addBob, carolAdd, ...order],
+                archive: MemoryFeedArchive(),
+              )).chain;
+          final one = await read([fromBob, fromCarol]);
+          final two = await read([fromCarol, fromBob]);
+          for (final chain in [one, two]) {
+            expect(chain.members[_dave]?.active, isTrue);
+            expect(chain.members[_erin]?.active, isTrue);
+          }
+          expect(one.head!.hash, two.head!.hash);
+          expect(one.head!.seq, two.head!.seq);
+        });
+
+        test('two adds by one device at one head stay a fork', () async {
+          final c = await startChain();
+          final seq = c.chain.seq;
+          final prev = c.chain.head;
+          final first = await addBy(seq, prev, _bob, w.bob, _dave, _key(4));
+          final second = await addBy(seq, prev, _bob, w.bob, _erin, _key(5));
+          final view = await readFeeds(
+            signatures: SignatureCache(),
+            app: _app,
+            poolId: _pool,
+            segments: const [],
+            loose: [c.genesis, c.addBob, first, second],
+            archive: MemoryFeedArchive(),
+          );
+          expect(view.chain.forks.single.winner, isNull);
+          expect(view.chain.members.containsKey(_dave), isFalse);
+          expect(view.chain.members.containsKey(_erin), isFalse);
+        });
+
+        test('an add that races a removal of its actor loses to it', () async {
+          final c = await startChain();
+          final seq = c.chain.seq;
+          final prev = c.chain.head;
+          final add = await addBy(seq, prev, _bob, w.bob, _dave, _key(4));
+          final removal = await buildChainEntry(
+            app: _app,
+            poolId: _pool,
+            seq: seq,
+            prev: prev,
+            kind: ChainKind.remove,
+            actor: _owner,
+            payload: ChainPayload.remove(deviceId: _bob),
+            signer: w.owner,
+            random: _rnd,
+          );
+          final view = await readFeeds(
+            signatures: SignatureCache(),
+            app: _app,
+            poolId: _pool,
+            segments: const [],
+            loose: [c.genesis, c.addBob, add, removal],
+            archive: MemoryFeedArchive(),
+          );
+          expect(view.chain.members[_bob]?.active, isFalse);
+          expect(view.chain.members.containsKey(_dave), isFalse);
+        });
+      });
+    });
+
+    group('malformed payloads', () {
+      // A removed device still holds its key, so its malformed entry is
+      // signed. The read must refuse that segment and nothing else.
+      Future<void> expectRefusedAlone(List<FeedEntry> bad) async {
+        final malformed = await _segment(
+          device: _bob,
+          signer: w.bob,
+          seq: 1,
+          prev: await sha512(w.bobSeg0),
+          entries: bad,
+        );
+        final clean = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [w.ownerSeg0, w.bobSeg0, w.ownerSeg1],
+          archive: MemoryFeedArchive(),
+        );
+        final view = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [w.ownerSeg0, w.bobSeg0, w.ownerSeg1, malformed],
+          archive: MemoryFeedArchive(),
+        );
+        expect(view.rejectedSegments, 1);
+        expect(view.refused, isEmpty);
+        expect(view.heads.keys, unorderedEquals(clean.heads.keys));
+      }
+
+      test(
+        'a removed device\'s malformed seen vector refuses only its segment',
+        () async {
+          await expectRefusedAlone([
+            FeedEntry(FeedKind.seen, Uint8List.fromList([0, 0, 0, 9, 1])),
+          ]);
+        },
+      );
+
+      test(
+        'a removed device\'s malformed cut refuses only its segment',
+        () async {
+          await expectRefusedAlone([
+            FeedEntry(FeedKind.cut, Uint8List.fromList([0, 0, 0, 1])),
+          ]);
+        },
+      );
+
+      test(
+        'a record whose id is not 16 bytes refuses only its segment',
+        () async {
+          // A short id is a malformed payload, so it must surface as the same
+          // FormatException as any other bad entry, not an ArgumentError.
+          final shortId = cat([lpStr(b64u(Uint8List(1))), u16(0), u32(0)]);
+          await expectRefusedAlone([FeedEntry(FeedKind.record, shortId)]);
+        },
+      );
+
+      test('two seen vectors in one segment refuse that segment', () async {
+        final vector = encodeSeenVector({_owner: 0});
+        await expectRefusedAlone([
+          FeedEntry(FeedKind.seen, vector),
+          FeedEntry(FeedKind.seen, vector),
+        ]);
+      });
+    });
+
+    test('two segments with one seq from one device refuse the feed', () async {
+      final other = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [await _recordEntry(w.keys, 'other', 'second history')],
+      );
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [w.ownerSeg0, w.bobSeg0, other],
+        archive: MemoryFeedArchive(),
+      );
+      expect(view.refused[_bob], FeedRefusal.equivocation);
+      expect(view.heads.containsKey(await _recordId('a')), isFalse);
+    });
+
+    test('a gap in a device feed refuses the feed', () async {
+      final seg2 = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 2,
+        prev: _zeros(64),
+        entries: [await _recordEntry(w.keys, 'gap', 'after a gap')],
+      );
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [w.ownerSeg0, w.bobSeg0, seg2],
+        archive: MemoryFeedArchive(),
+      );
+      expect(view.refused[_bob], FeedRefusal.broken);
+    });
+
+    test(
+      'a segment whose prev does not name its predecessor is broken',
+      () async {
+        final wrongPrev = await _segment(
+          device: _bob,
+          signer: w.bob,
+          seq: 1,
+          prev: _zeros(64),
+          entries: [await _recordEntry(w.keys, 'b', 'wrong link')],
+        );
+        final view = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [w.ownerSeg0, w.bobSeg0, wrongPrev],
+          archive: MemoryFeedArchive(),
+        );
+        expect(view.refused[_bob], FeedRefusal.broken);
+      },
+    );
+
+    test('a device\'s own next seq never reuses an archived one', () async {
+      final archive = MemoryFeedArchive();
+      expect((await nextPosition(archive, _bob)).seq, 0);
+      await archive.store(_bob, 0, w.bobSeg0);
+      final next = await nextPosition(archive, _bob);
+      expect(next.seq, 1);
+      expect(next.prev, await sha512(w.bobSeg0));
+      // Hiding every segment from the folder does not change the answer.
+      await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [w.ownerSeg0],
+        archive: archive,
+      );
+      expect((await nextPosition(archive, _bob)).seq, 1);
+    });
+  });
+
+  group('chain forks', () {
+    /// Genesis, Bob admitted, Carol admitted. The next seq is 3.
+    Future<({List<Uint8List> raw, Uint8List head})> admitBobAndCarol() async {
+      final chain = _Chain();
+      final genesis = await chain.add(
+        kind: ChainKind.genesis,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.genesis(
+          kitPackage: Uint8List(366),
+          deviceId: _owner,
+          signPub: w.owner.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+          kitSignPub: Uint8List(kSignPubBytes),
+          kitId: Uint8List(32),
+          kitBoxPub: Uint8List(kKemPubBytes),
+          kitWrapCommit: Uint8List(64),
+        ),
+      );
+      final addBob = await chain.add(
+        kind: ChainKind.add,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.add(
+          deviceId: _bob,
+          signPub: w.bob.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+        ),
+      );
+      final addCarol = await chain.add(
+        kind: ChainKind.add,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.add(
+          deviceId: _carol,
+          signPub: w.carol.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+        ),
+      );
+      return (raw: [genesis, addBob, addCarol], head: chain.head);
+    }
+
+    Future<Uint8List> entryAt(
+      int seq,
+      Uint8List prev,
+      ChainKind kind,
+      String actor,
+      SignKey signer,
+      Uint8List payload,
+    ) => buildChainEntry(
+      app: _app,
+      poolId: _pool,
+      seq: seq,
+      prev: prev,
+      kind: kind,
+      actor: actor,
+      payload: payload,
+      signer: signer,
+      random: _rnd,
+    );
+
+    Uint8List rotatePayload(int epoch) =>
+        ChainPayload.rotate(epoch: epoch, authHash: _zeros(64));
+
+    // A rotation is legal only while one is due, and only by the owner or the
+    // device whose rekey made it due. Bob's rekey makes Bob that device.
+    Future<Uint8List> bobRekeyAt(int seq, Uint8List prev, SignKey next) async =>
+        entryAt(
+          seq,
+          prev,
+          ChainKind.rekey,
+          _bob,
+          w.bob,
+          await ChainPayload.rekey(
+            app: _app,
+            poolId: _pool,
+            seq: seq,
+            prev: prev,
+            actor: _bob,
+            newSigner: next,
+            signPub: next.publicKey,
+            boxPub: Uint8List(kKemPubBytes),
+            fromSeq: 0,
+            random: _rnd,
+          ),
+        );
+
+    test('a member racing its own rotates: the smaller hash wins, in any '
+        'order', () async {
+      final base = await admitBobAndCarol();
+      // Bob's rekey makes Bob the one member who may rotate. Two rotates of
+      // his at one head are settled by hash, so the chain never stalls.
+      final bobNext = _key(0x41);
+      final rekey = await bobRekeyAt(3, base.head, bobNext);
+      final head = await sha512(rekey);
+      Future<Uint8List> bobRotate(String tag) async => entryAt(
+        4,
+        head,
+        ChainKind.rotate,
+        _bob,
+        bobNext,
+        ChainPayload.rotate(epoch: 2, authHash: await sha512(utf8.encode(tag))),
+      );
+      final first = await bobRotate('first');
+      final second = await bobRotate('second');
+      final winner = _lessThan(await sha512(first), await sha512(second))
+          ? first
+          : second;
+      final a = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [...base.raw, rekey, first, second],
+      );
+      final b = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [second, first, rekey, ...base.raw.reversed],
+      );
+      expect(a.head!.seq, 4);
+      expect(a.head!.hash, await sha512(winner));
+      expect(b.head!.hash, a.head!.hash);
+      expect(a.forks.single.winner, equals(winner));
+    });
+
+    test('the owner beats a member whatever the hashes say', () async {
+      final base = await admitBobAndCarol();
+      final bobNext = _key(0x42);
+      final rekey = await bobRekeyAt(3, base.head, bobNext);
+      final head = await sha512(rekey);
+      late Uint8List ownerRotate;
+      late Uint8List bobRotate;
+      for (var attempt = 0; ; attempt++) {
+        ownerRotate = await entryAt(
+          4,
+          head,
+          ChainKind.rotate,
+          _owner,
+          w.owner,
+          rotatePayload(2),
+        );
+        bobRotate = await entryAt(
+          4,
+          head,
+          ChainKind.rotate,
+          _bob,
+          bobNext,
+          rotatePayload(2),
+        );
+        // The member's hash must be the smaller one, or the old rule would
+        // pick the member too and the test would prove nothing.
+        if (_lessThan(await sha512(bobRotate), await sha512(ownerRotate))) {
+          break;
+        }
+        if (attempt > 40) fail('no ordering found');
+      }
+      final view = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [...base.raw, rekey, bobRotate, ownerRotate],
+      );
+      expect(view.head!.hash, await sha512(ownerRotate));
+      expect(view.forks.single.winner, equals(ownerRotate));
+    });
+
+    test('a removed member cannot keep its entry by grinding hashes', () async {
+      final chain = _Chain();
+      final genesis = await chain.add(
+        kind: ChainKind.genesis,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.genesis(
+          kitPackage: Uint8List(366),
+          deviceId: _owner,
+          signPub: w.owner.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+          kitSignPub: Uint8List(kSignPubBytes),
+          kitId: Uint8List(32),
+          kitBoxPub: Uint8List(kKemPubBytes),
+          kitWrapCommit: Uint8List(64),
+        ),
+      );
+      final addBob = await chain.add(
+        kind: ChainKind.add,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.add(
+          deviceId: _bob,
+          signPub: w.bob.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+        ),
+      );
+      // Bob's rekey makes Bob a device that may rotate, so only the removal's
+      // priority, not the rotation rule, keeps his grinds out.
+      final bobNext = _key(0x43);
+      final rekey = await bobRekeyAt(2, chain.head, bobNext);
+      final head = await sha512(rekey);
+      final removeBob = await entryAt(
+        3,
+        head,
+        ChainKind.remove,
+        _owner,
+        w.owner,
+        ChainPayload.remove(deviceId: _bob),
+      );
+      final removeHash = await sha512(removeBob);
+      final grinds = <Uint8List>[];
+      var beating = 0;
+      // Each grind differs only in its auth tag, so every one is a valid
+      // rotate to epoch 2 with its own hash. Signing is randomized, so the
+      // removal's hash differs per run: grind until one beats it, as a hash
+      // rule would have let Bob do.
+      for (var i = 0; i < 60 || beating == 0; i++) {
+        final grind = await entryAt(
+          3,
+          head,
+          ChainKind.rotate,
+          _bob,
+          bobNext,
+          ChainPayload.rotate(
+            epoch: 2,
+            authHash: await sha512(utf8.encode('grind $i')),
+          ),
+        );
+        grinds.add(grind);
+        if (_lessThan(await sha512(grind), removeHash)) beating++;
+      }
+
+      final view = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [genesis, addBob, rekey, removeBob, ...grinds],
+      );
+      expect(view.head!.hash, removeHash);
+      expect(view.isActive(_bob), isFalse);
+      expect(view.forks.single.winner, equals(removeBob));
+      expect(view.forks.single.entries, hasLength(grinds.length + 1));
+    });
+
+    test(
+      'two members adding different devices at one seq are both admitted',
+      () async {
+        final base = await admitBobAndCarol();
+        final addByBob = await entryAt(
+          3,
+          base.head,
+          ChainKind.add,
+          _bob,
+          w.bob,
+          ChainPayload.add(
+            deviceId: 'DAVEAAAAAAAAAAAAAAAAAA',
+            signPub: Uint8List(kSignPubBytes),
+            boxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+        final addByCarol = await entryAt(
+          3,
+          base.head,
+          ChainKind.add,
+          _carol,
+          w.carol,
+          ChainPayload.add(
+            deviceId: 'EVEAAAAAAAAAAAAAAAAAAA',
+            signPub: Uint8List(kSignPubBytes),
+            boxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+        final view = await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: [...base.raw, addByBob, addByCarol],
+        );
+        expect(view.head!.seq, 3);
+        expect(view.forks.single.winner, isNotNull);
+        expect(view.members['DAVEAAAAAAAAAAAAAAAAAA']!.active, isTrue);
+        expect(view.members['EVEAAAAAAAAAAAAAAAAAAA']!.active, isTrue);
+      },
+    );
+
+    test(
+      'the owner\'s next entry at the stalled seq resolves the fork',
+      () async {
+        final base = await admitBobAndCarol();
+        final addByBob = await entryAt(
+          3,
+          base.head,
+          ChainKind.add,
+          _bob,
+          w.bob,
+          ChainPayload.add(
+            deviceId: 'DAVEAAAAAAAAAAAAAAAAAA',
+            signPub: Uint8List(kSignPubBytes),
+            boxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+        final addByCarol = await entryAt(
+          3,
+          base.head,
+          ChainKind.add,
+          _carol,
+          w.carol,
+          ChainPayload.add(
+            deviceId: 'EVEAAAAAAAAAAAAAAAAAAA',
+            signPub: Uint8List(kSignPubBytes),
+            boxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+        final addByOwner = await entryAt(
+          3,
+          base.head,
+          ChainKind.add,
+          _owner,
+          w.owner,
+          ChainPayload.add(
+            deviceId: 'FRANKAAAAAAAAAAAAAAAAA',
+            signPub: Uint8List(kSignPubBytes),
+            boxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+        final view = await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: [...base.raw, addByBob, addByCarol, addByOwner],
+        );
+        expect(view.head!.seq, 3);
+        expect(view.head!.hash, await sha512(addByOwner));
+        expect(view.forks.single.winner, equals(addByOwner));
+        expect(view.members.containsKey('FRANKAAAAAAAAAAAAAAAAA'), isTrue);
+        expect(view.members.containsKey('DAVEAAAAAAAAAAAAAAAAAA'), isFalse);
+        expect(view.members.containsKey('EVEAAAAAAAAAAAAAAAAAAA'), isFalse);
+      },
+    );
+  });
+
+  group('merge', () {
+    test('concurrent versions fold through resolve in id order', () async {
+      final ownerV = await sealRecordVersion(
+        keys: w.keys,
+        writerHead: ChainHead(0, ChainHead.zeroHash),
+        collection: 'notes',
+        localId: 'a',
+        body: Uint8List.fromList(utf8Bytes('owner text')),
+        modifiedMs: 5,
+        schema: 1,
+        writerDeviceId: _owner,
+        parents: const [],
+        random: _rnd,
+      );
+      final bobV = await sealRecordVersion(
+        keys: w.keys,
+        writerHead: ChainHead(0, ChainHead.zeroHash),
+        collection: 'notes',
+        localId: 'a',
+        body: Uint8List.fromList(utf8Bytes('bob text')),
+        modifiedMs: 6,
+        schema: 1,
+        writerDeviceId: _bob,
+        parents: const [],
+        random: _rnd,
+      );
+      final ownerSeg = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 2,
+        prev: await sha512(w.ownerSeg1),
+        entries: [FeedEntry(FeedKind.record, ownerV.encode())],
+      );
+      final bobSeg = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [FeedEntry(FeedKind.record, bobV.encode())],
+      );
+      final base = [w.ownerSeg0, w.ownerSeg1, ownerSeg, bobSeg];
+      final adapter = _Adapter((local, remote) => const KeepLocal());
+      final recordId = await _recordId('a');
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [w.ownerSeg0, ownerSeg, w.ownerSeg1, bobSeg].reversed,
+        archive: MemoryFeedArchive(),
+      );
+      expect(view.heads[recordId], hasLength(2));
+      final merged = await mergeFeedRecords(
+        keys: w.keys,
+        view: view,
+        adapter: adapter,
+      );
+      expect(merged.records.single.heads, hasLength(2));
+      expect(adapter.calls, hasLength(1));
+      final first = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: base,
+        archive: MemoryFeedArchive(),
+      );
+      final again = await mergeFeedRecords(
+        keys: w.keys,
+        view: first,
+        adapter: _Adapter((l, r) => const KeepLocal()),
+      );
+      expect(again.records.single.body, merged.records.single.body);
+    });
+
+    test('a version naming both heads ends the conflict', () async {
+      final ownerV = await sealRecordVersion(
+        keys: w.keys,
+        writerHead: ChainHead(0, ChainHead.zeroHash),
+        collection: 'notes',
+        localId: 'a',
+        body: Uint8List.fromList(utf8Bytes('owner text')),
+        modifiedMs: 5,
+        schema: 1,
+        writerDeviceId: _owner,
+        parents: const [],
+        random: _rnd,
+      );
+      final bobV = await sealRecordVersion(
+        keys: w.keys,
+        writerHead: ChainHead(0, ChainHead.zeroHash),
+        collection: 'notes',
+        localId: 'a',
+        body: Uint8List.fromList(utf8Bytes('bob text')),
+        modifiedMs: 6,
+        schema: 1,
+        writerDeviceId: _bob,
+        parents: const [],
+        random: _rnd,
+      );
+      final ownerSeg = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 2,
+        prev: await sha512(w.ownerSeg1),
+        entries: [FeedEntry(FeedKind.record, ownerV.encode())],
+      );
+      final bobSeg = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [FeedEntry(FeedKind.record, bobV.encode())],
+      );
+      final heads = [await ownerV.id(), await bobV.id()];
+      final resolved = await sealRecordVersion(
+        keys: w.keys,
+        writerHead: ChainHead(0, ChainHead.zeroHash),
+        collection: 'notes',
+        localId: 'a',
+        body: Uint8List.fromList(utf8Bytes('both')),
+        modifiedMs: 7,
+        schema: 1,
+        writerDeviceId: _owner,
+        parents: heads,
+        random: _rnd,
+      );
+      final resolveSeg = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 3,
+        prev: await sha512(ownerSeg),
+        entries: [FeedEntry(FeedKind.record, resolved.encode())],
+      );
+      final adapter = _Adapter((l, r) => const KeepLocal());
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [w.ownerSeg0, w.ownerSeg1, ownerSeg, bobSeg, resolveSeg],
+        archive: MemoryFeedArchive(),
+      );
+      final merged = await mergeFeedRecords(
+        keys: w.keys,
+        view: view,
+        adapter: adapter,
+      );
+      expect(adapter.calls, isEmpty);
+      expect(utf8.decode(merged.records.single.body!), 'both');
+    });
+  });
+
+  group('refused construction', () {
+    Future<Uint8List> build(List<FeedEntry> entries) async => buildSegment(
+      app: _app,
+      poolId: _pool,
+      deviceId: _owner,
+      seq: 0,
+      prev: Uint8List(64),
+      entries: entries,
+      signer: SignKey.fromSeed(Uint8List.fromList(List.filled(32, 4))),
+      random: _rnd,
+    );
+
+    test('an unknown entry kind code is a format error', () {
+      expect(() => FeedKind.fromCode(99), throwsFormatException);
+    });
+
+    test('a record version needs a real record id', () {
+      expect(
+        () => RecordVersion(
+          recordId: 'AAAA',
+          parents: const [],
+          envelope: Uint8List(1),
+        ),
+        throwsArgumentError,
+      );
+    });
+
+    test('a segment with too many entries is not built', () async {
+      final entry = FeedEntry(FeedKind.seen, Uint8List(0));
+      await expectLater(
+        build(List.filled(kFeedMaxEntries + 1, entry)),
+        throwsArgumentError,
+      );
+    });
+
+    test('a segment over 8 MiB is not built', () async {
+      final big = FeedEntry(FeedKind.seen, Uint8List(kFeedMaxBytes));
+      await expectLater(build([big]), throwsArgumentError);
+    });
+
+    test('an archive refuses a second segment at a seq it holds', () async {
+      final archive = MemoryFeedArchive();
+      final first = await build([FeedEntry(FeedKind.seen, Uint8List(1))]);
+      await archive.store(_owner, 0, first);
+      await archive.store(_owner, 0, first);
+      await expectLater(
+        archive.store(
+          _owner,
+          0,
+          await build([FeedEntry(FeedKind.seen, Uint8List(2))]),
+        ),
+        throwsA(isA<IntegrityException>()),
+      );
+    });
+  });
+
+  group('merge choices', () {
+    Future<Uint8List> sealed(
+      PoolKeys keys,
+      String writer,
+      String text,
+      int at,
+    ) async => (await sealRecordVersion(
+      keys: keys,
+      writerHead: ChainHead(0, ChainHead.zeroHash),
+      collection: 'notes',
+      localId: 'a',
+      body: Uint8List.fromList(utf8Bytes(text)),
+      modifiedMs: at,
+      schema: 1,
+      writerDeviceId: writer,
+      parents: const [],
+      random: _rnd,
+    )).encode();
+
+    Future<FeedView> twoHeads({PoolKeys? bobKeys, int ownerAt = 5}) async {
+      final ownerSeg = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 2,
+        prev: await sha512(w.ownerSeg1),
+        entries: [
+          FeedEntry(
+            FeedKind.record,
+            await sealed(w.keys, _owner, 'owner text', ownerAt),
+          ),
+        ],
+      );
+      final bobSeg = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [
+          FeedEntry(
+            FeedKind.record,
+            await sealed(bobKeys ?? w.keys, _bob, 'bob text', 6),
+          ),
+        ],
+      );
+      return readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [w.ownerSeg0, w.ownerSeg1, ownerSeg, bobSeg],
+        archive: MemoryFeedArchive(),
+      );
+    }
+
+    Future<String> bodyAfter(FeedView view, ConflictChoice choice) async {
+      final merged = await mergeFeedRecords(
+        keys: w.keys,
+        view: view,
+        adapter: _Adapter((l, r) => choice),
+      );
+      return utf8.decode(merged.records.single.body!);
+    }
+
+    test('keeping the remote value yields the other head than keeping the '
+        'local one', () async {
+      final view = await twoHeads();
+      final local = await bodyAfter(view, const KeepLocal());
+      final remote = await bodyAfter(view, const KeepRemote());
+      expect({local, remote}, {'owner text', 'bob text'});
+    });
+
+    test('a merged body becomes the record value', () async {
+      final merged = await bodyAfter(
+        await twoHeads(),
+        Merged(Uint8List.fromList(utf8Bytes('merged text'))),
+      );
+      expect(merged, 'merged text');
+    });
+
+    test('a merged record takes the later modification time of its two '
+        'heads, whichever head comes first', () async {
+      final merged = await mergeFeedRecords(
+        keys: w.keys,
+        view: await twoHeads(ownerAt: 7),
+        adapter: _Adapter(
+          (l, r) => Merged(Uint8List.fromList(utf8Bytes('merged text'))),
+        ),
+      );
+      expect(merged.records.single.modifiedMs, 7);
+    });
+
+    test(
+      'a head that does not open is counted and the rest still folds',
+      () async {
+        final other = PoolKeys(
+          app: _app,
+          poolId: _pool,
+          naming: w.keys.naming,
+          epochs: {1: Uint8List.fromList(List.filled(64, 9))},
+        );
+        final adapter = _Adapter((l, r) => const KeepLocal());
+        final merged = await mergeFeedRecords(
+          keys: w.keys,
+          view: await twoHeads(bobKeys: other),
+          adapter: adapter,
+        );
+        expect(merged.unreadable, 1);
+        expect(adapter.calls, isEmpty);
+        expect(utf8.decode(merged.records.single.body!), 'owner text');
+      },
+    );
+  });
+}
+
+bool _lessThan(Uint8List a, Uint8List b) {
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return a[i] < b[i];
+  }
+  return false;
+}

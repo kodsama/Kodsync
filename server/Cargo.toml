@@ -1,0 +1,60 @@
+[package]
+name = "kodsync-server"
+version = "1.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+name = "kodsync"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kodsync"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8.9", features = ["ws"] }
+http-body = "1.1.0"
+hyper = { version = "1.13.0", features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+base64 = "0.23.1"
+hmac = "0.13.0"
+futures-util = "0.3.34"
+getrandom = { version = "0.4.3", features = ["sys_rng"] }
+ml-dsa = "0.1.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "any", "sqlite", "postgres", "macros", "migrate", "tls-rustls-aws-lc-rs"] }
+time = { version = "0.3.55", features = ["formatting", "macros"] }
+tokio = { version = "1.54.1", features = ["full"] }
+tower = { version = "0.5.3", features = ["util"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[features]
+# Signing code for tests and fixtures. The server only verifies, so the release
+# binary carries none of it.
+test-support = []
+
+[dev-dependencies]
+kodsync-server = { path = ".", features = ["test-support"] }
+http-body-util = "0.1.5"
+ml-kem = "0.3.4"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["test-util"] }
+tokio-tungstenite = "0.29"
+yaml-rust2 = "0.13.2"
+
+# Tests sign and verify with ML-DSA-87 thousands of times; unoptimized it takes
+# minutes per test binary.
+[profile.dev.package.ml-dsa]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+# ML-KEM in the interop tests and the pool crypto runs in debug builds.
+[profile.dev.package.sha3]
+opt-level = 3

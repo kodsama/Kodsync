@@ -1,0 +1,147 @@
+import 'dart:typed_data';
+
+import 'errors.dart';
+import 'feed.dart' show kFeedMaxBytes;
+import 'members.dart' show isValidDeviceId;
+
+/// A folder the person controls, as the feeds see it: relative paths with `/`
+/// separators, files written once and never overwritten. A store makes no
+/// promise beyond that: it may reorder, delay or hide what other devices
+/// wrote, and the feed checks in `feed_state.dart` judge what it returns.
+/// Reads what a folder holds, for a reader that needs nothing more.
+abstract interface class FolderReader {
+  /// The bytes at [path], or null when there is no file there.
+  Future<Uint8List?> read(String path);
+}
+
+abstract interface class FolderStore implements FolderReader {
+  /// The names one level below [dir], files and folders alike. Empty when
+  /// [dir] does not exist.
+  Future<List<String>> list(String dir);
+
+  @override
+  Future<Uint8List?> read(String path);
+
+  /// Creates [path] with [bytes] only when nothing is there. Returns false
+  /// when the path already exists, and leaves it as it was.
+  Future<bool> writeOnce(String path, Uint8List bytes);
+
+  /// Removes the file or folder at [path], a folder with everything in it.
+  /// Removing a missing path does nothing.
+  Future<void> delete(String path);
+
+  /// When the file at [path] was last written, in milliseconds since the
+  /// epoch, as the folder's provider keeps it, or null when there is no file.
+  /// The recovery clock reads it (`folder_clock.dart`).
+  Future<int?> modifiedMs(String path);
+}
+
+/// A folder held in memory, with the write-once rule: a name that exists
+/// refuses a second write. A recovery snapshot waits in one until its responder
+/// is checked. A memory folder has no provider clock, so it keeps no times.
+class MemoryFolderStore implements FolderStore {
+  /// Every file held, by path. Tests change it directly to stand in for another
+  /// device's writes.
+  final Map<String, Uint8List> files = {};
+
+  @override
+  Future<List<String>> list(String dir) async {
+    final prefix = '$dir/';
+    return {
+      for (final p in files.keys)
+        if (p.startsWith(prefix)) p.substring(prefix.length).split('/').first,
+    }.toList()..sort();
+  }
+
+  @override
+  Future<Uint8List?> read(String path) async => files[path];
+
+  @override
+  Future<bool> writeOnce(String path, Uint8List bytes) async {
+    if (files.containsKey(path)) return false;
+    files[path] = Uint8List.fromList(bytes);
+    return true;
+  }
+
+  // Removes a folder with everything in it.
+  @override
+  Future<void> delete(String path) async =>
+      files.removeWhere((k, _) => k == path || k.startsWith('$path/'));
+
+  @override
+  Future<int?> modifiedMs(String path) async => null;
+}
+
+/// Throws [KodsyncException] for a path that could leave the folder or name
+/// nothing: empty or dot segments, a backslash, a leading slash.
+void checkFolderPath(String path) {
+  if (path.isEmpty || path.startsWith('/') || path.contains('\\')) {
+    throw KodsyncException('not a folder path: $path');
+  }
+  for (final part in path.split('/')) {
+    if (part.isEmpty || part == '.' || part == '..') {
+      throw KodsyncException('not a folder path: $path');
+    }
+  }
+}
+
+/// Limits on what one sync reads from a folder. Any member or the provider can
+/// write without bound, so a read is capped before its bytes are buffered. A
+/// feed over a cap is refused for that sync; the rest of the folder still reads.
+const int kMaxFileBytes = kFeedMaxBytes;
+const int kMaxListingBytes = 16 * 1024 * 1024;
+
+/// Names one listing may hold. A directory has no byte count to cap, so its
+/// listing is capped by entries.
+const int kMaxListingEntries = 100000;
+
+/// The read caps a folder pool applies to each sync. Injected through
+/// [FolderMode] so tests can reach a cap with small numbers.
+class FolderLimits {
+  const FolderLimits({
+    this.filesPerFeed = 10000,
+    this.filesPerSync = 100000,
+    this.bytesPerSync = 512 * 1024 * 1024,
+  });
+
+  final int filesPerFeed;
+  final int filesPerSync;
+  final int bytesPerSync;
+}
+
+/// Raised by a store when a body or a listing is over its cap. A caller refuses
+/// the feed it was reading, not the sync.
+class FolderLimitException extends KodsyncException {
+  const FolderLimitException(super.message);
+}
+
+/// Buffers [body], refusing before the first byte past [limit] is kept.
+Future<Uint8List> readCapped(
+  Stream<List<int>> body,
+  int limit,
+  String what,
+) async {
+  final out = BytesBuilder(copy: false);
+  await for (final chunk in body) {
+    if (out.length + chunk.length > limit) {
+      throw FolderLimitException('$what is over $limit bytes');
+    }
+    out.add(chunk);
+  }
+  return out.takeBytes();
+}
+
+/// Whether [name] can be one entry of a folder. A listing may hold names that
+/// decode to a path (`..%2F..%2Fx`) or carry control characters; those are not
+/// entries and must not reach a path.
+bool isSafeEntryName(String name) =>
+    name.isNotEmpty &&
+    name != '.' &&
+    name != '..' &&
+    !RegExp(r'[/\\\x00-\x1f\x7f]').hasMatch(name);
+
+/// Whether [name] is one entry of `feeds/`: a safe name that is also a device
+/// id. Archives key their files by device id, so any other name is refused
+/// before it reaches one.
+bool isFolderDeviceName(String name) =>
+    isSafeEntryName(name) && isValidDeviceId(name);

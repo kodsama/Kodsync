@@ -1,0 +1,105 @@
+import 'dart:math';
+import 'dart:typed_data';
+
+import '../codec.dart';
+import '../peer_session.dart';
+import 'https_client.dart';
+import 'websocket.dart';
+
+/// How long a relay listen waits for a dialer. The server ends an idle listen
+/// itself; a listener that sees the end opens another at once.
+const Duration kRelayPairWait = Duration(hours: 1);
+
+/// The relay path of [token] for a `listen` or a `dial`. The server pairs the
+/// two sockets and forwards their bytes unread.
+String _relayPath(Uint8List token, String role) =>
+    '/v1/relay/${b64u(token)}?role=$role';
+
+/// `host[:port]`, as the Host header names the server.
+String _hostHeader(Uri server) =>
+    server.hasPort ? '${server.host}:${server.port}' : server.host;
+
+/// The relay's byte stream over TLS to [server]: the peer's own TLS session
+/// runs inside it, so the server forwards ciphertext only.
+Future<WebSocketChannel> _openRelay(
+  Uri server,
+  Uint8List token,
+  String role, {
+  List<String>? anchorsPem,
+  required Duration timeout,
+}) async {
+  final transport = await openProfileChannel(
+    server,
+    anchorsPem: anchorsPem,
+    timeout: timeout,
+  );
+  return WebSocketChannel.connect(
+    transport,
+    host: _hostHeader(server),
+    path: _relayPath(token, role),
+    timeout: timeout,
+  );
+}
+
+/// Dials the peer that listens on [token] at the relay of [server]. The relay
+/// pairs it with that listener; the peer's TLS session starts on the channel.
+Future<PeerChannel> dialRelay(
+  Uri server,
+  Uint8List token, {
+  List<String>? anchorsPem,
+  Duration timeout = kPeerTimeout,
+}) =>
+    _openRelay(server, token, 'dial', anchorsPem: anchorsPem, timeout: timeout);
+
+/// Waits on the relay of [server] for a dialer that names [token]. The channel
+/// has no bytes until a dialer pairs; await [RelayListenChannel.awaitPairing]
+/// before use.
+Future<RelayListenChannel> listenRelay(
+  Uri server,
+  Uint8List token, {
+  List<String>? anchorsPem,
+  Duration timeout = kPeerTimeout,
+}) async => RelayListenChannel(
+  await _openRelay(
+    server,
+    token,
+    'listen',
+    anchorsPem: anchorsPem,
+    timeout: timeout,
+  ),
+);
+
+/// A relay listener's channel, before and after its dialer pairs.
+class RelayListenChannel implements PeerChannel {
+  RelayListenChannel(this._socket);
+
+  final WebSocketChannel _socket;
+
+  /// A byte the wait read ahead, handed to the first [read] after it.
+  Uint8List _head = Uint8List(0);
+
+  /// Completes when a dialer pairs with this listener: its first byte is the
+  /// start of the peer's TLS handshake.
+  Future<void> awaitPairing() async {
+    _head = await _socket.read(1, kRelayPairWait);
+  }
+
+  @override
+  Future<void> write(Uint8List bytes) => _socket.write(bytes);
+
+  @override
+  Future<Uint8List> read(int count, Duration timeout) async {
+    if (_head.isEmpty) return _socket.read(count, timeout);
+    final head = _head;
+    final take = min(count, head.length);
+    _head = Uint8List.sublistView(head, take);
+    if (take == count) return Uint8List.sublistView(head, 0, take);
+    return cat([
+      Uint8List.sublistView(head, 0, take),
+      await _socket.read(count - take, timeout),
+    ]);
+  }
+
+  @override
+  Future<void> close() => _socket.close();
+}

@@ -1,0 +1,778 @@
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:kodsync/src/chain.dart';
+import 'package:kodsync/src/chain_rules.dart';
+import 'package:kodsync/src/chain_state.dart';
+import 'package:kodsync/src/crypto.dart';
+import 'package:kodsync/src/errors.dart';
+import 'package:kodsync/src/feed_state.dart';
+import 'package:test/test.dart';
+
+const _app = 'app';
+const _pool = 'pool-under-test';
+final _rand = Random(19);
+
+Uint8List _bytes(int n) =>
+    Uint8List.fromList(List.generate(n, (_) => _rand.nextInt(256)));
+
+class _Person {
+  _Person(this.id, this.sign, this.box);
+
+  // Member ids are 22-character canonical base64url. The kit's name is not a device.
+  static Future<_Person> make(String name) async => _Person(
+    name == kKitActor ? name : name.padRight(22, 'A'),
+    SignKey.fromSeed(_bytes(32)),
+    KemKey.fromSeed(_bytes(64)),
+  );
+
+  final String id;
+  final SignKey sign;
+  final KemKey box;
+
+  Uint8List get signPub => sign.publicKey;
+  Uint8List get boxPub => box.publicKey;
+}
+
+/// The entries of one chain as raw bytes, which the hosted and the folder
+/// reader both take.
+class _Log {
+  final List<Uint8List> raws = [];
+
+  Future<ChainHead> head() async {
+    if (raws.isEmpty) return ChainHead(-1, ChainHead.zeroHash);
+    final last = ChainEntry.parse(raws.last);
+    return ChainHead(last.seq, await last.hash());
+  }
+
+  Future<Uint8List> entry(
+    ChainKind kind,
+    String actor,
+    Uint8List payload,
+    SignKey signer,
+  ) async {
+    final h = await head();
+    return buildChainEntry(
+      app: _app,
+      poolId: _pool,
+      seq: h.nextSeq,
+      prev: h.nextPrev,
+      kind: kind,
+      actor: actor,
+      payload: payload,
+      signer: signer,
+      random: _rand,
+    );
+  }
+
+  Future<void> add(
+    ChainKind kind,
+    String actor,
+    Uint8List payload,
+    SignKey signer,
+  ) async => raws.add(await entry(kind, actor, payload, signer));
+
+  Future<ChainState> hosted() => ChainState.replay(
+    app: _app,
+    poolId: _pool,
+    entries: [for (final r in raws) (raw: r, receivedAt: null)],
+  );
+
+  Future<ChainView> folder(Uint8List bad) =>
+      evaluateChain(app: _app, poolId: _pool, raw: [...raws, bad]);
+}
+
+/// Both readers refuse [bad] after the log, and the log's own head is kept.
+Future<void> _expectRefused(_Log log, Uint8List bad, String why) async {
+  final state = await log.hosted();
+  await expectLater(
+    state.extend(bad),
+    throwsA(isA<IntegrityException>()),
+    reason: '$why: hosted reader accepted it',
+  );
+  final view = await log.folder(bad);
+  expect(
+    view.head!.seq,
+    log.raws.length - 1,
+    reason: '$why: folder reader accepted it',
+  );
+}
+
+/// Facts of a chain with no recovery open, whose kit signs with [kitSignPub].
+class _NoRecoveryFacts implements ChainFacts {
+  _NoRecoveryFacts(this.kitSignPub);
+
+  @override
+  final Uint8List kitSignPub;
+  @override
+  String get owner => 'owner-id';
+  @override
+  int get currentEpoch => 0;
+  @override
+  bool get rotationDue => false;
+  @override
+  String? get rotationDueBy => null;
+  @override
+  int get protocol => 1;
+  @override
+  bool get deleted => false;
+  @override
+  bool get kitSpent => false;
+  @override
+  String? get pendingDevice => null;
+  @override
+  Iterable<String> get activeDeviceIds => const ['owner-id'];
+  @override
+  bool isActive(String deviceId) => deviceId == 'owner-id';
+  @override
+  bool isKnown(String deviceId) => deviceId == 'owner-id';
+  @override
+  bool hasCaseVariant(String deviceId) => false;
+  @override
+  Uint8List? memberSignPub(String deviceId) => null;
+}
+
+void main() {
+  late _Person alice;
+  late _Person bob;
+  late _Person carol;
+  late _Person dave;
+  late _Person erin;
+  late _Person kit;
+  late _Log log;
+
+  setUpAll(() async {
+    alice = await _Person.make('alice');
+    bob = await _Person.make('bob');
+    carol = await _Person.make('carol');
+    dave = await _Person.make('dave');
+    erin = await _Person.make('erin');
+    kit = await _Person.make(kKitActor);
+  });
+
+  // Genesis, three adds, then carol removed: alice, bob and dave are active.
+  setUp(() async {
+    log = _Log();
+    await log.add(
+      ChainKind.genesis,
+      alice.id,
+      ChainPayload.genesis(
+        kitPackage: Uint8List(366),
+        kitWrapCommit: Uint8List(64),
+        deviceId: alice.id,
+        signPub: alice.signPub,
+        boxPub: alice.boxPub,
+        kitSignPub: kit.signPub,
+        kitId: Uint8List(32),
+        kitBoxPub: kit.boxPub,
+      ),
+      alice.sign,
+    );
+    for (final p in [bob, carol, dave]) {
+      await log.add(
+        ChainKind.add,
+        alice.id,
+        ChainPayload.add(deviceId: p.id, signPub: p.signPub, boxPub: p.boxPub),
+        alice.sign,
+      );
+    }
+    await log.add(
+      ChainKind.remove,
+      alice.id,
+      ChainPayload.remove(deviceId: carol.id),
+      alice.sign,
+    );
+  });
+
+  test('a recovery completes only while one is open', () async {
+    final kitKey = SignKey.fromSeed(_bytes(32));
+    final raw = await buildChainEntry(
+      app: _app,
+      poolId: _pool,
+      seq: 1,
+      prev: ChainHead.zeroHash,
+      kind: ChainKind.recoverComplete,
+      actor: kKitActor,
+      payload: Uint8List(0),
+      signer: kitKey,
+      random: _rand,
+    );
+    final refusal = await refuseChainEntry(
+      app: _app,
+      poolId: _pool,
+      entry: ChainEntry.parse(raw),
+      body: const ChainBody(),
+      facts: _NoRecoveryFacts(kitKey.publicKey),
+    );
+    expect(refusal, 'no recovery is open');
+  });
+
+  group('the shared entry rules judge hosted and folder chains alike', () {
+    test('a valid entry is accepted by both readers', () async {
+      final ok = await log.entry(
+        ChainKind.rotate,
+        alice.id,
+        ChainPayload.rotate(epoch: 2, authHash: _bytes(64)),
+        alice.sign,
+      );
+      await (await log.hosted()).extend(ok);
+      final view = await log.folder(ok);
+      expect(view.head!.seq, log.raws.length);
+    });
+
+    test('an add of a member already in the chain', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.add,
+          alice.id,
+          ChainPayload.add(
+            deviceId: bob.id,
+            signPub: bob.signPub,
+            boxPub: bob.boxPub,
+          ),
+          alice.sign,
+        ),
+        'add of an active member',
+      );
+    });
+
+    test('an add of a removed device, which joins once only', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.add,
+          alice.id,
+          ChainPayload.add(
+            deviceId: carol.id,
+            signPub: carol.signPub,
+            boxPub: carol.boxPub,
+          ),
+          alice.sign,
+        ),
+        'add of a removed device',
+      );
+    });
+
+    test('an add that names the recovery kit as a device', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.add,
+          alice.id,
+          ChainPayload.add(
+            deviceId: kKitActor,
+            signPub: erin.signPub,
+            boxPub: erin.boxPub,
+          ),
+          alice.sign,
+        ),
+        'add of the kit',
+      );
+    });
+
+    test('a remove by a member that is neither owner nor target', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.remove,
+          bob.id,
+          ChainPayload.remove(deviceId: dave.id),
+          bob.sign,
+        ),
+        'remove by a bystander',
+      );
+    });
+
+    test('an owner leave while other devices are active', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.remove,
+          alice.id,
+          ChainPayload.remove(deviceId: alice.id),
+          alice.sign,
+        ),
+        'owner leaves without transferring',
+      );
+    });
+
+    test('a removal by a device that is no longer active', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.add,
+          carol.id,
+          ChainPayload.add(
+            deviceId: erin.id,
+            signPub: erin.signPub,
+            boxPub: erin.boxPub,
+          ),
+          carol.sign,
+        ),
+        'add by a removed device',
+      );
+    });
+
+    test('an entry whose signature is by another device', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.add,
+          bob.id,
+          ChainPayload.add(
+            deviceId: erin.id,
+            signPub: erin.signPub,
+            boxPub: erin.boxPub,
+          ),
+          alice.sign,
+        ),
+        'bad signature',
+      );
+    });
+
+    test('an ownership transfer by a non-owner', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.owner,
+          bob.id,
+          ChainPayload.owner(deviceId: dave.id),
+          bob.sign,
+        ),
+        'transfer by a non-owner',
+      );
+    });
+
+    test('an ownership transfer to the owner or a removed device', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.owner,
+          alice.id,
+          ChainPayload.owner(deviceId: alice.id),
+          alice.sign,
+        ),
+        'transfer to self',
+      );
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.owner,
+          alice.id,
+          ChainPayload.owner(deviceId: carol.id),
+          alice.sign,
+        ),
+        'transfer to a removed device',
+      );
+    });
+
+    test('a delete by a member is refused and the owner may delete', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.delete,
+          bob.id,
+          ChainPayload.delete(),
+          bob.sign,
+        ),
+        'delete by a member',
+      );
+      final ok = await log.entry(
+        ChainKind.delete,
+        alice.id,
+        ChainPayload.delete(),
+        alice.sign,
+      );
+      final state = await (await log.hosted()).extend(ok);
+      expect(state.deleted, isTrue);
+      expect((await log.folder(ok)).deleted, isTrue);
+    });
+
+    test('a kit replacement by a member while no veto stands', () async {
+      final newKit = SignKey.fromSeed(_bytes(32));
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.kit,
+          bob.id,
+          ChainPayload.kit(
+            kitPackage: Uint8List(366),
+            wrapCommit: Uint8List(64),
+            signPub: newKit.publicKey,
+            kitId: Uint8List(32),
+            boxPub: (KemKey.fromSeed(_bytes(64))).publicKey,
+          ),
+          bob.sign,
+        ),
+        'kit replaced by a member',
+      );
+    });
+
+    test('a kit entry signed by the recovery kit', () async {
+      final newKit = SignKey.fromSeed(_bytes(32));
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.kit,
+          kKitActor,
+          ChainPayload.kit(
+            kitPackage: Uint8List(366),
+            wrapCommit: Uint8List(64),
+            signPub: newKit.publicKey,
+            kitId: Uint8List(32),
+            boxPub: (KemKey.fromSeed(_bytes(64))).publicKey,
+          ),
+          kit.sign,
+        ),
+        'kit kind signed by the kit',
+      );
+    });
+
+    test('a rotation that skips an epoch', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.rotate,
+          alice.id,
+          ChainPayload.rotate(epoch: 3, authHash: _bytes(64)),
+          alice.sign,
+        ),
+        'rotation skips an epoch',
+      );
+    });
+
+    test('a member rotates a pool that is due for the owner', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.rotate,
+          bob.id,
+          ChainPayload.rotate(epoch: 2, authHash: _bytes(64)),
+          bob.sign,
+        ),
+        'a member rotates a due pool it did not make due',
+      );
+    });
+
+    test('a rotation with nothing due is refused', () async {
+      await log.add(
+        ChainKind.rotate,
+        alice.id,
+        ChainPayload.rotate(epoch: 2, authHash: _bytes(64)),
+        alice.sign,
+      );
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.rotate,
+          alice.id,
+          ChainPayload.rotate(epoch: 3, authHash: _bytes(64)),
+          alice.sign,
+        ),
+        'rotation with nothing due',
+      );
+    });
+
+    test(
+      'the device whose rekey made a rotation due rotates it, once',
+      () async {
+        final newSign = SignKey.fromSeed(_bytes(32));
+        final h = await log.head();
+        final payload = await ChainPayload.rekey(
+          app: _app,
+          poolId: _pool,
+          seq: h.nextSeq,
+          prev: h.nextPrev,
+          actor: bob.id,
+          newSigner: newSign,
+          signPub: newSign.publicKey,
+          boxPub: bob.boxPub,
+          fromSeq: 0,
+          random: _rand,
+        );
+        await log.add(ChainKind.rekey, bob.id, payload, bob.sign);
+        final rotate = await log.entry(
+          ChainKind.rotate,
+          bob.id,
+          ChainPayload.rotate(epoch: 2, authHash: _bytes(64)),
+          newSign,
+        );
+        await (await log.hosted()).extend(rotate);
+        expect((await log.folder(rotate)).head!.seq, log.raws.length);
+        await log.add(
+          ChainKind.rotate,
+          bob.id,
+          ChainPayload.rotate(epoch: 2, authHash: _bytes(64)),
+          newSign,
+        );
+        await _expectRefused(
+          log,
+          await log.entry(
+            ChainKind.rotate,
+            bob.id,
+            ChainPayload.rotate(epoch: 3, authHash: _bytes(64)),
+            newSign,
+          ),
+          'rotation by the rekeyer after its rotation landed',
+        );
+      },
+    );
+
+    test('an owner removal hands the due rotation back to the owner', () async {
+      final newSign = SignKey.fromSeed(_bytes(32));
+      final h = await log.head();
+      final payload = await ChainPayload.rekey(
+        app: _app,
+        poolId: _pool,
+        seq: h.nextSeq,
+        prev: h.nextPrev,
+        actor: bob.id,
+        newSigner: newSign,
+        signPub: newSign.publicKey,
+        boxPub: bob.boxPub,
+        fromSeq: 0,
+        random: _rand,
+      );
+      await log.add(ChainKind.rekey, bob.id, payload, bob.sign);
+      await log.add(
+        ChainKind.remove,
+        alice.id,
+        ChainPayload.remove(deviceId: dave.id),
+        alice.sign,
+      );
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.rotate,
+          bob.id,
+          ChainPayload.rotate(epoch: 2, authHash: _bytes(64)),
+          newSign,
+        ),
+        'rekeyer rotates after the owner removed a device',
+      );
+    });
+
+    test('a rekey whose new key does not sign it', () async {
+      final newSign = SignKey.fromSeed(_bytes(32));
+      final otherSign = SignKey.fromSeed(_bytes(32));
+      final h = await log.head();
+      final payload = await ChainPayload.rekey(
+        app: _app,
+        poolId: _pool,
+        seq: h.nextSeq,
+        prev: h.nextPrev,
+        actor: bob.id,
+        newSigner: otherSign,
+        signPub: newSign.publicKey,
+        boxPub: bob.boxPub,
+        fromSeq: 0,
+        random: _rand,
+      );
+      await _expectRefused(
+        log,
+        await log.entry(ChainKind.rekey, bob.id, payload, bob.sign),
+        'rekey signed by another key',
+      );
+    });
+
+    test('a recovery started by a member rather than the kit', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.recoverStart,
+          bob.id,
+          ChainPayload.recoverStart(
+            deviceId: erin.id,
+            signPub: erin.signPub,
+            boxPub: erin.boxPub,
+          ),
+          bob.sign,
+        ),
+        'recovery started by a member',
+      );
+    });
+
+    test('a recovery started for a device already a member', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.recoverStart,
+          kKitActor,
+          ChainPayload.recoverStart(
+            deviceId: dave.id,
+            signPub: dave.signPub,
+            boxPub: dave.boxPub,
+          ),
+          kit.sign,
+        ),
+        'recovery for an active member',
+      );
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.recoverStart,
+          kKitActor,
+          ChainPayload.recoverStart(
+            deviceId: carol.id,
+            signPub: carol.signPub,
+            boxPub: carol.boxPub,
+          ),
+          kit.sign,
+        ),
+        'recovery for a removed device',
+      );
+    });
+
+    test(
+      'a recovery started for a malformed id or a case variant of a member',
+      () async {
+        await _expectRefused(
+          log,
+          await log.entry(
+            ChainKind.recoverStart,
+            kKitActor,
+            ChainPayload.recoverStart(
+              deviceId: 'Not A Device',
+              signPub: dave.signPub,
+              boxPub: dave.boxPub,
+            ),
+            kit.sign,
+          ),
+          'recovery for a malformed device id',
+        );
+        await _expectRefused(
+          log,
+          await log.entry(
+            ChainKind.recoverStart,
+            kKitActor,
+            ChainPayload.recoverStart(
+              deviceId: dave.id.toUpperCase(),
+              signPub: dave.signPub,
+              boxPub: dave.boxPub,
+            ),
+            kit.sign,
+          ),
+          'recovery for a case variant of a member',
+        );
+      },
+    );
+
+    test(
+      'a recover-cancel or recover-complete with no open recovery',
+      () async {
+        await _expectRefused(
+          log,
+          await log.entry(
+            ChainKind.recoverCancel,
+            kKitActor,
+            ChainPayload.recoverCancel(deviceId: dave.id),
+            kit.sign,
+          ),
+          'cancel with none open',
+        );
+        await _expectRefused(
+          log,
+          await log.entry(
+            ChainKind.recoverComplete,
+            kKitActor,
+            ChainPayload.recoverComplete(deviceId: dave.id),
+            kit.sign,
+          ),
+          'complete with none open',
+        );
+      },
+    );
+    test('two member kit entries at one seq are both refused, so no fork '
+        'forms', () async {
+      final erin = await _Person.make('erin');
+      await log.add(
+        ChainKind.recoverStart,
+        kKitActor,
+        ChainPayload.recoverStart(
+          deviceId: erin.id,
+          signPub: erin.signPub,
+          boxPub: erin.boxPub,
+        ),
+        kit.sign,
+      );
+      await log.add(
+        ChainKind.recoverCancel,
+        alice.id,
+        ChainPayload.recoverCancel(deviceId: erin.id),
+        alice.sign,
+      );
+      final head = (await log.head()).nextSeq - 1;
+      Future<Uint8List> kitBy(_Person m) async {
+        final fresh = await _Person.make('kit-${m.id}');
+        return log.entry(
+          ChainKind.kit,
+          m.id,
+          ChainPayload.kit(
+            kitPackage: Uint8List(366),
+            wrapCommit: Uint8List(64),
+            signPub: fresh.signPub,
+            kitId: Uint8List(32),
+            boxPub: fresh.boxPub,
+          ),
+          m.sign,
+        );
+      }
+
+      final bobKit = await kitBy(bob);
+      final daveKit = await kitBy(dave);
+      final both = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [...log.raws, bobKit, daveKit],
+      );
+      expect(both.forks, isEmpty);
+      expect(
+        both.refusedEntries.map((r) => r.actor),
+        containsAll([bob.id, dave.id]),
+      );
+      expect(both.head!.seq, head);
+    });
+  });
+
+  group('inviteLapsed', () {
+    const window = Duration(minutes: 15);
+    const added = 1000000;
+
+    test('an unproven invite lapses only after the window', () {
+      bool lapsed(int nowMs) => inviteLapsed(
+        proven: false,
+        addedAtMs: added,
+        nowMs: nowMs,
+        window: window,
+      );
+      expect(lapsed(added + window.inMilliseconds - 1), isFalse);
+      expect(lapsed(added + window.inMilliseconds), isFalse);
+      expect(lapsed(added + window.inMilliseconds + 1), isTrue);
+    });
+
+    test('a proven device never lapses', () {
+      expect(
+        inviteLapsed(
+          proven: true,
+          addedAtMs: added,
+          nowMs: added + window.inMilliseconds * 10,
+          window: window,
+        ),
+        isFalse,
+      );
+    });
+
+    test('an invite with no receipt time does not lapse', () {
+      expect(
+        inviteLapsed(
+          proven: false,
+          addedAtMs: null,
+          nowMs: added + window.inMilliseconds * 10,
+          window: window,
+        ),
+        isFalse,
+      );
+    });
+  });
+}

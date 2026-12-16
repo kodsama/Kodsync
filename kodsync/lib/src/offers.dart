@@ -1,0 +1,421 @@
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'adapter.dart';
+import 'chain.dart';
+import 'cms.dart';
+import 'codec.dart';
+import 'crypto.dart';
+import 'errors.dart';
+import 'members.dart';
+import 'padding.dart';
+import 'wrap.dart';
+
+/// Everything derived from one offer secret, which only the QR code carries.
+class OfferKeys {
+  OfferKeys._(
+    this.secret,
+    this.offerId,
+    this.hello,
+    this.psk,
+    this.peerTopic,
+    this.peerKey,
+  );
+
+  /// [secret] is the [kOfferSecretBytes] bytes in the QR code.
+  static Future<OfferKeys> fromSecret(String app, Uint8List secret) async {
+    return OfferKeys._(
+      secret,
+      b64u(await derive(secret, 'offer-id', [app], 16)),
+      await derive(secret, 'offer-hello', [app]),
+      await derive(secret, 'offer-psk', [app]),
+      await derive(secret, 'peer-offer-topic', [app], 32),
+      await derive(secret, 'peer-offer-blob', [app]),
+    );
+  }
+
+  /// The offer secret itself. It keys the outer layer of the welcome.
+  final Uint8List secret;
+  final String offerId;
+  final Uint8List hello;
+  final Uint8List psk;
+
+  /// The rendezvous topic a peer offer's new device posts its endpoints under.
+  /// Only the secret holder derives it, and the server cannot link it to a pool.
+  final Uint8List peerTopic;
+
+  /// Seals the endpoints a peer offer posts under [peerTopic].
+  final Uint8List peerKey;
+}
+
+/// The commitment to the new device's nonce, which it reveals only after the
+/// welcome is opened. Fixed in the hello, so the welcome cannot be ground for
+/// digits that match.
+Future<Uint8List> offerCommit(List<int> nonce) async =>
+    sha512(cat([versioned('offer-commit'), nonce]));
+
+class Hello {
+  const Hello({
+    required this.app,
+    required this.device,
+    required this.ephPub,
+    required this.poolId,
+    required this.poolKeyword,
+    required this.hasData,
+    required this.createdAtMs,
+    required this.commit,
+  });
+
+  factory Hello.fromJson(Map<String, Object?> j) {
+    final pool = j['pool'];
+    String? poolId;
+    String? keyword;
+    if (pool != null) {
+      final m = pool as Map<String, Object?>;
+      poolId = m['id']! as String;
+      keyword = m['keyword']! as String;
+    }
+    if (j['v'] != 1) throw const FormatException('unsupported hello version');
+    final eph = unb64u(j['eph']! as String);
+    if (eph.length != kKemPubBytes) {
+      throw const FormatException('eph has the wrong size');
+    }
+    final commit = unb64u(j['commit']! as String);
+    if (commit.length != kHashBytes) {
+      throw const FormatException('commit has the wrong size');
+    }
+    return Hello(
+      commit: commit,
+      app: j['app']! as String,
+      device: DeviceDescriptor.fromJson(j['device']! as Map<String, Object?>),
+      ephPub: eph,
+      poolId: poolId,
+      poolKeyword: keyword,
+      hasData: j['hasData']! as bool,
+      createdAtMs: j['createdAtMs']! as int,
+    );
+  }
+
+  final String app;
+  final DeviceDescriptor device;
+  final Uint8List ephPub;
+  final String? poolId;
+  final String? poolKeyword;
+  final bool hasData;
+  final int createdAtMs;
+
+  /// [offerCommit] of the nonce the new device reveals after the welcome.
+  final Uint8List commit;
+
+  Map<String, Object?> toJson() => {
+    'v': 1,
+    'app': app,
+    'device': device.toJson(),
+    'eph': b64u(ephPub),
+    'commit': b64u(commit),
+    'pool': poolId == null ? null : {'id': poolId, 'keyword': poolKeyword},
+    'hasData': hasData,
+    'createdAtMs': createdAtMs,
+  };
+}
+
+Uint8List _revealAad(String app, String offerId) =>
+    cat([versioned('offer-reveal'), lpStr(app), lpStr(offerId)]);
+
+/// The new device's nonce, sealed under K_psk once the welcome is open.
+Future<Uint8List> sealReveal({
+  required OfferKeys keys,
+  required String app,
+  required Uint8List nonce,
+  required Random random,
+}) => sealSym(
+  key: keys.psk,
+  label: 'offer-reveal',
+  context: _revealAad(app, keys.offerId),
+  plain: nonce,
+  random: random,
+);
+
+/// Opens the reveal and checks it against the commitment in the hello. A
+/// nonce that does not match is an attack or a bug; the digits must not be
+/// shown.
+Future<Uint8List> openReveal({
+  required OfferKeys keys,
+  required String app,
+  required Uint8List blob,
+  required Uint8List commit,
+}) async {
+  final nonce = await openSym(
+    key: keys.psk,
+    label: 'offer-reveal',
+    context: _revealAad(app, keys.offerId),
+    sealed: blob,
+  );
+  if (nonce.length != kOfferNonceBytes ||
+      !constantTimeEquals(await offerCommit(nonce), commit)) {
+    throw const IntegrityException('the reveal does not match the commitment');
+  }
+  return nonce;
+}
+
+/// The new device's nonce, which the commitment in the hello binds.
+const int kOfferNonceBytes = 32;
+
+Uint8List _helloAad(String app, String offerId) =>
+    cat([versioned('offer-hello'), lpStr(app), lpStr(offerId)]);
+
+/// The padded JSON frame an offer message is sealed as.
+Uint8List _offerFrame(Map<String, Object?> json) =>
+    framePadded(utf8.encode(jsonEncode(json)), Sensitivity.normal);
+
+Future<Uint8List> sealHello({
+  required OfferKeys keys,
+  required Hello hello,
+  required Random random,
+}) => sealSym(
+  key: keys.hello,
+  label: 'offer-hello',
+  context: _helloAad(hello.app, keys.offerId),
+  plain: _offerFrame(hello.toJson()),
+  random: random,
+);
+
+/// Throws [IntegrityException] for a wrong key or a changed byte, and
+/// [FormatException] for a body that is not a hello.
+Future<Hello> openHello({
+  required OfferKeys keys,
+  required String app,
+  required Uint8List blob,
+}) async {
+  final plain = await openSym(
+    key: keys.hello,
+    label: 'offer-hello',
+    context: _helloAad(app, keys.offerId),
+    sealed: blob,
+  );
+  try {
+    return Hello.fromJson(
+      jsonDecode(utf8.decode(unframePadded(plain))) as Map<String, Object?>,
+    );
+  } on TypeError {
+    throw const FormatException('malformed hello');
+  }
+}
+
+class Welcome {
+  const Welcome({
+    required this.app,
+    required this.server,
+    required this.poolId,
+    required this.protocol,
+    required this.keyword,
+    required this.currentEpoch,
+    required this.epochs,
+    required this.chainSeq,
+    required this.chainHash,
+    required this.deviceId,
+    required this.invitedById,
+    required this.invitedByName,
+    required this.invitedAtMs,
+    this.folder,
+  });
+
+  /// The epoch keys by number. Each field has the size its kind of value
+  /// always has, and a repeated number is refused rather than overwritten.
+  static Map<int, EpochKey> _welcomeEpochs(List<Object?> list) {
+    final epochs = <int, EpochKey>{};
+    for (final e in list.cast<Map<String, Object?>>()) {
+      final number = e['epoch']! as int;
+      final key = unb64u(e['key']! as String);
+      final auth = unb64u(e['auth']! as String);
+      final naming = unb64u(e['naming']! as String);
+      if (key.length != kKeyBytes ||
+          auth.length != kAuthBytes ||
+          naming.length != kKeyBytes) {
+        throw const FormatException('epoch key of the wrong size');
+      }
+      if (epochs.containsKey(number)) {
+        throw const FormatException('epoch repeated in welcome');
+      }
+      epochs[number] = EpochKey(
+        epoch: number,
+        key: key,
+        auth: auth,
+        naming: naming,
+      );
+    }
+    return epochs;
+  }
+
+  factory Welcome.fromJson(Map<String, Object?> j) {
+    if (j['v'] != 1) throw const FormatException('unsupported welcome version');
+    final pool = j['pool']! as Map<String, Object?>;
+    final by = j['invitedBy']! as Map<String, Object?>;
+    final chainHash = unb64u(
+      (j['chain']! as Map<String, Object?>)['hash']! as String,
+    );
+    if (chainHash.length != kChainHashBytes) {
+      throw const FormatException('chain hash has the wrong size');
+    }
+    return Welcome(
+      app: j['app']! as String,
+      server: j['server']! as String,
+      poolId: pool['id']! as String,
+      protocol: pool['protocol']! as int,
+      keyword: pool['keyword']! as String,
+      currentEpoch: pool['currentEpoch']! as int,
+      epochs: _welcomeEpochs(j['epochs']! as List<Object?>),
+      chainSeq: (j['chain']! as Map<String, Object?>)['seq']! as int,
+      chainHash: chainHash,
+      deviceId: (j['device']! as Map<String, Object?>)['id']! as String,
+      invitedById: by['id']! as String,
+      invitedByName: by['name']! as String,
+      invitedAtMs: j['invitedAtMs']! as int,
+      folder: j['folder'] as Map<String, Object?>?,
+    );
+  }
+
+  final String app;
+  final String server;
+  final String poolId;
+  final int protocol;
+  final String keyword;
+  final int currentEpoch;
+
+  /// Every epoch key the new device needs, each with its auth value. The
+  /// joiner checks each against the rotate entry the chain holds for it.
+  final Map<int, EpochKey> epochs;
+  final String deviceId;
+  final String invitedById;
+  final String invitedByName;
+  final int invitedAtMs;
+
+  /// The chain head the welcome was issued at, the approval's own entry
+  /// included. The joiner checks that the chain has this entry and that the
+  /// inviter was an active member at it.
+  final int chainSeq;
+  final Uint8List chainHash;
+
+  /// Where a folder pool's sealed data lives and the credentials to reach it.
+  /// Null for a hosted pool. Only the sealed welcome carries it, so the
+  /// storage provider never sees it.
+  final Map<String, Object?>? folder;
+
+  Map<String, Object?> toJson() => {
+    'v': 1,
+    'app': app,
+    'server': server,
+    'pool': {
+      'id': poolId,
+      'protocol': protocol,
+      'keyword': keyword,
+      'currentEpoch': currentEpoch,
+    },
+    'epochs': [
+      for (final e in (epochs.keys.toList()..sort()))
+        {
+          'epoch': e,
+          'key': b64u(epochs[e]!.key),
+          'auth': b64u(epochs[e]!.auth),
+          'naming': b64u(epochs[e]!.naming),
+        },
+    ],
+    'chain': {'seq': chainSeq, 'hash': b64u(chainHash)},
+    'device': {'id': deviceId},
+    'invitedBy': {'id': invitedById, 'name': invitedByName},
+    'invitedAtMs': invitedAtMs,
+    if (folder != null) 'folder': folder,
+  };
+}
+
+/// The context of the welcome's outer layer: the app and offer it belongs to.
+/// A welcome moved to another offer or app does not open.
+Uint8List _welcomeContext(String app, String offerId) =>
+    cat([versioned('offer-welcome\n'), lpStr(app), lpStr(offerId)]);
+
+/// Seals the welcome in two layers. The inner layer is P2 to the new device's
+/// one-time ML-KEM key, so only that device opens it. The outer layer is P3 under
+/// the offer secret, so a welcome re-sealed by a party without the QR code
+/// does not open. The six digits still bind the welcome's bytes.
+Future<Uint8List> sealWelcome({
+  required OfferKeys keys,
+  required Welcome welcome,
+  required Uint8List newDeviceEphPub,
+  required Random random,
+}) async {
+  final inner = await cmsSealTo(
+    _offerFrame(welcome.toJson()),
+    newDeviceEphPub,
+    random,
+  );
+  return sealSym(
+    key: keys.secret,
+    label: 'welcome',
+    context: _welcomeContext(welcome.app, keys.offerId),
+    plain: inner,
+    random: random,
+  );
+}
+
+/// Opens a welcome for the device holding the one-time [ephemeral] key. Throws
+/// [IntegrityException] for a wrong offer secret, a changed byte, another app,
+/// another offer or a welcome addressed to another device id.
+Future<Welcome> openWelcome({
+  required OfferKeys keys,
+  required String app,
+  required String deviceId,
+  required KemKey ephemeral,
+  required Uint8List blob,
+}) async {
+  final inner = await openSym(
+    key: keys.secret,
+    label: 'welcome',
+    context: _welcomeContext(app, keys.offerId),
+    sealed: blob,
+  );
+  final Welcome welcome;
+  try {
+    welcome = Welcome.fromJson(
+      jsonDecode(
+        utf8.decode(unframePadded(await cmsOpenWith(inner, ephemeral))),
+      ) as Map<String, Object?>,
+    );
+  } on TypeError {
+    throw const IntegrityException('malformed welcome');
+  } on FormatException {
+    throw const IntegrityException('malformed welcome');
+  }
+  if (welcome.app != app) {
+    throw const IntegrityException('welcome is for another app');
+  }
+  if (welcome.deviceId != deviceId) {
+    throw const IntegrityException('welcome is for another device');
+  }
+  return welcome;
+}
+
+/// Six decimal digits, shown on both devices (as `123 456`) once the new
+/// device has revealed its nonce. They come from K_psk, both blobs and the
+/// nonce. The welcome is fixed before the nonce is known, so the holder of the
+/// secret gets one try, not a search; a substituted hello or welcome gives
+/// other digits.
+Future<String> offerDigits({
+  required OfferKeys keys,
+  required Uint8List hello,
+  required Uint8List welcome,
+  required Uint8List nonce,
+}) async {
+  final sas = await derive(keys.psk, 'offer-sas', [
+    keys.offerId,
+    await sha512(hello),
+    await sha512(welcome),
+    nonce,
+  ], 8);
+  var n = BigInt.zero;
+  for (final b in sas) {
+    n = (n << 8) | BigInt.from(b);
+  }
+  final digits = (n % BigInt.from(1000000)).toString().padLeft(6, '0');
+  return '${digits.substring(0, 3)} ${digits.substring(3)}';
+}
