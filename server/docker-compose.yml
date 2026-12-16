@@ -65,7 +65,7 @@ services:
   # certificate and key in ./secrets/tls (fullchain.pem, privkey.pem); see
   # README.md, "TLS proxy". Only TLS 1.3 with ML-KEM-1024 is offered.
   proxy:
-    image: nginx:1.29.7-trixie@sha256:1854da86e82d5dfb49a8f3d78b099adcc7e36608b207146ed95cd47937938a40
+    image: nginx:1.31.0-trixie@sha256:800e7c98538c6bf725f5177e841aa720ae0ed1c378bbea368b6330bfe18a36b3
     logging: *logging
     depends_on: [sync]
     networks:
