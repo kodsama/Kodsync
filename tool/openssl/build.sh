@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Builds the OpenSSL that kodsync bundles into apps, for one target, from the
+# pinned release tarball. libssl and libcrypto are linked into one shared
+# library, libkodsync_openssl, so no bundled file depends on another by install
+# name or soname: app packagers rename and relocate them (Flutter turns Apple
+# dylibs into frameworks), which would break that link.
+#
+#   tool/openssl/build.sh <target> <out-dir>
+#
+# Targets: macos-arm64 macos-x64 ios-arm64 iossim-arm64 iossim-x64
+#          android-arm64 android-arm android-x64 linux-x64 linux-arm64 windows-x64
+# Android needs ANDROID_NDK_ROOT; windows-x64 cross-builds with mingw-w64
+# (x86_64-w64-mingw32-gcc). The tarball is cached in $OPENSSL_CACHE.
+set -euo pipefail
+
+version="4.1.1"
+sha256="cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62"
+android_api=24
+ios_min=13.0
+macos_min=11.0
+
+target="${1:?target}"
+out="$(mkdir -p "${2:?out dir}" && cd "$2" && pwd)"
+cache="${OPENSSL_CACHE:-${TMPDIR:-/tmp}/kodsync-openssl}"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+mkdir -p "$cache"
+tarball="$cache/openssl-$version.tar.gz"
+if [[ ! -f "$tarball" ]]; then
+  curl --fail --silent --show-error --location --output "$tarball.part" \
+    "https://github.com/openssl/openssl/releases/download/openssl-$version/openssl-$version.tar.gz"
+  mv "$tarball.part" "$tarball"
+fi
+actual="$(shasum -a 256 "$tarball" 2>/dev/null || sha256sum "$tarball")"
+if [[ "${actual%% *}" != "$sha256" ]]; then
+  echo "openssl-$version.tar.gz does not match its pinned SHA-256" >&2
+  exit 1
+fi
+tar --extract --gzip --file "$tarball" --directory "$work"
+src="$work/openssl-$version"
+
+# Static libraries only: they are linked into the one shared library below.
+common=(no-shared no-docs no-tests no-apps -fPIC)
+jobs="$(getconf _NPROCESSORS_ONLN)"
+ndk_bin() { echo "$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/$(uname -s | tr '[:upper:]' '[:lower:]')-x86_64/bin"; }
+
+case "$target" in
+  macos-arm64) conf=darwin64-arm64-cc; flags=("-mmacosx-version-min=$macos_min") ;;
+  macos-x64) conf=darwin64-x86_64-cc; flags=("-mmacosx-version-min=$macos_min") ;;
+  ios-arm64) conf=ios64-xcrun; flags=("-mios-version-min=$ios_min") ;;
+  iossim-arm64) conf=iossimulator-arm64-xcrun; flags=("-mios-simulator-version-min=$ios_min") ;;
+  iossim-x64) conf=iossimulator-x86_64-xcrun; flags=("-mios-simulator-version-min=$ios_min") ;;
+  android-arm64) conf=android-arm64; flags=("-D__ANDROID_API__=$android_api") ;;
+  android-arm) conf=android-arm; flags=("-D__ANDROID_API__=$android_api") ;;
+  android-x64) conf=android-x86_64; flags=("-D__ANDROID_API__=$android_api") ;;
+  linux-x64) conf=linux-x86_64; flags=() ;;
+  linux-arm64) conf=linux-aarch64; flags=() ;;
+  windows-x64) conf=mingw64; flags=(--cross-compile-prefix=x86_64-w64-mingw32-) ;;
+  *) echo "unknown target: $target" >&2; exit 2 ;;
+esac
+
+if [[ "$target" == android-* ]]; then
+  : "${ANDROID_NDK_ROOT:?ANDROID_NDK_ROOT must name the NDK}"
+  PATH="$(ndk_bin):$PATH"
+  export PATH
+fi
+
+(cd "$src" && ./Configure "$conf" "${common[@]}" "${flags[@]}" >/dev/null && make --jobs "$jobs" build_libs >/dev/null)
+
+case "$target" in
+  macos-*|ios*-*)
+    case "$target" in
+      macos-*) sdk=macosx ;;
+      ios-*) sdk=iphoneos ;;
+      *) sdk=iphonesimulator ;;
+    esac
+    case "$target" in *-x64) arch=x86_64 ;; *) arch=arm64 ;; esac
+    lib="$out/libkodsync_openssl.dylib"
+    # Dart and Flutter rewrite the install name to wherever they bundle the file;
+    # the padding leaves room for a path of any length.
+    xcrun --sdk "$sdk" clang -dynamiclib -arch "$arch" "${flags[@]}" \
+      -install_name @rpath/libkodsync_openssl.dylib -Wl,-headerpad_max_install_names \
+      -Wl,-all_load "$src/libssl.a" "$src/libcrypto.a" -o "$lib"
+    ;;
+  android-*)
+    case "$target" in
+      android-arm64) triple=aarch64-linux-android ;;
+      android-arm) triple=armv7a-linux-androideabi ;;
+      android-x64) triple=x86_64-linux-android ;;
+    esac
+    lib="$out/libkodsync_openssl.so"
+    "$(ndk_bin)/clang" --target="$triple$android_api" -shared \
+      -Wl,-soname,libkodsync_openssl.so -Wl,-z,max-page-size=16384 \
+      -Wl,--whole-archive "$src/libssl.a" "$src/libcrypto.a" -Wl,--no-whole-archive \
+      -o "$lib"
+    ;;
+  linux-*)
+    lib="$out/libkodsync_openssl.so"
+    cc -shared -Wl,-soname,libkodsync_openssl.so \
+      -Wl,--whole-archive "$src/libssl.a" "$src/libcrypto.a" -Wl,--no-whole-archive \
+      -lpthread -ldl -o "$lib"
+    ;;
+  windows-*)
+    lib="$out/libkodsync_openssl.dll"
+    x86_64-w64-mingw32-gcc -shared -static-libgcc \
+      -Wl,--whole-archive "$src/libssl.a" "$src/libcrypto.a" -Wl,--no-whole-archive \
+      -Wl,--export-all-symbols -lws2_32 -lgdi32 -lcrypt32 -luser32 -ladvapi32 -lbcrypt \
+      -o "$lib"
+    ;;
+esac
+echo "$lib"

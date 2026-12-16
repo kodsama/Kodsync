@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! JSON body extractor whose rejections use the API's error shape.
+
+use axum::extract::{FromRequest, Request, rejection::JsonRejection};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::de::DeserializeOwned;
+
+use crate::error::ApiError;
+
+pub struct Body<T>(pub T);
+
+impl<S, T> FromRequest<S> for Body<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match axum::Json::<T>::from_request(req, state).await {
+            Ok(axum::Json(value)) => Ok(Self(value)),
+            Err(rejection) => Err(rejection_error(&rejection).into_response()),
+        }
+    }
+}
+
+fn rejection_error(rejection: &JsonRejection) -> ApiError {
+    match rejection.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "body_too_large",
+            "The request body is too large.",
+        ),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+            ApiError::invalid("body", "Send Content-Type: application/json.")
+        }
+        _ => ApiError::invalid("body", "The request body is not valid JSON for this route."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::to_bytes;
+    use axum::extract::{FromRequest, Request};
+    use serde_json::Value;
+
+    use super::*;
+
+    async fn refusal(request: Request) -> (StatusCode, String) {
+        let Err(response) = Body::<Value>::from_request(request, &()).await else {
+            panic!("the request is accepted");
+        };
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (status, String::from_utf8(bytes.to_vec()).expect("utf-8"))
+    }
+
+    #[tokio::test]
+    async fn a_missing_content_type_names_the_header() {
+        let request = Request::post("/")
+            .body(axum::body::Body::from("{}"))
+            .unwrap();
+        let (status, body) = refusal(request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            body.contains("Send Content-Type: application/json."),
+            "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_json_keeps_the_invalid_body_message() {
+        let request = Request::post("/")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from("{"))
+            .unwrap();
+        let (_, body) = refusal(request).await;
+        assert!(body.contains("not valid JSON for this route"), "{body}");
+    }
+}

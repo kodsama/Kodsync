@@ -1,0 +1,45 @@
+name: OpenSSL
+description: Builds OpenSSL 4.1.1 from its checked release tarball, cached by version, and exports KODSYNC_OPENSSL_DIR and OPENSSL_BIN.
+
+# The Dart package loads libssl and libcrypto through dart:ffi and is built and tested
+# against the newest OpenSSL release; the release job signs with its openssl binary.
+# The ubuntu-latest image ships 3.0, so build from source.
+# The cache key holds the version and the tarball hash: a changed version or hash
+# misses the cache and rebuilds. Bump the version and the hash in the key and the env together.
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/openssl-4.1.1
+        key: openssl-4.1.1-cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62-${{ runner.os }}-${{ runner.arch }}
+    - name: Build OpenSSL 4.1.1
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        OPENSSL_VERSION: "4.1.1"
+        OPENSSL_SHA256: "cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62"
+      run: |
+        set -euo pipefail
+        src="$RUNNER_TEMP/openssl-src"
+        prefix="$RUNNER_TEMP/openssl-$OPENSSL_VERSION"
+        mkdir "$src"
+        curl --fail --silent --show-error --location --output "$src/openssl.tar.gz" \
+          "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz"
+        echo "$OPENSSL_SHA256  $src/openssl.tar.gz" | sha256sum --check
+        tar --extract --gzip --file "$src/openssl.tar.gz" --directory "$src"
+        cd "$src/openssl-$OPENSSL_VERSION"
+        ./Configure --prefix="$prefix" --libdir=lib no-docs
+        make --jobs "$(nproc)"
+        make install_sw install_ssldirs
+    - name: Export KODSYNC_OPENSSL_DIR
+      shell: bash
+      run: |
+        set -euo pipefail
+        prefix="$RUNNER_TEMP/openssl-4.1.1"
+        # Checked on every run, cache hit included: a restored tree that does not load fails here.
+        LD_LIBRARY_PATH="$prefix/lib" "$prefix/bin/openssl" version | grep --quiet '^OpenSSL 4\.1\.'
+        test -f "$prefix/lib/libssl.so.4"
+        echo "KODSYNC_OPENSSL_DIR=$prefix/lib" >> "$GITHUB_ENV"
+        echo "OPENSSL_BIN=$prefix/bin/openssl" >> "$GITHUB_ENV"
