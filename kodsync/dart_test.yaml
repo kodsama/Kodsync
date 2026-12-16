@@ -1,0 +1,11 @@
+# `dart test` leaves e2e out. Run them with: dart test -P e2e
+# (a skip on the tag would also hide them from `-t e2e`).
+tags:
+  e2e:
+
+exclude_tags: e2e
+
+presets:
+  e2e:
+    include_tags: e2e
+    exclude_tags: none

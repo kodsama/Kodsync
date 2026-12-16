@@ -1,0 +1,185 @@
+# TLS policy of the bundled proxy, applied to every public connection:
+# TLS 1.3 only, one key exchange group (ML-KEM-1024, FIPS 203), one signature
+# algorithm (ML-DSA-87, FIPS 204), one cipher suite, no session tickets, no
+# 0-RTT. The certificate is an ML-DSA-87 one the operator supplies; see
+# server/README.md, "TLS proxy". The nginx image renders this file with
+# envsubst, substituting only the KODSYNC_ variables. proxy/nginx.conf, mounted
+# over the image's own, holds the process, connection, timeout and log settings.
+
+ssl_protocols TLSv1.3;
+ssl_ecdh_curve MLKEM1024;
+ssl_conf_command SignatureAlgorithms mldsa87;
+ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384;
+ssl_session_tickets off;
+ssl_early_data off;
+ssl_certificate /run/secrets/tls/fullchain.pem;
+ssl_certificate_key /run/secrets/tls/privkey.pem;
+
+# The relay upgrades a connection to a WebSocket. Every other request leaves the
+# Connection header unset, so the upstream keep-alive pool carries it.
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    "" "";
+}
+
+upstream sync_api {
+    server sync:8080;
+    keepalive 32;
+}
+
+upstream sync_admin {
+    server sync:8082;
+    keepalive 8;
+}
+
+# An IPv6 client can pick any address inside its /64, so the limits below key on
+# the /64: the first four groups. IPv4 keys on the full address. nginx prints
+# addresses in canonical form (RFC 5952), so a zero run shows as "::". Where the
+# run starts inside the first four groups, the patterns rebuild those groups,
+# including literal groups that follow a run too short to reach group four.
+map $remote_addr $client_net {
+    ~^::ffff:[0-9.]+$                                                                $remote_addr;
+    ~^([0-9a-f]{1,4}:[0-9a-f]{1,4}:[0-9a-f]{1,4}:[0-9a-f]{1,4}):                     $1;
+    ~^::([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4})$     0:0:0:$1;
+    ~^::([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4})$  0:0:$1:$2;
+    ~^([0-9a-f]{1,4})::([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4})$  $1:0:0:$2;
+    ~^([0-9a-f]{1,4}:[0-9a-f]{1,4}:[0-9a-f]{1,4})::                                  $1:0;
+    ~^([0-9a-f]{1,4}:[0-9a-f]{1,4})::                                                $1:0:0;
+    ~^([0-9a-f]{1,4})::                                                              $1:0:0:0;
+    ~^::                                                                             0:0:0:0;
+    default                                                                          $remote_addr;
+}
+
+# Sign-ins and recovery are the paths a client spends the server's challenge
+# and recovery budgets on, so they share one request limit per address. Other
+# paths have an empty key and are not limited here.
+map $uri $signin_key {
+    ~^/v1/(challenges|sessions)$          $client_net;
+    ~^/v1/pools/[^/]+/recover             $client_net;
+    default                               "";
+}
+limit_req_zone $signin_key zone=signin:10m rate=5r/s;
+# Every other public route: one budget per address (IPv6: per /64), so a flood of
+# health, meta or any other read is refused before it reaches the app.
+limit_req_zone $client_net zone=public:10m rate=50r/s;
+limit_conn_zone $client_net zone=perip:10m;
+
+# One key for the whole listener: the ceiling on all connections, whoever sent them.
+map $server_port $allconn_key {
+    default all;
+}
+limit_conn_zone $allconn_key zone=allconn:1m;
+
+server_tokens off;
+
+server {
+    listen 8443 ssl;
+    server_name ${KODSYNC_DOMAIN};
+    # The admin dashboard is served on the public site only when this is "true".
+    set $kodsync_admin_public "${KODSYNC_ADMIN_PUBLIC}";
+    # The JSON limit is 1 MiB; the blob chunk route takes more, below.
+    client_max_body_size 1m;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    # Open connections per address (IPv6: per /64), streams and relay sockets
+    # included. The app's own caps use the same keys, so this only bites above them.
+    limit_conn perip 64;
+    # Every connection on this listener. A new-connection flood from many addresses
+    # reaches this ceiling before the per-address caps matter.
+    limit_conn allconn 2000;
+    # A location with its own limit_req list does not inherit this one, so the root
+    # location repeats it.
+    limit_req zone=public burst=100 nodelay;
+
+    # The admin dashboard and its API stay off the public site unless
+    # KODSYNC_ADMIN_PUBLIC=true. Reach them through the loopback listener below
+    # (see server/README.md, "Admin dashboard"). The app serves them on their
+    # own port, 8082, which the public listener on 8080 does not route.
+    location ^~ /admin {
+        if ($kodsync_admin_public != "true") {
+            return 404;
+        }
+        proxy_pass http://sync_admin;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 620s;
+        proxy_send_timeout 620s;
+        send_timeout 620s;
+    }
+
+    # A blob chunk is 4 MiB plus its envelope; the sync server refuses anything larger.
+    location ~ ^/v1/pools/[^/]+/blobs/[^/]+/chunks/ {
+        client_max_body_size 5m;
+        proxy_pass http://sync_api;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 620s;
+        proxy_send_timeout 620s;
+        send_timeout 620s;
+    }
+
+    location / {
+        limit_req zone=signin burst=30 nodelay;
+        limit_req zone=public burst=100 nodelay;
+        proxy_pass http://sync_api;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        # The sync server trusts this header from its proxy only, so the client's own is replaced.
+        proxy_set_header X-Forwarded-For $remote_addr;
+        # Bodies pass to the app as they arrive, so its body budget sees every byte.
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 620s;
+        proxy_send_timeout 620s;
+        send_timeout 620s;
+    }
+}
+
+# Plain HTTP on a port that compose publishes on 127.0.0.1 only. Reach it with
+# an SSH tunnel. It serves the admin dashboard (its page, script and admin API),
+# the health route that tool/serve.sh and operators probe, and nginx's own
+# counters. Every other path answers 404 here.
+server {
+    listen 8081;
+    client_max_body_size 16k;
+
+    location = /healthz {
+        proxy_pass http://sync_api;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_request_buffering off;
+        proxy_buffering off;
+    }
+
+    location = /nginx_status {
+        stub_status;
+    }
+
+    location ^~ /admin {
+        proxy_pass http://sync_admin;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 620s;
+        proxy_send_timeout 620s;
+        send_timeout 620s;
+    }
+
+    location / {
+        return 404;
+    }
+}

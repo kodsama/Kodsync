@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kodsync admin</title>
+<style>
+  :root { color-scheme: light dark; --bg: #fafaf8; --fg: #1c1c1a; --muted: #6b6b66; --line: #dcdcd6; --card: #ffffff; --accent: #1f5fbf; --danger: #b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --fg: #ecece8; --muted: #9a9a93; --line: #34342f; --card: #1d1d1b; --accent: #7aa7f0; --danger: #f2877f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, sans-serif; }
+  header { display: flex; align-items: baseline; gap: 1rem; padding: 1rem 1.25rem; border-bottom: 1px solid var(--line); }
+  header h1 { margin: 0; font-size: 1.1rem; }
+  header .meta { color: var(--muted); font-size: 0.85rem; }
+  header button { margin-left: auto; }
+  main { padding: 1.25rem; max-width: 1200px; margin: 0 auto; }
+  h2 { font-size: 1rem; margin: 1.5rem 0 0.5rem; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0.75rem; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 0.6rem 0.8rem; }
+  .card .n { font-size: 1.4rem; font-weight: 600; }
+  .card .l { color: var(--muted); font-size: 0.8rem; }
+  .breakdown { display: flex; flex-wrap: wrap; gap: 0.4rem 1.5rem; color: var(--muted); font-size: 0.85rem; margin-top: 0.6rem; }
+  form.filters { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: end; margin: 0.5rem 0; }
+  label { display: flex; flex-direction: column; font-size: 0.8rem; color: var(--muted); gap: 0.2rem; }
+  input { background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 0.35rem 0.5rem; font: inherit; }
+  button { background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 4px; padding: 0.35rem 0.8rem; font: inherit; cursor: pointer; }
+  button.danger { color: var(--danger); border-color: var(--danger); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  table { border-collapse: collapse; width: 100%; background: var(--card); border: 1px solid var(--line); }
+  th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--line); font-size: 0.85rem; vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  tbody tr.pool { cursor: pointer; }
+  tbody tr.pool:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  code { font-family: ui-monospace, monospace; font-size: 0.85em; }
+  .pager { display: flex; gap: 0.6rem; align-items: center; margin-top: 0.6rem; color: var(--muted); font-size: 0.85rem; }
+  .error { color: var(--danger); margin: 0.5rem 0; }
+  .detail { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 0.8rem 1rem; margin-top: 1rem; }
+  .detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 1rem; margin: 0 0 0.8rem; font-size: 0.85rem; }
+  .detail dt { color: var(--muted); }
+  .detail dd { margin: 0; }
+  .login { max-width: 420px; margin: 4rem auto; }
+  .login form { display: flex; flex-direction: column; gap: 0.7rem; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Kodsync admin</h1>
+  <span class="meta" id="server"></span>
+  <button id="signout" hidden>Sign out</button>
+</header>
+<main id="root"></main>
+<script src="/admin/app.js"></script>
+</body>
+</html>

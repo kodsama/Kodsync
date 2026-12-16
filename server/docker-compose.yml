@@ -1,0 +1,152 @@
+# One host: nginx terminates TLS and forwards to the sync server, which is
+# reachable only from the proxy, on the edge network, and reaches Postgres on the data
+# network. Set KODSYNC_DOMAIN to the public name and put the ML-DSA-87 certificate in
+# ./secrets/tls. Postgres is part of the deployment; put the database URL in
+# ./secrets/sync/database_url and the Postgres password in ./secrets/postgres/postgres_password.
+# The admin dashboard is off until ./secrets/sync/admin_token exists and KODSYNC_ADMIN_TOKEN_FILE
+# is uncommented. Secret files and their owners: README.md, "Secrets".
+# Peer features (rendezvous and relay) are off unless KODSYNC_PEERS=true; see README.md.
+
+# Every service keeps at most three 10 MB log files, so a flood cannot fill the host disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  sync:
+    build: .
+    image: kodsync:local
+    logging: *logging
+    environment:
+      # nginx sets X-Forwarded-For, and nothing else reaches this port.
+      KODSYNC_TRUST_PROXY: "true"
+      KODSYNC_RATE_LIMITS: ${KODSYNC_RATE_LIMITS:-on}
+      # The database URL lives in a secret file, so the password stays out of the environment.
+      # The file holds postgres://kodsync:<password>@postgres:5432/kodsync; see README.md, "Secrets".
+      KODSYNC_DATABASE_URL_FILE: /run/secrets/database_url
+      # KODSYNC_ADMIN_TOKEN_FILE: /run/secrets/admin_token
+      # The admin routes get a port of their own, which only the proxy reaches.
+      KODSYNC_ADMIN_ADDR: 0.0.0.0:8082
+      # A public server gates pool creation. One app=key per app backend.
+      KODSYNC_ENTITLEMENT_KEYS: ${KODSYNC_ENTITLEMENT_KEYS:-}
+      KODSYNC_PUBLIC_ORIGIN: ${KODSYNC_PUBLIC_ORIGIN:-}
+      KODSYNC_OPEN_POOL_CREATION: ${KODSYNC_OPEN_POOL_CREATION:-false}
+      # Rendezvous and relay carry peer traffic, so they are opt-in.
+      KODSYNC_PEERS: ${KODSYNC_PEERS:-false}
+    volumes:
+      # Secret files the sync service reads (admin_token, database_url).
+      - ./secrets/sync:/run/secrets:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Edge carries the proxy's traffic; data carries the database. Only sync joins
+    # both, so no other container reaches the sync ports through the proxy's network.
+    networks:
+      - edge
+      - data
+    expose:
+      - "8080"
+      - "8082"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    # Holds the 256 MiB request-body budget (KODSYNC_MAX_BODY_BYTES) plus the
+    # database driver and the tasks that serve it.
+    mem_limit: 1g
+    pids_limit: 256
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+
+  # TLS in front of the sync server. The operator supplies an ML-DSA-87
+  # certificate and key in ./secrets/tls (fullchain.pem, privkey.pem); see
+  # README.md, "TLS proxy". Only TLS 1.3 with ML-KEM-1024 is offered.
+  proxy:
+    image: nginx:1.29.7-trixie@sha256:1854da86e82d5dfb49a8f3d78b099adcc7e36608b207146ed95cd47937938a40
+    logging: *logging
+    depends_on: [sync]
+    networks:
+      - edge
+    environment:
+      KODSYNC_DOMAIN: ${KODSYNC_DOMAIN:-localhost}
+      # Only KODSYNC_ variables are substituted into the template.
+      NGINX_ENVSUBST_FILTER: "^KODSYNC_"
+      # Set to true to serve /admin on the public site. Off by default.
+      KODSYNC_ADMIN_PUBLIC: ${KODSYNC_ADMIN_PUBLIC:-false}
+    volumes:
+      - ./proxy/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      # Replaces the image's nginx.conf: worker and file limits, timeouts, log format.
+      - ./proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./secrets/tls:/run/secrets/tls:ro
+      - type: tmpfs
+        target: /var/cache/nginx
+        tmpfs:
+          size: 16m
+    # Listens on 8443 inside the container, which needs no capability; the host's
+    # port is the published one.
+    ports:
+      - "${KODSYNC_HTTPS_PORT:-443}:8443"
+      # Loopback only: the admin route and the health probe, reached through an SSH tunnel.
+      - "127.0.0.1:8081:8081"
+    security_opt:
+      - no-new-privileges:true
+    # The master process runs as root to bind its ports and reads its keys, then the
+    # workers drop to the nginx user. These three capabilities cover that and nothing more.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
+    ulimits:
+      nofile: { soft: 16384, hard: 16384 }
+    mem_limit: 256m
+    pids_limit: 256
+    read_only: true
+    # /etc/nginx/conf.d receives default.conf, which the image renders from the
+    # template at start. Without a writable conf.d the image keeps its stock port-80
+    # config and nothing listens on 8443 or 8081.
+    tmpfs:
+      - /tmp
+      - /var/run
+      - /etc/nginx/conf.d:size=1m
+    restart: unless-stopped
+
+  # Postgres for the sync server. Not published on the host; only the sync service
+  # reaches it, on the data network, which has no route out.
+  postgres:
+    image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    logging: *logging
+    environment:
+      POSTGRES_DB: kodsync
+      POSTGRES_USER: kodsync
+      # The password comes from ./secrets/postgres/postgres_password; see README.md, "Secrets".
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kodsync -d kodsync"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - data
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./secrets/postgres:/run/secrets:ro
+    security_opt:
+      - no-new-privileges:true
+    # The entrypoint runs as root to fix the data directory's owner, then drops to
+    # the postgres user. These five capabilities cover that and nothing more.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    mem_limit: 1g
+    pids_limit: 200
+    restart: unless-stopped
+
+# The data network has no route out: postgres needs none, and sync reaches it on this
+# network only.
+networks:
+  edge:
+  data:
+    internal: true
+
+volumes:
+  pg-data:

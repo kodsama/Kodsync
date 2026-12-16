@@ -1,0 +1,10 @@
+target
+*.db
+*.db-shm
+*.db-wal
+tests
+README.md
+secrets/
+*.pem
+*.key
+coverage/

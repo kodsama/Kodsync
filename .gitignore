@@ -1,0 +1,27 @@
+# Global gitignore drops lib/; the Dart package needs it.
+!lib/
+!kodsync/lib/
+
+# Rust
+server/target/
+
+# Dart
+.dart_tool/
+kodsync/.dart_tool/
+kodsync/coverage/
+
+# Coverage measurements: LCOV files and raw Dart samples from tool/coverage.sh
+coverage/
+
+# Local databases
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+
+# Local deploy material: admin token, the local CA fetched for a TLS check
+server/secrets/
+server/root.crt
+
+# The server is an application: pin its dependency tree for reproducible builds and audits.
+!Cargo.lock

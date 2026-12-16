@@ -1,0 +1,446 @@
+part of 'client.dart';
+
+/// Peer and recovery steps that tests drive one at a time. They are not part
+/// of the app contract. Tests reach them through `src/client.dart`, and no
+/// export of `package:kodsync/kodsync.dart` shows them.
+extension KodsyncPeerTesting on Kodsync {
+  /// A peer session on [channel]. A dialer pins [expectPeer]'s device key from
+  /// the chain. A listener accepts only an active member, which it names by its
+  /// key. Throws [PeerException] for any refusal.
+  Future<PeerSession> openPeerSession(
+    PeerChannel channel, {
+    required bool initiator,
+    String? expectPeer,
+  }) async {
+    final p = _requirePool;
+    if (initiator) {
+      final id = expectPeer;
+      final member = id == null ? null : p.chain.devices[id];
+      if (id == null || id == _dev.id || member == null || !member.active) {
+        await channel.close();
+        throw const PeerException('peer is not an active member');
+      }
+      final tls = await dialMemberTls(
+        channel,
+        memberKey: member.signPub,
+        identity: _deviceTls,
+      );
+      return PeerSession(tls, peerKey: tls.peerPublicKey, peerDeviceId: id);
+    }
+    final tls = await _acceptTls(channel);
+    final id = _memberIdOf(p, tls.peerPublicKey);
+    if (id == null || id == _dev.id) {
+      await tls.close();
+      throw const PeerException('peer is not an active member');
+    }
+    return PeerSession(tls, peerKey: tls.peerPublicKey, peerDeviceId: id);
+  }
+
+  /// Exchanges feed segments with a peer over [session]. Each side sends the
+  /// highest seq it holds per device, then the segments the other lacks, and
+  /// the answer is capped by this folder's limits. What arrives goes through
+  /// the same read as a folder's: verified, refused where it fails, and
+  /// archived. Only then are the records it changes applied. Needs a folder
+  /// pool, since the feeds live in its archive.
+  Future<PeerSyncReport> syncWithPeer(
+    PeerSession session,
+    SyncAdapter adapter,
+  ) async => _exclusive(() async {
+    final p = _requirePool;
+    final folder = _requireFolder;
+    final limits = folder.limits;
+    final local = <String, int>{};
+    for (final id in p.chain.devices.keys) {
+      local[id] = await folder.archive.highestSeq(id) ?? -1;
+    }
+    await session.send(encodePeerVector(local, p.keys.currentEpoch));
+    final peer = decodePeerVector(await session.receive());
+    final remote = peer.seen;
+
+    var sentFiles = 0;
+    var sentBytes = 0;
+    var stopped = false;
+    for (final device in local.keys) {
+      final high = local[device]!;
+      for (
+        var seq = (remote[device] ?? -1) + 1;
+        seq <= high && !stopped;
+        seq++
+      ) {
+        final raw = await folder.archive.segment(device, seq);
+        if (raw == null) break;
+        if (raw.length > kMaxFileBytes ||
+            sentFiles >= limits.filesPerSync ||
+            sentBytes + raw.length > limits.bytesPerSync) {
+          // A feed stops at the first segment it cannot send, so the peer
+          // never reads a gap it did not see.
+          stopped = true;
+          break;
+        }
+        await session.send(
+          cat([
+            [_tagSegment],
+            raw,
+          ]),
+        );
+        sentFiles++;
+        sentBytes += raw.length;
+      }
+      if (stopped) break;
+    }
+    await session.send(
+      cat([
+        [_tagEnd],
+        u32(sentFiles),
+      ]),
+    );
+    // The epoch wraps the peer lacks, from this folder's copy under the paths
+    // the epoch chain reads. The peer opens them against its verified chain.
+    var sentWraps = 0;
+    for (var e = peer.epoch + 1; e <= p.chain.currentEpoch; e++) {
+      final binding = p.chain.epochs[e];
+      if (e > 1 && binding == null) continue;
+      final blob = await folder.store.read(
+        wrapPath(e, binding?.authHash, session.peerDeviceId),
+      );
+      if (blob == null) continue;
+      await session.send(
+        cat([
+          [_tagWrap],
+          u32(e),
+          blob,
+        ]),
+      );
+      sentWraps++;
+    }
+    await session.send(
+      cat([
+        [_tagWrapEnd],
+        u32(sentWraps),
+      ]),
+    );
+
+    final received = <Uint8List>[];
+    var inBytes = 0;
+    while (true) {
+      final frame = await session.receive();
+      if (frame.isEmpty) throw const PeerException('empty answer frame');
+      if (frame[0] == _tagEnd) {
+        if (frame.length != 5 ||
+            ByteData.sublistView(frame, 1).getUint32(0) != received.length) {
+          throw const PeerException('answer count does not match');
+        }
+        break;
+      }
+      if (frame[0] != _tagSegment) {
+        throw const PeerException('unknown answer frame');
+      }
+      if (received.length >= limits.filesPerSync) {
+        throw const PeerException('answer over the file cap');
+      }
+      inBytes += frame.length - 1;
+      if (inBytes > limits.bytesPerSync) {
+        throw const PeerException('answer over the byte cap');
+      }
+      received.add(Uint8List.sublistView(frame, 1));
+    }
+
+    final wraps = <({int epoch, Uint8List blob})>[];
+    var wrapBytesIn = 0;
+    while (true) {
+      final frame = await session.receive();
+      if (frame.isEmpty) throw const PeerException('empty answer frame');
+      if (frame[0] == _tagWrapEnd) {
+        if (frame.length != 5 ||
+            ByteData.sublistView(frame, 1).getUint32(0) != wraps.length) {
+          throw const PeerException('wrap count does not match');
+        }
+        break;
+      }
+      if (frame[0] != _tagWrap || frame.length < 5) {
+        throw const PeerException('unknown wrap frame');
+      }
+      if (wraps.length >= kPeerWrapsMax) {
+        throw const PeerException('answer over the wrap cap');
+      }
+      final epoch = ByteData.sublistView(frame, 1, 5).getUint32(0);
+      if (wraps.any((w) => w.epoch == epoch)) {
+        throw const PeerException('answer repeats an epoch wrap');
+      }
+      // A wrap is a few kilobytes. Its bytes count against the sync budget, so
+      // a peer cannot buffer wraps outside it.
+      final wrapBytes = frame.length - 5;
+      if (wrapBytes > kPeerWrapBytesMax) {
+        throw const PeerException('wrap over its cap');
+      }
+      wrapBytesIn += wrapBytes;
+      if (inBytes + wrapBytesIn > limits.bytesPerSync) {
+        throw const PeerException('answer over the byte cap');
+      }
+      wraps.add((epoch: epoch, blob: Uint8List.sublistView(frame, 5)));
+    }
+
+    final segments = <Uint8List>[...received];
+    for (final device in local.keys) {
+      for (var seq = 0; seq <= local[device]!; seq++) {
+        final raw = await folder.archive.segment(device, seq);
+        if (raw != null) segments.add(raw);
+      }
+    }
+    final view = await readFeeds(
+      app: config.appId,
+      poolId: p.keys.poolId,
+      segments: segments,
+      archive: folder.archive,
+      listingRefusals: const [],
+      signatures: _signatures,
+    );
+    // An invite's receipt time is the shared folder's file time, which a peer
+    // exchange must not read. No invite counts as lapsed here: that only
+    // delays a key drop until the next folder read, never loses data.
+    final settled = await _settleFolderView(
+      view,
+      p.keys.poolId,
+      inBytes,
+      const {},
+      folderRead: false,
+    );
+    // A peer pool's folder is this device's own, so a verified segment that
+    // came from a peer is written there too. Without it the next folder read
+    // would see the archive ahead of the folder and refuse it as a rollback.
+    for (final raw in p.peer ? received : const <Uint8List>[]) {
+      // The read above refused a segment that does not parse. It is not kept.
+      final Segment seg;
+      try {
+        seg = Segment.parse(raw);
+      } on FormatException {
+        continue;
+      }
+      final archived = await folder.archive.segment(seg.deviceId, seg.seq);
+      if (archived != null && constantTimeEquals(archived, raw)) {
+        await folder.store.writeOnce(segmentPath(seg.deviceId, seg.seq), raw);
+      }
+    }
+    if (wraps.isNotEmpty && settled.chain.epoch > p.keys.currentEpoch) {
+      final store = _WrapStore();
+      for (final w in wraps) {
+        final binding = settled.chain.rotations[w.epoch];
+        store.put(wrapPath(w.epoch, binding?.authHash, _dev.id), w.blob);
+      }
+      await _openFolderEpochs(settled, store: store);
+    }
+
+    final merged = await mergeFeedRecords(
+      keys: p.keys,
+      view: settled,
+      adapter: adapter,
+    );
+    final pending = <String>{};
+    for (final c in await runAppCallback(
+      () => adapter.pendingChanges(limit: kPeerPendingScan),
+    )) {
+      pending.add(await p.keys.recordId(c.collection, c.id));
+    }
+    final byId = <String, MergedRecord>{};
+    for (final m in merged.records) {
+      byId[await p.keys.recordId(m.collection, m.localId)] = m;
+    }
+    final bases = await _readFolderBases();
+    final applied = await _applyHeadChanges(
+      adapter,
+      settled,
+      byId,
+      bases,
+      pending,
+    );
+    await _writeFolderBases(bases);
+    await _persistPool();
+    return PeerSyncReport(
+      received: received.length,
+      applied: applied,
+      refusals: settled.refusals,
+    );
+  });
+
+  /// Dials up to [cap] of the peers [round] names, in device id order, and runs
+  /// one exchange with each. A peer that no endpoint reaches, or that refuses,
+  /// is reported as its outcome; the next peer still runs.
+  ///
+  /// Members the round names come first, so the cap goes to devices known to
+  /// be online, and [remembered] members fill what is left. Each peer's
+  /// endpoints are tried in that order: the presence's, then the remembered.
+  Future<List<PeerRoundOutcome>> dialPeers(
+    PresenceRound round,
+    SyncAdapter adapter, {
+    required String ownEndpoint,
+    Map<String, List<String>> remembered = const {},
+    int cap = kPeerDialCap,
+  }) async => _exclusive(() async {
+    final chain = _requirePool.chain;
+    final seen = round.peers.keys.toList()..sort();
+    final rest = [
+      for (final id in remembered.keys)
+        if (!seen.contains(id) && chain.isActive(id)) id,
+    ]..sort();
+    final outcomes = <PeerRoundOutcome>[];
+    for (final id in [...seen, ...rest].take(cap)) {
+      final endpoints = {
+        ...?round.peers[id],
+        ...?remembered[id],
+      }.take(kPresenceEndpointsMax).toList();
+      outcomes.add(
+        await _dialPeer(id, endpoints, round.relays[id], adapter, ownEndpoint),
+      );
+    }
+    return outcomes;
+  });
+
+  /// Serves one inbound connection: the TLS handshake as the listener, then one
+  /// exchange. The session closes either way, and a failure is thrown.
+  Future<PeerSyncReport> acceptPeer(
+    PeerChannel channel,
+    SyncAdapter adapter, {
+    required String endpoint,
+    bool relayed = false,
+  }) async => _exchangeOn(
+    await openPeerSession(channel, initiator: false),
+    adapter,
+    endpoint: endpoint,
+    relayed: relayed,
+  );
+
+  /// Posts this device's presence under the pool's rendezvous topic and reads
+  /// the other active members' presences. A presence that fails any check is
+  /// dropped and named in the round; none is trusted beyond its address hint.
+  Future<PresenceRound> exchangePresences(
+    List<String> endpoints, {
+    Uint8List? relay,
+  }) async => _exclusive(() async {
+    final p = _requirePool;
+    final topic = await p.keys.rendezvousTopic();
+    final active = [
+      for (final e in p.chain.devices.entries)
+        if (e.value.active) e.key,
+    ];
+    final api = _apiFor(p.server);
+    final drops = <PresenceDrop>[];
+    RendezvousPut? put;
+    var listed = const <RendezvousEntry>[];
+    // The rendezvous is one route among several: a round that cannot reach it
+    // still dials the members its memory names. Its failure is
+    // named, not thrown, and the server is asked nothing more this round.
+    try {
+      put = await api
+          .putPresence(
+            topic,
+            await sealPresence(
+              keys: p.keys,
+              topic: topic,
+              deviceId: _dev.id,
+              endpoints: endpoints,
+              chainSeq: p.chain.head.seq,
+              random: _random,
+              relay: relay,
+            ),
+          )
+          .timeout(kOptionalServerTimeout);
+      final kitId = p.chain.kitId;
+      if (p.peer && endpoints.isNotEmpty && kitId.isNotEmpty) {
+        final recovery = await recoveryTopic(
+          kitId: kitId,
+          app: config.appId,
+          poolId: p.keys.poolId,
+        );
+        await api
+            .putPresence(
+              recovery,
+              await sealRecoveryPresence(
+                kitId: kitId,
+                app: config.appId,
+                poolId: p.keys.poolId,
+                topic: recovery,
+                deviceId: _dev.id,
+                endpoints: endpoints,
+                random: _random,
+                package: p.chain.kitPackage,
+              ),
+            )
+            .timeout(kOptionalServerTimeout);
+      }
+      listed = await api.listPresences(topic).timeout(kOptionalServerTimeout);
+    } on Object {
+      drops.add(const PresenceDrop('server'));
+    }
+    final now = _nowSec;
+    final peers = <String, List<String>>{};
+    final relays = <String, Uint8List>{};
+    for (final entry in listed) {
+      if (entry.expiresAt <= now) {
+        drops.add(const PresenceDrop('expired'));
+        continue;
+      }
+      final OpenedPresence? opened;
+      try {
+        opened = await openPresence(
+          keys: p.keys,
+          topic: topic,
+          presence: entry.presence,
+          activeMembers: active,
+        );
+      } on FormatException {
+        drops.add(const PresenceDrop('malformed'));
+        continue;
+      }
+      if (opened == null) {
+        drops.add(const PresenceDrop('unopened'));
+      } else if (opened.deviceId != _dev.id) {
+        peers[opened.deviceId] = opened.endpoints;
+        final relay = opened.relay;
+        if (relay != null) relays[opened.deviceId] = relay;
+      }
+    }
+    return PresenceRound(
+      observed: put?.observed,
+      peers: peers,
+      dropped: drops,
+      relays: relays,
+    );
+  });
+
+  /// Kit holder: the endpoints of a peer pool's members, read from the recovery
+  /// topic the words derive. Needs no chain and no naming key.
+  Future<List<String>> recoveryPeerEndpoints({
+    required String poolId,
+    required String words,
+    required Uri server,
+  }) async {
+    final id = normalizePoolId(poolId);
+    if (id == null) throw const InvalidCodeException('Not a pool id.');
+    // Words of another pool name no kit topic here: finding no member is the
+    // answer, not an error.
+    final _KitKeyRecord kit;
+    try {
+      kit = await _peerKit(words, id, server);
+    } on WrongRecoveryWordsException {
+      return const [];
+    }
+    return _recoveryEndpointsOf(kit, id, server);
+  }
+
+  /// Joiner: takes a peer pool's snapshot from its members after proving the
+  /// words, into [folder]. Throws when the chain they send is not the words'
+  /// pool, so a member that cannot prove it is refused.
+  Future<void> fetchRecoverySnapshot({
+    required String poolId,
+    required String words,
+    required Uri server,
+    required FolderMode folder,
+  }) async {
+    final id = normalizePoolId(poolId);
+    if (id == null) throw const InvalidCodeException('Not a pool id.');
+    final kit = await _peerKit(words, id, server);
+    final endpoints = await _recoveryEndpointsOf(kit, id, server);
+    await _fetchRecoverySnapshot(kit.sign, id, endpoints, folder);
+    _checkKit(await _readFolderView(folder, id), kit.sign);
+  }
+}

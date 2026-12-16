@@ -1,0 +1,272 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:kodsync/directory.dart';
+import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/codec.dart';
+import 'package:kodsync/src/feed_state.dart';
+import 'package:test/test.dart';
+
+import 'support/folder_group.dart';
+
+import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
+
+import 'support/memory_feed_archive.dart';
+
+/// A folder that runs [beforeWrite] once, just before the first write under
+/// [prefix]: another device's entry lands at the head the writer read.
+class _RacingFolder extends MemoryFolderStore {
+  Future<void> Function()? beforeWrite;
+  String prefix = '';
+
+  @override
+  Future<bool> writeOnce(String path, Uint8List bytes) async {
+    final hook = beforeWrite;
+    if (hook != null && path.startsWith(prefix)) {
+      beforeWrite = null;
+      await hook();
+    }
+    return super.writeOnce(path, bytes);
+  }
+}
+
+void main() {
+  group('rekeying a device in a folder pool', () {
+    test('a rekey that loses the chain race keeps the old key', () async {
+      final folder = _RacingFolder();
+      final g = await folderGroup(2, folder: folder);
+      final member = g.devices[1];
+      final memberId = member.device.id;
+      await g.syncAll();
+      folder.prefix = 'feeds/$memberId/';
+      folder.beforeWrite = () => g.owner.rotateDeviceKeys();
+      await expectLater(
+        member.rotateDeviceKeys(),
+        throwsA(isA<KodsyncException>()),
+      );
+
+      // The member still signs with the key the chain records. The owner's
+      // rotation holds the member's writes until it lands, so both read twice.
+      g.adapters[1].put('notes', 'late', 'after race', modifiedMs: 9);
+      for (var round = 0; round < 2; round++) {
+        await g.owner.sync(g.ownerAdapter);
+        await member.sync(g.adapters[1]);
+      }
+      await g.owner.sync(g.ownerAdapter);
+      expect(g.ownerAdapter.text('notes', 'late'), 'after race');
+    });
+
+    test('the superseded key closes at the segment after its rekey', () async {
+      final g = await folderGroup(2);
+      final owner = g.owner;
+      final id = owner.device.id;
+      g.ownerAdapter.put('notes', 'n1', 'v1', modifiedMs: 1);
+      await g.syncAll();
+      final before = highestSeqOf(g.folder, id);
+
+      await owner.rotateDeviceKeys();
+
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: folderTestApp,
+        poolId: normalizePoolId(owner.pool!.poolId)!,
+        segments: [
+          for (final p in g.folder.files.keys)
+            if (p.startsWith('feeds/')) g.folder.files[p]!,
+        ],
+        archive: MemoryFeedArchive(),
+      );
+      // The rekey sits in the segment after the last one before it, so the new
+      // key starts one segment later.
+      final member = view.chain.members[id]!;
+      expect(member.signFromSeq, before + 2);
+      expect(member.formerSignEras.single.untilSeq, before + 2);
+    });
+
+    test(
+      'a member rekey rotates the pool without waiting for the owner',
+      () async {
+        final g = await folderGroup(3);
+        final member = g.devices[1];
+        await g.syncAll();
+
+        await member.rotateDeviceKeys();
+        await member.sync(g.adapters[1]);
+
+        final status = await member.status();
+        expect(status.rotationDue, isFalse);
+        expect(status.currentEpoch, 2);
+      },
+    );
+
+    test('a device writes and syncs under its new key', () async {
+      final g = await folderGroup(2);
+      await g.owner.rotateDeviceKeys();
+      g.ownerAdapter.put('notes', 'n1', 'after rekey', modifiedMs: 1);
+      await g.syncAll();
+      expect(g.adapters[1].text('notes', 'n1'), 'after rekey');
+    });
+  });
+
+  group('forward secrecy after a rotation', () {
+    test('a device seals its own records again under the new epoch', () async {
+      final g = await folderGroup(3);
+      final member = g.devices[1];
+      g.adapters[1].put('notes', 'b1', 'written before', modifiedMs: 1);
+      await g.syncAll();
+      final memberId = member.device.id;
+
+      await g.owner.removeDevice(g.devices[2].device.id);
+      await member.sync(g.adapters[1]);
+
+      expect(lastRecordEpochs(g.folder, memberId), everyElement(2));
+    });
+
+    test(
+      'the owner seals again the records a removed member authored',
+      () async {
+        final g = await folderGroup(3);
+        final removed = g.devices[2];
+        g.adapters[2].put(
+          'notes',
+          'c1',
+          'from the removed member',
+          modifiedMs: 1,
+        );
+        await g.syncAll();
+
+        await g.owner.removeDevice(removed.device.id);
+        await g.owner.sync(g.ownerAdapter);
+
+        final ownerId = g.owner.device.id;
+        final epochs = lastRecordEpochs(g.folder, ownerId);
+        expect(epochs, isNotEmpty);
+        expect(epochs, everyElement(2));
+      },
+    );
+
+    test('a removed member\'s record that does not open under its epoch key is '
+        'left unsealed, and the owner\'s sync goes on', () async {
+      final root = Directory.systemTemp.createTempSync('kodsync-reseal-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final archivePath = '${root.path}/owner-archive';
+      final g = await folderGroup(
+        3,
+        ownerArchive: DirectoryFeedArchive(archivePath),
+      );
+      g.adapters[2].put(
+        'notes',
+        'c1',
+        'from the removed member',
+        modifiedMs: 1,
+      );
+      await g.syncAll();
+      await g.owner.removeDevice(g.devices[2].device.id);
+
+      // The owner's copy of epoch 1 is damaged, so the record does not open
+      // under it and the reseal cannot re-seal it. The owner restarts to load
+      // the damaged copy.
+      final pool = await storedPoolJson(g.secrets[0]);
+      (pool['epochs']! as Map<String, Object?>)['1'] = b64u(Uint8List(32));
+      await writeStoredPoolJson(g.secrets[0], pool);
+      final restarted = folderDevice(
+        'owner',
+        1,
+        secrets: g.secrets[0],
+        folder: FolderMode(
+          store: g.folder,
+          archive: DirectoryFeedArchive(archivePath),
+        ),
+      );
+      await restarted.open();
+
+      await expectLater(restarted.sync(g.ownerAdapter), completes);
+      expect(
+        lastRecordEpochs(g.folder, g.devices[2].device.id),
+        everyElement(1),
+      );
+    });
+
+    test('old epoch keys are dropped once every active member has passed the '
+        'rotation', () async {
+      final g = await folderGroup(3);
+      final owner = g.owner;
+      g.ownerAdapter.put('notes', 'n1', 'v1', modifiedMs: 1);
+      await g.syncAll();
+      await owner.removeDevice(g.devices[2].device.id);
+
+      // The member has not read the rotation yet: the owner still holds epoch 1.
+      await owner.sync(g.ownerAdapter);
+      expect(await heldEpochs(g.secrets[0], folderTestApp), {1, 2});
+
+      await g.devices[1].sync(g.adapters[1]);
+      await owner.sync(g.ownerAdapter);
+      expect(await heldEpochs(g.secrets[0], folderTestApp), {2});
+    });
+
+    test('a removed member does not pass the rotation for the owner', () async {
+      final g = await folderGroup(3);
+      g.ownerAdapter.put('notes', 'n1', 'v1', modifiedMs: 1);
+      await g.syncAll();
+      await g.owner.removeDevice(g.devices[2].device.id);
+      await g.owner.sync(g.ownerAdapter);
+      await g.owner.sync(g.ownerAdapter);
+      // Member 1 never read the rotation, so the key of epoch 1 stays.
+      expect(
+        await heldEpochs(g.secrets[0], folderTestApp),
+        containsAll([1, 2]),
+      );
+    });
+  });
+
+  group('compaction in a folder pool', () {
+    test('a compaction whose live records do not fit one snapshot is skipped, '
+        'and the owner keeps its segments', () async {
+      final g = await folderGroup(2);
+      final owner = g.owner;
+      final ownId = owner.device.id;
+      Set<String> ownSegments() => {
+        for (final p in g.folder.files.keys)
+          if (p.startsWith('feeds/$ownId/')) p,
+      };
+
+      // 1360 live records in 34 segments: past the 1024 entries one snapshot
+      // segment may hold, so the compaction the member has verified is refused.
+      for (var i = 0; i < 34; i++) {
+        for (var j = 0; j < 40; j++) {
+          g.ownerAdapter.put('notes', 'n${i}_$j', 'v', modifiedMs: i + 1);
+        }
+        await owner.sync(g.ownerAdapter);
+      }
+      await g.devices[1].sync(g.adapters[1]);
+      final before = ownSegments();
+
+      await expectLater(owner.sync(g.ownerAdapter), completes);
+      expect(ownSegments(), containsAll(before));
+    });
+
+    test('a feed is compacted once it has grown, and the member still reads '
+        'every record', () async {
+      final g = await folderGroup(2);
+      final owner = g.owner;
+      final ownId = owner.device.id;
+      for (var i = 0; i < 34; i++) {
+        g.ownerAdapter.put('notes', 'n$i', 'v$i', modifiedMs: i + 1);
+        await owner.sync(g.ownerAdapter);
+      }
+      await g.devices[1].sync(g.adapters[1]);
+      await owner.sync(g.ownerAdapter);
+
+      final kept = g.folder.files.keys
+          .where((p) => p.startsWith('feeds/$ownId/'))
+          .length;
+      expect(kept, lessThan(highestSeqOf(g.folder, ownId) + 1));
+
+      g.ownerAdapter.put('notes', 'late', 'after compaction', modifiedMs: 99);
+      await owner.sync(g.ownerAdapter);
+      await g.devices[1].sync(g.adapters[1]);
+      expect(g.adapters[1].text('notes', 'late'), 'after compaction');
+      expect(g.adapters[1].text('notes', 'n0'), 'v0');
+    });
+  });
+}

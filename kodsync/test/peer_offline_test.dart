@@ -1,0 +1,222 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/testing.dart';
+import 'package:kodsync/directory.dart';
+import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/rendezvous.dart';
+import 'package:test/test.dart';
+
+import 'support/scenarios.dart';
+import 'tls/support/tls_support.dart';
+import 'support/memory_feed_archive.dart';
+
+import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
+
+/// A server that refuses every connection, as an unplugged or absent server does.
+Env _unreachable() => Env(
+  Uri.parse('https://sync.test'),
+  MockClient((_) async => throw const SocketException('no route to host')),
+);
+
+FolderMode _peerFolder() {
+  final dir = Directory.systemTemp.createTempSync('kodsync-offline-');
+  addTearDown(() => dir.deleteSync(recursive: true));
+  return FolderMode(
+    store: DirectoryStore(dir.path),
+    archive: MemoryFeedArchive(),
+  );
+}
+
+/// B joins A's peer pool over loopback. Neither device uses the server.
+
+/// [d]'s app opened again over the same storage and folder, as after a
+/// restart. Nothing held in memory survives.
+Future<Kodsync> _restart(TestDevice d, Env env, FolderMode folder) async {
+  final again = Kodsync(
+    config: SyncConfig(
+      appId: 'notes',
+      server: env.server,
+      client: 'notes/2.3.1',
+      platform: 'test',
+      deviceName: 'restarted',
+    ),
+    secrets: d.secrets,
+    state: d.state,
+    httpClient: env.client,
+    sleep: (_) async {},
+    folder: folder,
+  );
+  await again.open();
+  return again;
+}
+
+Future<int> _keptPort(TestDevice d) async =>
+    int.parse(utf8.decode((await d.secrets.read('kodsync.notes.peer-port'))!));
+
+void main() {
+  setUpAll(() {
+    if (openSslSkip == null) loadOpenSsl();
+  });
+
+  late Env env;
+
+  setUp(() {
+    env = _unreachable();
+  });
+
+  group('a peer pool with no server', () {
+    test('a round runs and names the rendezvous as the failed route', () async {
+      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
+      await a.sync.createPool(mode: PoolMode.peer, folder: _peerFolder());
+
+      final round = await a.sync.exchangePresences(['127.0.0.1:1']);
+      expect(round.peers, isEmpty);
+      expect(round.dropped.map((d) => d.reason), ['server']);
+
+      final report = await a.sync.sync(a.adapter);
+      expect(report.peers, isEmpty);
+    });
+
+    test('a device joins over the QR endpoint alone', () async {
+      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
+      await a.sync.createPool(mode: PoolMode.peer, folder: _peerFolder());
+      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
+      await pairDevices(a, b, _peerFolder());
+      expect(b.sync.pool!.poolId, a.sync.pool!.poolId);
+    });
+  });
+
+  group('two members with no server', () {
+    late TestDevice a;
+    late TestDevice b;
+    late FolderMode aFolder;
+    late FolderMode bFolder;
+
+    setUp(() async {
+      aFolder = _peerFolder();
+      bFolder = _peerFolder();
+      a = await TestDevice.create(env, 'A', sleep: (_) async {});
+      await a.sync.createPool(mode: PoolMode.peer, folder: aFolder);
+      b = await TestDevice.create(env, 'B', sleep: (_) async {});
+      await pairDevices(a, b, bFolder);
+    });
+
+    test('sync both ways once paired', () async {
+      final serveB = await b.sync.servePeers(
+        adapter: b.adapter,
+        host: '127.0.0.1',
+      );
+      addTearDown(serveB.close);
+      final serveA = await a.sync.servePeers(
+        adapter: a.adapter,
+        host: '127.0.0.1',
+      );
+      addTearDown(serveA.close);
+
+      a.adapter.put('notes', 'n1', 'from A', modifiedMs: 1);
+      final fromA = await a.sync.sync(a.adapter);
+      expect(fromA.peers.single.error, isNull);
+      final toB = await b.sync.sync(b.adapter);
+      expect(toB.peers.single.error, isNull);
+      expect(b.adapter.text('notes', 'n1'), 'from A');
+
+      b.adapter.put('notes', 'n2', 'from B', modifiedMs: 2);
+      await b.sync.sync(b.adapter);
+      final toA = await a.sync.sync(a.adapter);
+      expect(toA.peers.single.error, isNull);
+      expect(a.adapter.text('notes', 'n2'), 'from B');
+    });
+
+    test('the member reaches the new device where it answered the QR, '
+        'after a restart', () async {
+      // B listens again on its offer port. A does not serve, so only the
+      // endpoint it kept from pairing can reach B.
+      final serveB = await b.sync.servePeers(
+        adapter: b.adapter,
+        host: '127.0.0.1',
+      );
+      addTearDown(serveB.close);
+      final again = await _restart(a, env, aFolder);
+      final report = await again.sync(a.adapter);
+      expect(report.peers.single.deviceId, b.sync.device.id);
+      expect(report.peers.single.error, isNull);
+    });
+
+    test(
+      'a session teaches the reached side where the dialer serves',
+      () async {
+        final serveA = await a.sync.servePeers(
+          adapter: a.adapter,
+          host: '127.0.0.1',
+        );
+        addTearDown(serveA.close);
+        final serveB = await b.sync.servePeers(
+          adapter: b.adapter,
+          host: '127.0.0.1',
+        );
+        expect((await a.sync.sync(a.adapter)).peers.single.error, isNull);
+        await serveB.close();
+
+        // B never dialed A. It knows A's endpoint only from A's signed hello.
+        final again = await _restart(b, env, bFolder);
+        final report = await again.sync(b.adapter);
+        expect(report.peers.single.deviceId, a.sync.device.id);
+        expect(report.peers.single.error, isNull);
+      },
+    );
+
+    test('serving takes a free port when the kept one is taken', () async {
+      final kept = await _keptPort(b);
+      final squatter = await ServerSocket.bind('127.0.0.1', kept);
+      addTearDown(squatter.close);
+      final serveB = await b.sync.servePeers(
+        adapter: b.adapter,
+        host: '127.0.0.1',
+      );
+      addTearDown(serveB.close);
+      final port = int.parse(serveB.endpoint.split(':').last);
+      expect(port, isNot(kept));
+      expect(await _keptPort(b), port);
+    });
+
+    test(
+      'a member seen this round is dialed before a remembered one',
+      () async {
+        final seen = PresenceRound(
+          observed: null,
+          peers: const {
+            'zzzz': ['127.0.0.1:1'],
+          },
+          dropped: const [],
+        );
+        final outcomes = await a.sync.dialPeers(
+          seen,
+          a.adapter,
+          ownEndpoint: '',
+          remembered: {
+            b.sync.device.id: ['127.0.0.1:1'],
+          },
+          cap: 1,
+        );
+        expect(outcomes.single.deviceId, 'zzzz');
+      },
+    );
+
+    test(
+      'a device that is not an active member is not dialed from memory',
+      () async {
+        final outcomes = await a.sync.dialPeers(
+          const PresenceRound(observed: null, peers: {}, dropped: []),
+          a.adapter,
+          ownEndpoint: '',
+          remembered: const {
+            'gone': ['127.0.0.1:1'],
+          },
+        );
+        expect(outcomes, isEmpty);
+      },
+    );
+  });
+}
