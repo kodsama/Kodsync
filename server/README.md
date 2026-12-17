@@ -1,0 +1,457 @@
+# Kodsync server
+
+<img src="../docs/brand/mark.svg" alt="" height="64" align="right">
+
+The sync server for Kodsync pools. It is zero-knowledge: it stores public
+keys, sealed bytes and the counters it needs to order and limit them, and it
+verifies ML-DSA-87 signatures over server challenges. It never derives or opens anything. The contract is [`docs/protocol.md`](../docs/protocol.md); the
+field-level reference is `openapi.yaml`, served at `/openapi.yaml` with Swagger
+UI at `/docs`.
+
+## Build and run
+
+```sh
+cargo run --release                    # listens on 127.0.0.1:8080
+cargo test                             # integration tests, each on its own temp SQLite file
+tool/test-postgres.sh                  # the same suite on Postgres (see Several processes)
+```
+
+Docker:
+
+```sh
+docker build -t kodsync .
+docker run --rm -p 127.0.0.1:8080:8080 -v kodsync-data:/data kodsync
+```
+
+The image is distroless and runs as a non-root user. The database lives in the
+`/data` volume. The image serves plain HTTP with no TLS and no per-connection limits at the
+edge: run it on loopback only, as above, and put the bundled proxy (see "Deploying with TLS")
+in front of it on any public address.
+
+## Settings
+
+All from the environment. A bad value stops the server at start.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `KODSYNC_ADDR` | `127.0.0.1:8080` | Listen address. The image sets `0.0.0.0:8080`. |
+| `KODSYNC_DATABASE_URL` | unset | `postgres://...` or `sqlite://...`. Chooses the backend. Unset, the SQLite file of `KODSYNC_DATABASE` is used. A URL of another scheme refuses to start. |
+| `KODSYNC_DATABASE` | `./kodsync.db` | SQLite file, used when `KODSYNC_DATABASE_URL` is unset. Created on first start. The image sets `/data/kodsync.db`. |
+| `KODSYNC_DATABASE_URL_FILE` | unset | Path to a file holding the same URL as `KODSYNC_DATABASE_URL`, trimmed. Use it when the password must stay out of the environment; see Secrets. Setting both variables refuses to start. |
+| `KODSYNC_ADMIN_TOKEN_FILE` | unset | Path to a file holding the admin token, at least 32 characters after trimming. Unset turns the admin routes off (`404`). A short token refuses to start. |
+| `KODSYNC_TRUST_PROXY` | `false` | Read the client address from the last entry of the last `X-Forwarded-For` header, when that entry is an IP address; otherwise use the socket address. Only behind a proxy that sets it. On a public address the server logs a warning at start. |
+| `KODSYNC_API_DOCS` | `false` | Serve `/openapi.yaml` and `/docs`. Off by default; set `true` to enable. The docs page loads pinned Swagger UI from jsDelivr. |
+| `KODSYNC_RATE_LIMITS` | `on` | `off` turns every rate limiter into allow-all and logs a warning at start. On a non-loopback `KODSYNC_ADDR` it refuses to start. For end-to-end runs from one address. Any other value refuses to start. |
+| `KODSYNC_POOL_BYTES` | `268435456` | Sealed bytes one pool may hold. |
+| `KODSYNC_POOL_RECORDS` | `200000` | Records one pool may hold. |
+| `KODSYNC_ENTITLEMENT_KEYS` | unset | `app=key,app=key`: public keys (base64url; raw ML-DSA-87, 2592 bytes) of app backends that sign entitlement tokens. Set, pool creation needs a token, see `docs/protocol.md`. Unset, creation needs `KODSYNC_OPEN_POOL_CREATION`. A malformed entry refuses to start. |
+| `KODSYNC_PUBLIC_ORIGIN` | unset | Canonical origin of this server, `https://host[:port]`, with no path, query, user or uppercase. Entitlement tokens must name it as `aud`. Required when `KODSYNC_ENTITLEMENT_KEYS` is set; startup fails otherwise. |
+| `KODSYNC_OPEN_POOL_CREATION` | `false` | `true` lets anyone create pools while `KODSYNC_ENTITLEMENT_KEYS` is unset; on a non-loopback `KODSYNC_ADDR` it refuses to start without the keys. Otherwise pool creation answers `403 pool_creation_closed`. The server logs its pool creation mode at start. |
+| `KODSYNC_RECOVERY_WAIT_HOURS` | `72` | Wait between a recovery's start and its completion. Clients refuse a completion after less than 72 hours, so a lower value only suits test servers; the server logs a warning at start. |
+| `KODSYNC_EPOCH_GRACE_HOURS` | `168` | Hours after the record floor rises before writes under the old epochs are refused. Devices re-seal their records in this window. |
+| `KODSYNC_MAX_CHALLENGES` | `100000` | Live challenges at which `POST /v1/challenges` answers `503 server_busy`. |
+| `KODSYNC_MAX_OFFERS` | `20000` | Live offers at which a new offer answers `503 server_busy`. |
+| `KODSYNC_MAX_POOLS` | `1000` | Pools at which pool creation answers `503 server_busy`. `0` is no limit. Bounds the disk pools can fill (256 MiB each by default). |
+| `KODSYNC_MAX_CONCURRENCY` | `512` | Requests in flight. A request past it answers `503 server_busy` at once; it is not queued. |
+| `KODSYNC_MAX_STREAMS` | `1024` | Open live change streams (`GET /v1/pools/{poolId}/events`) on this server. Past it a new stream answers `503 server_busy`. |
+| `KODSYNC_MAX_STREAMS_PER_DEVICE` | `4` | Open live change streams for one device. Past it the device's new stream answers `503 server_busy`. |
+| `KODSYNC_MAX_STREAMS_PER_POOL` | `32` | Open live change streams for one pool. Past it a new stream answers `503 server_busy`. |
+| `KODSYNC_PEERS` | `false` | Opt-in for the peer features: rendezvous (`/v1/rendezvous/{topic}`) and the WebSocket relay at `/v1/relay/{token}`, which pairs two peers that cannot reach each other directly. The relay copies their bytes, opaque, so enable it only when you accept that. Off, those routes answer `404` and `/v1/meta` has no `relay`. Each pairing is capped at 64 MiB and 10 minutes; a listener waits 60 seconds for a dialer; a site may hold 4 relay sockets (IPv6: per /48). Compose passes it through, default off. |
+| `KODSYNC_MAX_RELAY_PAIRINGS` | `64` | Relayed pairings open at once. Past it a dialer gets `503 server_busy` before the upgrade. Waiting listeners are capped at four per allowed pairing, and a listener past that gets `503 server_busy` before the upgrade. |
+| `KODSYNC_MAX_STREAMS_PER_ADDRESS` | `64` | Open live change streams per site: one IPv4 address, or one IPv6 /48. Past it a new stream answers `503 server_busy`. Streams do not take a request slot; these four limits bound them. |
+| `KODSYNC_MAX_CHALLENGES_PER_ADDRESS` | `200` | Live challenges per address (IPv6: per /48, so one site's /64s share it). Past it that source's `POST /v1/challenges` answers `503 server_busy`. |
+| `KODSYNC_MAX_OFFERS_PER_ADDRESS` | `200` | Live offers per address (IPv6: per /48). Past it that source's new offer answers `503 server_busy`. |
+| `KODSYNC_ADMIN_ADDR` | unset | Listen address for the admin routes alone, for example `0.0.0.0:8082`. Set, the public listener does not serve `/admin` at all. Unset, the admin routes share `KODSYNC_ADDR`, and answer on the public port, gated by the token (`404` without it). The compose file sets it. |
+| `KODSYNC_MAX_BODY_BYTES` | `268435456` | Request body bytes held at once, across all requests (256 MiB). A request past it answers `503 server_busy`. Keep it, with the pool and database memory, under the container limit. |
+| `KODSYNC_MAX_BODY_BYTES_PER_ADDRESS` | `8388608` | Request body bytes held at once per site (IPv6: per /48), 8 MiB by default. A body holds budget only for the bytes it has sent. Past it that source's new request answers `503 server_busy`. |
+
+Entitlement tokens: `exp` is at most one hour after issue. A token is not single-use. Until `exp` it can be replayed, but it only creates its own pool id, once (a second create is `pool_exists`), on its own app and server origin.
+
+A server that binds a non-loopback address with `KODSYNC_OPEN_POOL_CREATION=true`
+and `KODSYNC_ENTITLEMENT_KEYS` unset refuses to start, since anyone could then
+create pools. Set the keys or bind a loopback address.
+
+Everything else in the spec is a constant: record size 262144 bytes, batch 200,
+32 devices per pool, offers 600 s, invites 15 minutes, session tokens 3600 s,
+challenges 60 s. Bodies over 1 MiB answer `413`, except a blob chunk, which takes
+its own 4 MiB limit.
+
+A rotation needs a removal or a rekey first (`409 rotation_not_due` otherwise). A rekey at
+16 or more epochs beyond the record floor answers `409 rotation_pending` until every active device
+acknowledges the current epoch. A device may rekey 8 times a day. Neither rotations nor rekeys
+count toward `KODSYNC_POOL_BYTES`, so a full pool still revokes a removed device.
+
+Each device may make 2048 writes a minute, across all its pools, except rotations, acks,
+removals and rekeys, which have their own rules. A device past it answers `429 rate_limited`. The budget fits one largest blob (1024 chunks) in one minute.
+
+Rate limits are per address, with IPv6 clients counted by their /64. The challenge
+and offer tables share their per-source cap by /48, so one site's /64s cannot take a
+share each. The app reads a request body (up to 1 MiB, 4 MiB for a blob chunk, within 10
+seconds) before it checks these limits, so a refused request has already cost its body.
+The bundled proxy also limits sign-in and recovery requests to 5 a second per address,
+with bursts of 30, and every other route to 50 a second, with bursts of 100. Refused
+requests answer `429`; see "Limits at the edge".
+Failed admin logins are limited to 10 a minute per address. On Postgres the same
+limits count across every process on the database.
+
+`RUST_LOG` sets the log level (default `info`). The app logs no addresses, ids or
+request contents. The bundled proxy logs one line per request (time, status, method,
+response size, duration), with no address or path. Its limit refusals are not logged
+at the default level.
+
+## Secrets
+
+A secret can come from the environment or from a file. The `*_FILE` variant
+reads the value from the path it names, which is how Docker secrets arrive:
+`KODSYNC_ADMIN_TOKEN_FILE` and `KODSYNC_DATABASE_URL_FILE` read files. The Compose
+file mounts `./secrets/sync` at `/run/secrets` in the sync service, and
+`./secrets/postgres` in the Postgres service, both read-only. Each service sees only
+the files it reads. Before this layout, the files sat directly in `./secrets`; move
+them into the two directories.
+
+The compose file reads only files: `docker inspect`, the process environment and shell
+history then do not show the password. Local runs take the plain variables instead
+(`KODSYNC_DATABASE_URL`; `../tool/dev-server.sh` sets `KODSYNC_DATABASE` to a scratch file); compose does not.
+
+Ownership matters as much as the mode. A bind mount keeps the host's owner, so each
+container must own what it reads: the sync service runs as uid 65532, and the proxy's
+master process runs as root with its capabilities dropped to the three it needs.
+
+```sh
+mkdir -p secrets/sync secrets/postgres secrets/tls
+# Use hex for the password: base64 characters (/, +, =) break the URL.
+pw=$(openssl rand -hex 32)
+printf '%s' "postgres://kodsync:$pw@postgres:5432/kodsync" > secrets/sync/database_url
+printf '%s' "$pw" > secrets/postgres/postgres_password
+sudo chown 65532:65532 secrets/sync/* && sudo chmod 400 secrets/sync/*
+chmod 600 secrets/postgres/postgres_password
+```
+
+The TLS key comes later, in "TLS proxy", with its own `chown`.
+
+`../tool/serve.sh` checks these owners before it starts the stack. For any file that is
+wrong it prints the `chown` and `chmod` to run. A mode of `600` owned by the operator
+is unreadable to uid 65532 in `sync` and to the proxy's root once the capability is
+dropped, so the stack fails to start. Docker Desktop for macOS may present bind-mounted
+files with other owners; the check reads the host owner, so confirm the first start in
+the logs.
+
+The database URL file must hold the same password as `postgres_password`.
+
+## Several processes (Postgres)
+
+Set `KODSYNC_DATABASE_URL=postgres://user:password@host:5432/kodsync` and every
+process that serves the same pools points at the same database. SQLite stays the
+default for one process; a SQLite file must not be shared by two processes.
+
+What the processes share, through the database:
+
+- Every write. Writes to one pool take an advisory lock on that pool, so its chain
+  sequence numbers, record revisions and quotas stay exact across processes. Writes
+  that check a server-wide cap (pool creation, offers) take one server-wide lock.
+  Writes to different pools run in parallel. SQLite has one write lock for all.
+- Rate limits: one counter per client key and limit, in the `rate_windows` table.
+  The key is an HMAC-SHA512 of the address, under a random secret that every process
+  reads from `server_secrets`, so no row holds an address.
+- Live notices: a commit is announced with `NOTIFY` on the `kodsync_events`
+  channel, and each process delivers it to its own streams. A process that loses
+  its listener connection resyncs its streams, and reconnects.
+- Maintenance: a sweep takes a session advisory lock. A process that finds the lock
+  taken skips the round; the sweeps of the other processes do the work.
+- Schema: migrations run at start, under the migrator's own lock, so processes may
+  start together.
+
+What each process keeps for itself, and what to set the same everywhere:
+
+- The relay pairs listeners and dialers in memory. Two processes behind one address do not pair with
+  each other, so run one process when `KODSYNC_PEERS=true` is on, or route every request for a relay
+  token to the same process.
+- `KODSYNC_MAX_STREAMS`, `KODSYNC_MAX_STREAMS_PER_DEVICE`, `KODSYNC_MAX_STREAMS_PER_POOL`,
+  `KODSYNC_MAX_STREAMS_PER_ADDRESS`, `KODSYNC_MAX_BODY_BYTES`, `KODSYNC_MAX_BODY_BYTES_PER_ADDRESS` and
+  `KODSYNC_MAX_CONCURRENCY` count per process. With N processes the server admits about N times the value.
+- `KODSYNC_MAX_CHALLENGES`, `KODSYNC_MAX_OFFERS`, `KODSYNC_MAX_CHALLENGES_PER_ADDRESS`,
+  `KODSYNC_MAX_OFFERS_PER_ADDRESS` and `KODSYNC_MAX_POOLS` count the
+  rows of the database, read at most once a second per process, so a cap can be
+  overshot by about one request per process in that second.
+- `KODSYNC_ENTITLEMENT_KEYS`, `KODSYNC_PUBLIC_ORIGIN`, `KODSYNC_OPEN_POOL_CREATION`, `KODSYNC_TRUST_PROXY`, `KODSYNC_POOL_BYTES` and
+  `KODSYNC_POOL_RECORDS` must match on every process, or the processes disagree
+  about who may create pools and how full a pool may get.
+- `KODSYNC_ADMIN_TOKEN_FILE` must hold the same token on every process if the
+  dashboard is to work through any of them.
+
+Moving from SQLite: migrations run at start. No tool copies pools from SQLite to Postgres, and none is planned yet. To
+move, point the processes at an empty Postgres database and create pools there
+afresh. Pools on the old SQLite server stay there until that server is retired.
+
+CI runs the suite on Postgres 19, the version in `docker-compose.yml`.
+
+Moving Postgres to a new major version: a data directory from one major version does not
+start under another. Before switching the image, dump the database with the old version
+(`docker compose exec postgres pg_dump -U kodsync -Fc kodsync > kodsync.dump`), stop the
+stack, move the old volume aside, start the new image on an empty volume and restore with
+`pg_restore -U kodsync -d kodsync`. The compose file mounts the volume at `/var/lib/postgresql`,
+where Postgres 18 and later keep data, under `<major>/docker`. See
+[docs/security.md](../docs/security.md).
+
+Tests: `cargo test` runs the suite on SQLite. `tool/test-postgres.sh` runs the same
+suite with `KODSYNC_TEST_BACKEND=postgres`, against `KODSYNC_TEST_POSTGRES_URL` if
+set, else a scratch local cluster, else a Docker container pinned by digest. With
+none of those it prints `SKIP` and exits 0. Under `CI=true` the same case exits 1, so
+CI cannot pass with the Postgres leg unrun. The multi-instance tests in
+`tests/postgres.rs` run only on Postgres; without a server they print a skip line.
+
+## Deploying with TLS
+
+`docker-compose.yml` runs the server behind nginx, which terminates TLS, and a Postgres 19
+service the server stores its data in. A public server runs Postgres; SQLite is for local,
+test and small private use. The server is reachable only on the compose network. Compose sets `KODSYNC_TRUST_PROXY=true` because nginx sets
+`X-Forwarded-For` to the client address it sees. The server defaults to `false`, so a
+deployment without a proxy in front never trusts that header. Do not publish port 8080
+of `sync`: a published port lets clients send the header directly.
+
+### TLS proxy
+
+The proxy offers TLS 1.3 only, with one key exchange group (`MLKEM1024`, ML-KEM-1024,
+FIPS 203), one signature algorithm (`mldsa87`, ML-DSA-87, FIPS 204) and one cipher
+suite (`TLS_AES_256_GCM_SHA384`). The policy is in `proxy/default.conf.template`. nginx
+needs OpenSSL 3.5 or later; the pinned image is built on Debian trixie. Clients that do
+not offer ML-KEM-1024 or verify ML-DSA-87 cannot connect.
+
+No public CA issues ML-DSA-87 certificates that the clients here trust, so the operator
+makes one. Put a CA the clients trust in their `SyncConfig` trust anchors, issue a server
+certificate from it with the same key type, and place the two files in `./secrets/tls`.
+`-newkey ML-DSA-87` needs the OpenSSL 3.5 binary. On macOS the system `openssl` is
+LibreSSL; use the one from `brew install openssl@4`.
+
+```sh
+openssl req -newkey ML-DSA-87 -noenc \
+  -keyout secrets/tls/privkey.pem -out secrets/tls/req.pem -subj "/CN=sync.example.com"
+# Sign req.pem with your CA as a server certificate for sync.example.com, with
+# subjectAltName=DNS:sync.example.com, and write it to secrets/tls/fullchain.pem.
+# Anything that signs with ML-DSA-87 works: OpenSSL 3.5 or later, or a private CA
+# tool that supports it.
+sudo chown root:root secrets/tls/privkey.pem && sudo chmod 600 secrets/tls/privkey.pem
+```
+
+Rotate the certificate by replacing both files and restarting the proxy. The private key
+stays on the host, owned by root and mode 600. The proxy's root master reads it, and no
+other host user can. There is no revocation path for the server key: a leaked key means
+a new certificate, and clients with the old trust anchor must be updated.
+
+### Start
+
+Set `KODSYNC_DOMAIN` to the public name, point DNS at the host, open port 443, create the
+secrets (see "Secrets"), then:
+
+```sh
+KODSYNC_DOMAIN=sync.example.com \
+KODSYNC_PUBLIC_ORIGIN=https://sync.example.com \
+KODSYNC_ENTITLEMENT_KEYS="notes=<key>,photos=<key>" \
+docker compose up -d --build
+```
+
+### Limits at the edge
+
+The proxy bounds what reaches the app, per source address (IPv6: per /64):
+
+- 64 open connections per address and 2000 on the whole listener. Refusals are `429`.
+- Sign-ins and recovery: 5 requests a second, bursts of 30. Every other route: 50 a second,
+  bursts of 100.
+- Request bodies pass to the app as they arrive, so its body budget sees every byte. Bodies
+  are capped at 1 MiB, and at 5 MiB for a blob chunk. The app then holds a chunk to its
+  4 MiB plus envelope.
+- Headers, bodies and idle keep-alive connections time out after 10, 15 and 15 seconds.
+- Container logs rotate at 10 MB, three files per service. The proxy logs no address or
+  path.
+
+The proxy cannot stop a flood of new connections from many addresses at the application
+layer, since a TLS handshake comes before any request. Run the host rule on the host,
+before Docker's NAT:
+
+```sh
+sudo server/tool/edge-firewall.sh
+```
+
+It caps new HTTPS connections at 5 a second per IPv4 address and per IPv6 /64, burst 20.
+Docker publishes ports past ufw, so the rule goes in `DOCKER-USER`. The rules are not
+persisted: run the script again after each boot. On the author's Apple M3, one full
+handshake costs the server about 4.6 ms of CPU (about 215 a second per core, before TLS
+record and nginx overhead); measure the figure for your own machine with `openssl s_time -new`
+before you set a ceiling. A botnet larger than that ceiling is for the network provider to
+stop, through scrubbing or a CDN in front. No app setting does it.
+
+Behind a load balancer or CDN, nginx sees the balancer's address for every client, so all
+clients share one budget. Add `set_real_ip_from` with that balancer's address range,
+`real_ip_header X-Forwarded-For` and `real_ip_recursive on` to the proxy's template, and
+only with that range. Nothing in the bundled setup does this for you.
+
+Operators can watch the proxy's counters on the loopback listener (`/nginx_status`, see
+"Admin dashboard"). To close pool creation or peers during an attack, set
+`KODSYNC_OPEN_POOL_CREATION=false` or `KODSYNC_PEERS=false` in the environment and run
+`docker compose up -d sync`, which restarts only the sync service.
+
+### Check
+
+With the proxy running and a CA file that signed its certificate, check the policy with
+OpenSSL 3.5 or later:
+
+```sh
+openssl s_client -connect sync.example.com:443 -CAfile ca.pem -verify_hostname sync.example.com \
+  -tls1_3 -groups MLKEM1024 -sigalgs mldsa87 -ciphersuites TLS_AES_256_GCM_SHA384 </dev/null \
+  | grep -E 'Negotiated TLS1.3 group|Peer signature type'
+```
+
+A client that offers only `X25519MLKEM768` or only ECDSA must fail the handshake.
+
+Without a domain, `KODSYNC_DOMAIN` defaults to `localhost`. Rate limits are off in tests
+only: `KODSYNC_RATE_LIMITS=off` is for a stack checked from one address and never belongs
+in production. Without the compose file, any TLS proxy works the same way if it applies
+the same policy.
+
+Do not enable `TRUST_PROXY` when the server is reachable without the proxy:
+anyone could then pick their own address.
+
+## Recovery kit packages
+
+A recovery kit's sealed package (366 bytes, a P3 envelope) travels inside the pool's
+kit chain entries: the genesis entry, and each kit change. On acceptance the server
+indexes it by the kit's id, one row per pool. `GET /v1/kits/{kitId}` is public and
+rate limited to 120 a minute per address. A kit change replaces the row, so the
+retired kit id answers `404 kit_not_found`. The row goes with the pool. The server
+never opens a package.
+
+## Backups
+
+With SQLite, the whole state is one file in WAL mode. Copying the file while the
+server runs can miss the `-wal` file. Use SQLite's online backup:
+
+```sh
+sqlite3 /data/kodsync.db ".backup '/backups/kodsync-$(date +%F).db'"
+```
+
+Restore by stopping the server, putting the backup at `KODSYNC_DATABASE`
+and starting it. With Postgres, use `pg_dump --format=custom` and restore with
+`pg_restore` into an empty database, with every process stopped. The file holds only public keys and sealed bytes, but session
+token hashes and offers are in it too, so keep backups private.
+
+## Admin dashboard
+
+The public proxy route hides the dashboard and its API: `/admin` and `/admin/*` return `404`
+unless `KODSYNC_ADMIN_PUBLIC=true` is set for the `proxy` service. The default keeps them
+off the internet. To reach them, open an SSH tunnel to the host and use the loopback listener
+that compose publishes on `127.0.0.1:8081`:
+
+```sh
+ssh -N -L 8081:127.0.0.1:8081 you.example.com   # on your machine, keep it open
+# then open http://localhost:8081/admin
+```
+
+The admin routes listen on `KODSYNC_ADMIN_ADDR` (`8082` in the compose file), which only the
+proxy reaches. The public port serves no admin route once it is set, so a client that reaches
+port 8080 directly gets `404`. The loopback listener serves `/admin`, the health route
+`/healthz` and nginx's counters at `/nginx_status`, and answers `404` for everything else,
+the sync API included. It is plain HTTP, and SSH encrypts the tunnel. Any local user on the
+host can reach this listener, so on a shared host keep the admin token long. The admin routes
+also need `KODSYNC_ADMIN_TOKEN_FILE` set; without it they return `404`.
+
+Write a long random token to `secrets/sync/admin_token`, for
+example `openssl rand -base64 48 > secrets/sync/admin_token`, owned by uid 65532 with
+mode 400 (see "Secrets"), and uncomment `KODSYNC_ADMIN_TOKEN_FILE` in
+`docker-compose.yml`; compose passes only the variables it lists. Open `/admin` and type the
+token. The page keeps it in `sessionStorage` (it ends with the tab) and sends
+it only to this server. It shows stats cards, a pool table with filters by app,
+protocol and days inactive, a per-pool view of devices and versions, and a
+delete button that asks for the pool id to be typed. The page loads nothing from
+other origins.
+
+The JSON behind it is under `/admin/v1/` (see `openapi.yaml`) and takes
+`Authorization: Bearer <token>`. Tokens are compared as SHA-512 digests. No
+admin view shows keys, only counts, versions and days.
+
+## Stopping
+
+SIGINT (Ctrl-C) and SIGTERM (what `docker stop` sends) stop accepting connections and let open
+ones finish. After 5 seconds the process exits and closes what is left, live change streams
+included.
+
+## Maintenance
+
+A background task runs `maintenance::sweep` every ten minutes. Each delete
+statement removes at most 5000 rows, in its own short transaction, so a large
+backlog never holds the write lock for long. It removes:
+
+- expired challenges and sessions;
+- offers still waiting for a welcome, at their expiry, and welcomed offers one
+  day past it;
+- invited devices whose 15-minute invite lapsed, and marks the pool
+  `rotationDue` when other devices remain;
+- removed devices after 90 days;
+- tombstones whose `seq` every active device has read past. A pool with no
+  active device keeps its tombstones.
+
+## What the server stores
+
+See "What the server stores" in [`docs/protocol.md`](../docs/protocol.md). The
+schema is in `migrations/sqlite/` and `migrations/postgres/`, one copy per backend.
+Activity is kept as days (`YYYY-MM-DD`),
+never times; only expiries are timestamps. IP addresses are never stored. Rate-limit
+counters live in memory on SQLite; on Postgres they are `rate_windows` rows keyed by
+an HMAC of the address, deleted a day after their window opened.
+
+## Migrations
+
+SQLite and Postgres keep separate migration folders, and the same number can name a different
+change in each. `server/migrations/README.md` maps them.
+
+## Protocol versions
+
+`src/protocol.rs` holds `PROTOCOL_MIN`, `PROTOCOL_MAX` and
+`PROTOCOL_RECOMMENDED` (all 2 today) and `DEPRECATIONS`, an empty list.
+
+To announce that protocol 2 will end, in a release that also supports a newer
+protocol:
+
+1. Raise `PROTOCOL_MAX` and `PROTOCOL_RECOMMENDED` to the new protocol. Pools
+   still on 2 now get an `upgrade_available` notice in `/v1/meta` and pool info.
+2. Add `Deprecation { protocol: 2, sunset: "YYYY-MM-DD", message: "..." }` to
+   `DEPRECATIONS`. Those pools also get `protocol_deprecated` with the sunset.
+3. From the sunset day on, record writes to pools on that protocol answer
+   `426 protocol_retired`. Reads stay open so data can be exported or migrated.
+4. Once no pool is on the old protocol (see `byProtocol` in the admin stats),
+   raise `PROTOCOL_MIN` and drop the entry. Devices that only speak the old
+   protocol then get `426 protocol_unsupported`.
+
+This build has no upgrade route: a pool stays on the protocol it was created with.
+
+## API pentest suite
+
+`server/tests/pentest_*.rs` attacks the server the way the OWASP API Security
+Top 10 (2023) does. It runs in CI on every pull request and on every push to `main`, on SQLite and
+on Postgres 19, and weekly. Any finding fails the run.
+
+| Test file | Categories |
+|---|---|
+| `pentest_access.rs` | API1 object level, API2 authentication, API5 function level |
+| `pentest_input.rs` | API3 mass assignment, API10 unsafe consumption, decoder and chain-entry property test |
+| `pentest_resources.rs` | API4 resource consumption: body limits, query size, stalled uploads, per-address and per-instance budgets |
+| `pentest_flows.rs` | API6 business flows (offer races, replay, recovery, entitlement), API7 no outbound requests |
+| `pentest_misconfig.rs` | API8 misconfiguration: headers, CORS, redirects, method override, traversal |
+| `pentest_inventory.rs` | API9 inventory: every documented operation answers, undocumented methods and paths refuse |
+
+The access and inventory sweeps read `openapi.yaml` at test time, so a route
+added to the spec is attacked without a new test.
+
+Run the suite on SQLite:
+
+```sh
+cd server
+cargo test --locked --test pentest_inventory --test pentest_access --test pentest_input \
+  --test pentest_resources --test pentest_flows --test pentest_misconfig
+```
+
+Run it on Postgres with `tool/test-postgres.sh`, or point `KODSYNC_TEST_POSTGRES_URL`
+at a server and set `KODSYNC_TEST_BACKEND=postgres`. The property test is seeded:
+set `KODSYNC_PENTEST_SEED` to replay a run, which CI sets to the run id.
+
+See [`SECURITY.md`](../SECURITY.md#automated-api-pentest) for what each category
+does not cover.

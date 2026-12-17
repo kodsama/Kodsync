@@ -1,0 +1,2374 @@
+part of 'client.dart';
+
+/// Reads of the folder for a welcome whose admission entry is not visible yet.
+const int _welcomeReads = 5;
+
+/// The folder path of [Kodsync]: a pool whose sealed records, membership chain
+/// and epoch wraps live in a folder as signed device feeds (`docs/modes.md`).
+/// Hosted operations stay in client.dart and never reach this file.
+extension _FolderPools on Kodsync {
+  FolderMode get _requireFolder =>
+      _folder ?? (throw StateError('the folder of this pool is not open'));
+
+  /// The folder's verified chain as the [ChainState] the key helpers take.
+  ChainState _folderChain(ChainView chain, String poolId) =>
+      ChainState.fromVerifiedView(
+        chain,
+        app: config.appId,
+        poolId: poolId,
+        recoveryMinWait: kRecoveryMinWait,
+      );
+
+  FeedWriter _folderWriter(String poolId) {
+    final folder = _requireFolder;
+    return FeedWriter(
+      app: config.appId,
+      poolId: poolId,
+      deviceId: _dev.id,
+      archive: folder.archive,
+      folder: folder.store,
+      signer: _dev.sign,
+      random: _random,
+      marker: PublishMarker(_secrets, _folderPublishKey),
+    );
+  }
+
+  /// One record version sealed under the pool's current epoch. An edit names
+  /// the heads it replaces as parents, which is what ends a conflict.
+  Future<RecordVersion> _folderVersion(
+    PoolKeys keys,
+    String collection,
+    String localId,
+    Uint8List? body, {
+    required int modifiedMs,
+    required List<Uint8List> parents,
+    int schema = 0,
+    Sensitivity sensitivity = Sensitivity.normal,
+  }) => sealRecordVersion(
+    keys: keys,
+    collection: collection,
+    localId: localId,
+    body: body,
+    modifiedMs: modifiedMs,
+    schema: schema,
+    writerDeviceId: _dev.id,
+    parents: parents,
+    writerHead: _requirePool.chain.head,
+    random: _random,
+    sensitivity: sensitivity,
+  );
+
+  Future<FeedEntry> _folderRecord(
+    PoolKeys keys,
+    String collection,
+    String localId,
+    Uint8List body,
+  ) async {
+    final version = await _folderVersion(
+      keys,
+      collection,
+      localId,
+      body,
+      modifiedMs: _nowMs,
+      parents: const [],
+    );
+    return FeedEntry(FeedKind.record, version.encode());
+  }
+
+  /// Makes a folder pool with this device as its first member: the kit's
+  /// epoch-1 wrap first, then the genesis entry, the member record and the kit
+  /// record in this device's first segment. The wrap is written before any
+  /// segment names the chain, so a reader never sees a pool without its wrap.
+  /// A folder pool. A peer pool is one too, in a device-local folder.
+  Future<RecoveryKit> _createFolderPool(
+    FolderMode folder, {
+    bool peer = false,
+  }) async {
+    if (_pool != null) throw const AlreadyInPoolException();
+    _folder = folder;
+    final poolId = newPoolId(_random);
+    final firstKey = randomBytes(_random, kKeyBytes);
+    final keys = PoolKeys(
+      app: config.appId,
+      poolId: poolId,
+      naming: await poolNaming(config.appId, poolId, firstKey),
+      epochs: {1: firstKey},
+      auths: {1: Uint8List(kAuthBytes)},
+    );
+    final recovery = await _makeRecovery(
+      keys,
+      ChainState.empty(
+        app: config.appId,
+        poolId: poolId,
+        recoveryMinWait: kRecoveryMinWait,
+      ),
+      floor: 1,
+      pending: _drawKit(),
+    );
+    final kit = recovery.kit;
+    final genesis = await buildChainEntry(
+      app: config.appId,
+      poolId: poolId,
+      seq: 0,
+      prev: ChainHead.zeroHash,
+      kind: ChainKind.genesis,
+      actor: _dev.id,
+      payload: ChainPayload.genesis(
+        deviceId: _dev.id,
+        signPub: _dev.identity.signPub,
+        boxPub: _dev.identity.boxPub,
+        kitSignPub: kit.signPub,
+        kitId: kit.kitId,
+        kitPackage: recovery.package,
+        kitBoxPub: kit.boxPub,
+        kitWrapCommit: await kitWrapCommitment(kit.wrapKey),
+      ),
+      signer: _dev.sign,
+      random: _random,
+    );
+    final kitWrap = recovery.wraps.single;
+    if (!await folder.store.writeOnce(
+      wrapPath(kitWrap.epoch, null, kRecoveryRecipient),
+      kitWrap.blob,
+    )) {
+      throw const KodsyncException('the folder already holds this pool');
+    }
+    await _state.clear();
+    await _secrets.delete(_folderBasesKey);
+    _members = {};
+    _recoveryKit = null;
+    _recoveryUnsent = false;
+    final keyword = await keys.keyword();
+    _pool =
+        _Pool(
+            keys,
+            config.server,
+            kProtocolVersion,
+            keyword,
+            await ChainState.replay(
+              app: config.appId,
+              poolId: poolId,
+              entries: [(raw: genesis, receivedAt: null)],
+              recoveryMinWait: kRecoveryMinWait,
+            ),
+          )
+          ..folder = true
+          ..peer = peer;
+    await _persistPool();
+    await _folderWriter(poolId).append([
+      FeedEntry(FeedKind.chain, genesis),
+      await _folderRecord(
+        keys,
+        kRecoveryCollection,
+        kRecoveryId,
+        _json({
+          'kitId': b64u(kit.kitId),
+          'signPub': b64u(kit.signPub),
+          'boxPub': b64u(kit.boxPub),
+          'wrapKey': b64u(kit.wrapKey),
+          'madeBy': _dev.id,
+          'madeAtMs': _nowMs,
+        }),
+      ),
+      await _folderRecord(
+        keys,
+        kMemberCollection,
+        _dev.id,
+        _json(_ownRecord().toJson()),
+      ),
+    ]);
+    _recoveryKit = kit;
+    _members = {_dev.id: _ownRecord()};
+    await _persistPool();
+    return RecoveryKit(
+      poolId: formatPoolId(poolId),
+      words: recovery.words,
+      keyword: keyword,
+    );
+  }
+
+  /// Whether the folder has no feed while this device's archive holds one.
+  Future<bool> _folderEmptied(FolderMode folder) async =>
+      (await folder.store.list('feeds')).isEmpty &&
+      await folder.archive.highestSeq(_dev.id) != null;
+
+  /// Whether the folder holds a delete entry that extends this device's verified
+  /// chain. A delete leaves only its own segment, so a full read cannot start
+  /// from genesis; the entry is checked against the stored head instead. Only
+  /// segments the archive lacks are read, since a device that has seen the
+  /// tombstone has already wiped.
+  Future<bool> _folderTombstoned(FolderMode folder, _Pool p) async {
+    final store = folder.store;
+    final limits = folder.limits;
+    var files = 0;
+    var bytes = 0;
+    for (final device in await store.list('feeds')) {
+      if (!isFolderDeviceName(device)) continue;
+      final List<String> names;
+      try {
+        names = await store.list('feeds/$device');
+      } on KodsyncException {
+        // A link or other entry the store refuses: that feed is not read here.
+        continue;
+      }
+      for (final name in names) {
+        if (!isSafeEntryName(name)) continue;
+        final seq = segmentSeqOf(name);
+        if (seq == null || await folder.archive.segment(device, seq) != null) {
+          continue;
+        }
+        // Past the sync's budget the scan stops; the read that follows refuses
+        // the feeds over it, so the tombstone is found on a later sync.
+        if (files >= limits.filesPerSync || bytes >= limits.bytesPerSync) {
+          return false;
+        }
+        files++;
+        final Uint8List? raw;
+        try {
+          raw = await store.read('feeds/$device/$name');
+        } on KodsyncException {
+          continue;
+        }
+        if (raw == null) continue;
+        bytes += raw.length;
+        final Segment segment;
+        try {
+          segment = Segment.parse(raw);
+        } on FormatException {
+          continue;
+        }
+        for (final e in segment.entries) {
+          if (e.kind != FeedKind.chain) continue;
+          final ChainEntry entry;
+          try {
+            entry = ChainEntry.parse(e.bytes);
+          } on FormatException {
+            continue;
+          }
+          if (entry.kind != ChainKind.delete) continue;
+          try {
+            if ((await p.chain.extend(e.bytes)).deleted) return true;
+          } on KodsyncException {
+            // Not the owner's delete on this chain: the segment is not the tombstone.
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Stores the verified view of a folder read as the pool's chain, when the view
+  /// extends the stored one: it still holds the stored head at that seq, so the
+  /// stored chain is a prefix of the view. A view that lacks the stored head is
+  /// a rollback or a fork, and the stored chain stays. Returns whether the view
+  /// was stored.
+  bool _adoptView(_Pool p, ChainView view) {
+    final head = view.head;
+    if (head == null) return false;
+    final held = p.chain.head;
+    if (held.seq >= 0 &&
+        (head.seq < held.seq || !view.hasEntry(held.seq, held.hash))) {
+      return false;
+    }
+    p.chain = ChainState.fromVerifiedView(
+      view,
+      app: config.appId,
+      poolId: p.keys.poolId,
+      recoveryMinWait: kRecoveryMinWait,
+    );
+    return true;
+  }
+
+  /// Every segment in the folder, verified against the pool's chain and the
+  /// archive. The chain is read from the feeds, not from genesis alone.
+  Future<FeedView> _readFolderView(
+    FolderMode folder,
+    String poolId, {
+    bool peer = false,
+  }) async {
+    // A peer pool has no provider clock: its recovery completes only with a
+    // member's countersign.
+    final asPeer =
+        peer || (_pool?.peer == true && _pool!.keys.poolId == poolId);
+    final store = folder.store;
+    final limits = folder.limits;
+    // A delete keeps its tombstone segment, so an empty feed listing means the
+    // folder was emptied by someone else. The archive still holds the feeds
+    // this device verified, so the emptying is refused, not read as a rollback.
+    if (await _folderEmptied(folder)) {
+      throw const KodsyncException('the folder was emptied; nothing was read');
+    }
+    final segments = <Uint8List>[];
+    final changed = <String, List<int>>{};
+    final refusals = <FolderRefusal>[];
+    var files = 0;
+    var bytes = 0;
+
+    // A refused feed is not read from the folder, so it is read as the archive
+    // holds it. Leaving it out would look like a rollback to the chain check.
+    Future<void> refuseFeed(String device, FolderRefusalKind kind) async {
+      refusals.add(FolderRefusal(kind: kind, deviceId: device));
+      final high = await folder.archive.highestSeq(device);
+      if (high == null) return;
+      for (var seq = 0; seq <= high; seq++) {
+        final archived = await folder.archive.segment(device, seq);
+        if (archived != null) segments.add(archived);
+      }
+    }
+
+    for (final device in await store.list('feeds')) {
+      if (!isFolderDeviceName(device)) {
+        refusals.add(const FolderRefusal(kind: FolderRefusalKind.malformed));
+        continue;
+      }
+      // Over the sync's byte or file budget, the remaining feeds are refused
+      // unread; each is refused alone, so the rest of the folder still applies.
+      if (bytes >= limits.bytesPerSync || files >= limits.filesPerSync) {
+        await refuseFeed(device, FolderRefusalKind.overLimit);
+        continue;
+      }
+      final feed = <Uint8List>[];
+      final feedChanged = <int>[];
+      try {
+        final names = await store.list('feeds/$device');
+        if (names.length > limits.filesPerFeed ||
+            files + names.length > limits.filesPerSync) {
+          throw FolderLimitException(
+            'feed $device lists ${names.length} files',
+          );
+        }
+        for (final name in names) {
+          if (!isSafeEntryName(name)) {
+            refusals.add(
+              FolderRefusal(
+                kind: FolderRefusalKind.malformed,
+                deviceId: device,
+              ),
+            );
+            continue;
+          }
+          final raw = await store.read('feeds/$device/$name');
+          files++;
+          if (raw == null) continue;
+          bytes += raw.length;
+          if (bytes > limits.bytesPerSync) {
+            throw FolderLimitException(
+              'the sync read over ${limits.bytesPerSync} bytes',
+            );
+          }
+          final seq = segmentSeqOf(name);
+          final archived = seq == null
+              ? null
+              : await folder.archive.segment(device, seq);
+          // A segment is written once, so a folder copy that differs from the
+          // archive was overwritten or torn. The archived copy was verified when
+          // it was stored, so it stands in for the folder's; the feed goes on.
+          if (archived != null && !constantTimeEquals(archived, raw)) {
+            feedChanged.add(seq!);
+            feed.add(archived);
+          } else {
+            feed.add(raw);
+          }
+        }
+      } on FolderLimitException {
+        // The feed is refused whole: a partial feed would read as a gap that
+        // this device did not verify.
+        await refuseFeed(device, FolderRefusalKind.overLimit);
+        continue;
+      } on KodsyncException {
+        // A link or a name the store refuses: that feed alone, never the sync.
+        await refuseFeed(device, FolderRefusalKind.malformed);
+        continue;
+      }
+      segments.addAll(feed);
+      if (feedChanged.isNotEmpty) changed[device] = feedChanged;
+    }
+    final loose = await _looseChain(store);
+    final view = await readFeeds(
+      app: config.appId,
+      poolId: poolId,
+      segments: segments,
+      archive: folder.archive,
+      changedSegments: changed,
+      listingRefusals: refusals,
+      signatures: _signatures,
+      loose: loose,
+      recoveryElapsed: asPeer
+          ? null
+          : folderRecoveryClock(
+              store: store,
+              random: _random,
+              wait: kRecoveryMinWait,
+            ),
+    );
+    final lapsed = await _lapsedFolderInvites(folder, view);
+    return _settleFolderView(view, poolId, bytes, lapsed);
+  }
+
+  /// Settles a verified view: refuses a rollback, adopts the chain it proves,
+  /// and keeps the refusals for status. Folder reads and peer reads both end
+  /// here, so a peer's segments meet the same checks as the folder's.
+  Future<FeedView> _settleFolderView(
+    FeedView view,
+    String poolId,
+    int bytes,
+    Set<String> lapsed, {
+    bool folderRead = true,
+  }) async {
+    // Every refusal only drops that feed. A rollback of this device's own feed
+    // is the folder showing less than it verified, so it throws as the hosted
+    // server's rollback does. Another device's rollback is only reported: a
+    // removed device's newest segment, deleted by anyone, must not lock the pool.
+    if (view.refused[_dev.id] == FeedRefusal.rollback) {
+      throw IntegrityException(
+        'the folder rolled back this device\'s own feed',
+      );
+    }
+    // Status reads the last refusals this device saw, so it needs no read of
+    // its own. A read before the pool exists has nothing to report to.
+    final pool = _pool;
+    var result = view;
+    if (pool != null && pool.keys.poolId == poolId) {
+      final before = pool.chain.head.seq;
+      if (!_adoptView(pool, view.chain)) {
+        result = view.withRefusal(
+          const FolderRefusal(kind: FolderRefusalKind.staleChain),
+        );
+      }
+      if (pool.chain.head.seq != before) await _persistPool();
+    }
+    // A peer exchange sees only the peer's segments, so its refusals and byte
+    // count would overwrite the status of the last folder read.
+    if (folderRead) {
+      _pool?.folderRefusals = result.refusals;
+      _pool?.folderSilentMembers = [
+        for (final id in result.silentMembers)
+          if (!lapsed.contains(id)) id,
+      ];
+      _pool?.folderBytes = bytes;
+    }
+    return result;
+  }
+
+  /// A folder pool's status, from the folder read this call makes. The server
+  /// fields have no folder source: notices and server warnings stay empty, and
+  /// the device details the chain does not carry are blank or zero.
+  Future<PoolStatus> _folderStatus() async {
+    final p = _requirePool;
+    final folder = _requireFolder;
+    if (await _folderEmptied(folder)) {
+      return PoolStatus(
+        recoveryKitOld: _recoveryKitOld(p),
+        recoveryKitSpent: false,
+        poolId: p.keys.poolId,
+        protocol: p.protocol,
+        currentEpoch: p.keys.currentEpoch,
+        rotationDue: false,
+        notices: const [],
+        recordCount: 0,
+        bytes: 0,
+        limits: null,
+        members: const [],
+        recoveryAttempt: null,
+        singleActiveDevice: false,
+        lastFullSync: null,
+        writesHeld: false,
+        refusals: const [FolderRefusal(kind: FolderRefusalKind.emptied)],
+      );
+    }
+    final view = await _readFolderView(folder, p.keys.poolId);
+    final chain = view.chain;
+    if (chain.head == null) {
+      throw const IntegrityException('the folder chain has no genesis entry');
+    }
+    final synced = p.lastFullSyncMs;
+    return PoolStatus(
+      recoveryKitOld: _recoveryKitOld(p),
+      recoveryKitSpent: chain.kitSpent,
+      poolId: p.keys.poolId,
+      protocol: p.protocol,
+      currentEpoch: min(chain.epoch, p.keys.currentEpoch),
+      rotationDue: chain.rotationDue,
+      notices: const [],
+      recordCount: view.heads.length,
+      bytes: p.folderBytes,
+      limits: null,
+      members: [
+        for (final id in chain.members.keys.toList()..sort())
+          _folderMember(id, chain.members[id]!, owner: chain.owner),
+      ],
+      recoveryAttempt: await _folderRecoveryAttempt(folder, chain),
+      singleActiveDevice:
+          chain.members.values.where((m) => m.active).length == 1,
+      lastFullSync: synced == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(synced),
+      writesHeld: chain.rotationDue,
+      refusals: view.refusals,
+      silentMembers: view.silentMembers,
+    );
+  }
+
+  /// A member the chain admitted. Only the chain's keys verify a member, so a
+  /// removed device is never shown as verified.
+  MemberView _folderMember(String id, FeedMember m, {String? owner}) {
+    final record = _members[id];
+    return MemberView(
+      id: id,
+      name: m.active ? record?.name : null,
+      platform: '',
+      client: record?.client ?? '',
+      library: record?.library ?? '',
+      protocolMin: record?.protocolMin ?? 0,
+      protocolMax: record?.protocolMax ?? 0,
+      status: m.active ? 'active' : 'removed',
+      joinedOn: null,
+      lastSeenOn: null,
+      joinedProtocol: null,
+      joinedLibrary: null,
+      verified: m.active,
+      isThisDevice: id == _dev.id,
+      isOwner: id == owner,
+    );
+  }
+
+  /// The open recovery the chain names. Its start time is the folder's time
+  /// for the anchor file, the same clock the recovery wait reads.
+  Future<RecoveryAttempt?> _folderRecoveryAttempt(
+    FolderMode folder,
+    ChainView chain,
+  ) async {
+    final pending = chain.pendingRecovery;
+    final start = chain.pendingRecoveryStart;
+    if (pending == null || start == null) return null;
+    // A folder that lost the anchor reports the start as unknown, not as now,
+    // so the wait cannot look shorter than it is.
+    final startedMs =
+        await folder.store.modifiedMs(recoverStartPath(start)) ?? 0;
+    final startedAt = DateTime.fromMillisecondsSinceEpoch(startedMs);
+    return RecoveryAttempt(
+      deviceId: pending.id,
+      client: _members[pending.id]?.client ?? '',
+      platform: '',
+      startedAt: startedAt,
+      completesAt: startedAt.add(kRecoveryMinWait),
+    );
+  }
+
+  /// Folder pools have no server to push events, so the folder is polled every
+  /// [pollEvery]. The first read only sets the baseline; later reads report a
+  /// membership or record change that differs from the last read.
+  Stream<PoolChange> _folderChanges(Duration pollEvery) {
+    late final StreamController<PoolChange> out;
+    var stopped = false;
+
+    Future<void> run() async {
+      out.add(const PoolChange(PoolChangeKind.resync));
+      String? membership;
+      String? records;
+      while (!stopped) {
+        try {
+          final view = await _readFolderView(
+            _requireFolder,
+            _requirePool.keys.poolId,
+          );
+          final active = [
+            for (final e in view.chain.members.entries)
+              if (e.value.active) e.key,
+          ]..sort();
+          final nextMembership =
+              '${view.chain.epoch}|${view.chain.rotationDue}|${active.join(',')}';
+          final heads = [
+            for (final e in view.heads.entries)
+              '${e.key}=${(e.value.map((n) => b64u(n.id)).toList()..sort()).join(',')}',
+          ]..sort();
+          final nextRecords = heads.join(';');
+          if (membership != null && nextMembership != membership) {
+            out.add(const PoolChange(PoolChangeKind.membership));
+          }
+          if (records != null && nextRecords != records) {
+            out.add(const PoolChange(PoolChangeKind.records));
+          }
+          membership = nextMembership;
+          records = nextRecords;
+        } on NotInPoolException catch (error, stack) {
+          out.addError(error, stack);
+          return;
+        } catch (error, stack) {
+          // A refused or unreadable folder is reported and polled again, as a
+          // refused server connection is.
+          out.addError(error, stack);
+        }
+        if (stopped) return;
+        await _sleep(pollEvery);
+      }
+    }
+
+    out = StreamController<PoolChange>(
+      onListen: () => unawaited(run().whenComplete(out.close)),
+      onCancel: () => stopped = true,
+    );
+    return out.stream;
+  }
+
+  /// Writes this device's own member record into its feed.
+  Future<void> _writeOwnFolderMember() async {
+    final p = _requirePool;
+    final record = _ownRecord();
+    await _folderWriter(p.keys.poolId).append([
+      await _folderRecord(
+        p.keys,
+        kMemberCollection,
+        _dev.id,
+        _json(record.toJson()),
+      ),
+    ]);
+    _members = {_dev.id: record};
+    await _persistPool();
+  }
+
+  /// New device: the offer's hello as the folder holds it, read with the
+  /// offer secret. Nothing is written.
+  Future<OfferPreview> _readFolderOffer(OfferKeys keys) async {
+    final p = _requirePool;
+    final read = await readFolderHello(
+      folder: _requireFolder.store,
+      keys: keys,
+      app: config.appId,
+      now: DateTime.fromMillisecondsSinceEpoch(_nowMs),
+    );
+    return OfferPreview(
+      hello: read.hello,
+      helloBlob: read.blob,
+      keys: keys,
+      offerServer: null,
+      folder: true,
+      currentPoolKeyword: read.hello.poolKeyword,
+      currentPoolIsThisPool: read.hello.poolId == p.keys.poolId,
+      compatibility: _offerCompatibility(read.hello, p),
+    );
+  }
+
+  /// Member: answers the offered device. The answer file is written once; a
+  /// second member finds it taken. A peer offer carries it over the session.
+  Future<OfferApproval> _answerFolderOffer(OfferPreview preview) async {
+    final p = _requirePool;
+    final view = await _readFolderView(_requireFolder, p.keys.poolId);
+    final prior = view.chain.members[preview.hello.device.id];
+    if (prior != null) {
+      if (!preview.hello.device.sameKeys(prior.signPub, prior.boxPub)) {
+        throw const ImpostorOfferException();
+      }
+      if (prior.active) throw const AlreadyInPoolException();
+      throw const KodsyncException('this device was removed from the pool');
+    }
+    // Kept on the preview: a retry after a failed write sends the same bytes.
+    final answer = preview.answer ??= await sealAnswer(
+      keys: preview.keys,
+      app: config.appId,
+      poolId: p.keys.poolId,
+      memberId: _dev.id,
+      random: _random,
+    );
+    await publishFolderAnswer(
+      folder: _requireFolder.store,
+      keys: preview.keys,
+      answer: answer,
+    );
+    await _sendPeerAnswer(preview.keys.offerId, answer);
+    return OfferApproval(preview: preview, answer: answer);
+  }
+
+  /// Member: admits the offered device once the person confirmed the digits.
+  /// The welcome is written first, because it names the chain entry that
+  /// admits the device; the admission follows in the same segment as the
+  /// device's member record. A retry after a failed write completes the same
+  /// admission instead of sealing a second one.
+  Future<void> _admitFolderDevice(OfferApproval approval) async {
+    final preview = approval.preview;
+    final p = _requirePool;
+    final folder = _requireFolder;
+    final hello = preview.hello;
+    // A segment whose write failed is rewritten first, as a sync does, so the
+    // read below does not take this device's own feed for a rollback.
+    await _folderWriter(p.keys.poolId).repair();
+    final view = await _readFolderView(folder, p.keys.poolId);
+    final head = view.chain.head;
+    if (head == null) {
+      throw const IntegrityException('the folder chain has no genesis entry');
+    }
+    final sealed = approval.folderAdmission;
+    if (sealed != null) {
+      await writeFolderWelcome(
+        folder: folder.store,
+        keys: preview.keys,
+        welcome: sealed.welcome,
+      );
+      if (view.chain.hasEntry(sealed.seq, await sha512(sealed.entry))) return;
+      // Another entry took the seq the welcome names: this admission can no
+      // longer land, and the welcome already written cannot be replaced.
+      if (head.nextSeq != sealed.seq) {
+        throw const KodsyncException(
+          'Another change reached the pool first. Make a new offer on the new device.',
+        );
+      }
+      await _appendAdmission(p, hello, sealed.entry);
+      return;
+    }
+    // The person may confirm after the offer ended, or after the new device
+    // gave up and removed its offer: admitting then would make a member that
+    // never receives its keys. The hello read again says the offer still runs.
+    await readFolderHello(
+      folder: folder.store,
+      keys: preview.keys,
+      app: config.appId,
+      now: DateTime.fromMillisecondsSinceEpoch(_nowMs),
+    );
+    final prior = view.chain.members[hello.device.id];
+    if (prior != null) {
+      if (!hello.device.sameKeys(prior.signPub, prior.boxPub)) {
+        throw const ImpostorOfferException();
+      }
+      if (prior.active) throw const AlreadyInPoolException();
+      throw const KodsyncException('this device was removed from the pool');
+    }
+    final entry = await _entryAfter(
+      head,
+      p.keys.poolId,
+      ChainKind.add,
+      ChainPayload.add(
+        deviceId: hello.device.id,
+        signPub: hello.device.signPub,
+        boxPub: hello.device.boxPub,
+      ),
+    );
+    final welcome = Welcome(
+      app: config.appId,
+      server: originOf(p.server),
+      poolId: p.keys.poolId,
+      protocol: p.protocol,
+      keyword: p.keyword,
+      currentEpoch: p.keys.currentEpoch,
+      epochs: await _epochKeys(p.keys, _folderChain(view.chain, p.keys.poolId)),
+      deviceId: hello.device.id,
+      invitedById: _dev.id,
+      invitedByName: config.deviceName,
+      invitedAtMs: _nowMs,
+      chainSeq: head.nextSeq,
+      chainHash: await sha512(entry),
+      folder: folder.descriptor ?? const {},
+    );
+    final blob = await sealWelcome(
+      keys: preview.keys,
+      welcome: welcome,
+      newDeviceEphPub: hello.ephPub,
+      random: _random,
+    );
+    approval.folderAdmission = (seq: head.nextSeq, entry: entry, welcome: blob);
+    await writeFolderWelcome(
+      folder: folder.store,
+      keys: preview.keys,
+      welcome: blob,
+    );
+    await _appendAdmission(p, hello, entry);
+  }
+
+  /// Appends the add [entry] with the new device's member record, in one
+  /// segment.
+  Future<void> _appendAdmission(_Pool p, Hello hello, Uint8List entry) async {
+    await _folderWriter(p.keys.poolId).append([
+      FeedEntry(FeedKind.chain, entry),
+      await _folderRecord(
+        p.keys,
+        kMemberCollection,
+        hello.device.id,
+        _json(
+          MemberRecord(
+            name: hello.device.name,
+            client: hello.device.client,
+            library: hello.device.library,
+            protocolMin: hello.device.protocolMin,
+            protocolMax: hello.device.protocolMax,
+          ).toJson(),
+        ),
+      ),
+    ]);
+  }
+
+  /// Member: the digits once the new device has revealed its nonce. The
+  /// person has one deadline, as the server's offer expiry gives a hosted one.
+  Future<String> _confirmFolderDigits(OfferApproval approval) async {
+    final folder = _requireFolder;
+    final preview = approval.preview;
+    await _receivePeerReveal(preview.keys.offerId);
+    final deadline = _clock().add(kInviteWindow);
+    while (true) {
+      final digits = await memberFolderDigits(
+        folder: folder.store,
+        keys: preview.keys,
+        app: config.appId,
+        hello: preview.hello,
+        helloBlob: preview.helloBlob,
+        answerBlob: approval.answer,
+      );
+      if (digits != null) return digits;
+      if (_clock().isAfter(deadline)) throw const OfferExpiredException();
+      await _sleep(_pollEvery);
+    }
+  }
+
+  Future<bool> _waitForFolderJoin(
+    OfferPreview preview, {
+    bool Function()? cancelled,
+  }) async {
+    final p = _requirePool;
+    final folder = _requireFolder;
+    final deadline = _clock().add(kInviteWindow);
+    while (true) {
+      if (cancelled?.call() ?? false) return false;
+      if (DateTime.now().isAfter(deadline)) return false;
+      final view = await _readFolderView(folder, p.keys.poolId);
+      if (view.chain.isActive(preview.deviceId)) return true;
+      await _sleep(_pollEvery);
+    }
+  }
+
+  /// New device: admitted by the folder's chain with the keys it holds, and
+  /// the welcome's epochs bound to that chain. Only then is the pool kept.
+  Future<void> _acceptFolderWelcome(
+    IncomingWelcome incoming,
+    FolderMode folder, {
+    required SyncAdapter adapter,
+  }) async {
+    final w = incoming.welcome;
+    var view = await _readFolderView(folder, w.poolId);
+    // The admission entry is written after the welcome, so the welcome can be
+    // visible first. Read again a bounded number of times before refusing.
+    for (
+      var read = 1;
+      read < _welcomeReads && !_admissionVisible(view, w);
+      read++
+    ) {
+      await _sleep(_pollEvery);
+      view = await _readFolderView(folder, w.poolId);
+    }
+    final head = view.chain.head;
+    if (head == null || head.seq < w.chainSeq) {
+      throw const IntegrityException(
+        'the folder chain does not reach the welcome',
+      );
+    }
+    if (!await _holdsWelcomeEntry(view.chain, w)) {
+      throw const IntegrityException(
+        'the folder chain does not hold the entry the welcome names',
+      );
+    }
+    if (!view.chain.isActive(w.invitedById)) {
+      throw const IntegrityException(
+        'the inviter was not a member when it welcomed this device',
+      );
+    }
+    final admitted = view.chain.members[_dev.id];
+    if (admitted == null ||
+        !admitted.active ||
+        !_descriptor.sameKeys(admitted.signPub, admitted.boxPub)) {
+      throw const IntegrityException(
+        'the folder chain does not admit this device',
+      );
+    }
+    final held = <int, Uint8List>{};
+    final auths = <int, Uint8List>{};
+    Uint8List? naming;
+    for (final e in w.epochs.keys.toList()..sort()) {
+      await acceptEpoch(
+        app: config.appId,
+        poolId: w.poolId,
+        held: held,
+        wrap: w.epochs[e]!,
+        binding: view.chain.rotations[e],
+      );
+      auths[e] = w.epochs[e]!.auth;
+      naming = Kodsync._commonNaming(naming, w.epochs[e]!.naming);
+    }
+    if (naming == null ||
+        !held.containsKey(1) ||
+        held.length != w.currentEpoch) {
+      throw const IntegrityException('welcome epochs are incomplete');
+    }
+    // The first key names the pool's record ids. A wrong naming key would
+    // leave every record unreadable with no error, so it is refused here, as
+    // the feed reads refuse it.
+    if (!constantTimeEquals(
+      naming,
+      await poolNaming(config.appId, w.poolId, held[1]!),
+    )) {
+      throw const IntegrityException('epoch 1 names another pool key');
+    }
+    final old = _pool;
+    if (old != null) {
+      // Leaves the old pool before this one is kept, as the hosted welcome does.
+      if (old.folder) {
+        await _leaveFolderPool();
+      } else {
+        try {
+          await _leaveRemote(deleteIfLast: false);
+        } on DeviceRemovedException {
+          // The old pool already dropped this device.
+        }
+      }
+    }
+    _folder = FolderMode(
+      store: folder.store,
+      archive: folder.archive,
+      descriptor: w.folder,
+      limits: folder.limits,
+    );
+    _members = {};
+    _recoveryKit = null;
+    _recoveryUnsent = false;
+    _pool =
+        _Pool(
+            PoolKeys(
+              app: config.appId,
+              poolId: w.poolId,
+              naming: naming,
+              epochs: held,
+              auths: auths,
+            ),
+            config.server,
+            w.protocol,
+            w.keyword,
+            ChainState.fromVerifiedView(
+              view.chain,
+              app: config.appId,
+              poolId: w.poolId,
+              recoveryMinWait: kRecoveryMinWait,
+            ),
+          )
+          ..folder = true
+          ..peer = incoming.peer
+          ..wipePending = true;
+    await _persistPool();
+    await _finishWipe(adapter);
+    await _writeOwnFolderMember();
+  }
+
+  /// The record heads this device last applied, by record id, kept in the
+  /// secret store. A record whose heads in the folder differ from these has
+  /// changed since this device read it.
+  Future<Map<String, Set<String>>> _readFolderBases() async {
+    final raw = await _secrets.read(_folderBasesKey);
+    if (raw == null) return {};
+    final j = jsonDecode(utf8.decode(raw)) as Map<String, Object?>;
+    return {
+      for (final e in j.entries)
+        e.key: {for (final h in e.value! as List<Object?>) h! as String},
+    };
+  }
+
+  Future<void> _writeFolderBases(Map<String, Set<String>> bases) =>
+      _secrets.write(
+        _folderBasesKey,
+        _json({for (final e in bases.entries) e.key: e.value.toList()..sort()}),
+      );
+
+  /// Folder sync: reads and verifies the feeds, then pushes this device's
+  /// pending changes and applies the remote changes it has not seen. A record
+  /// edited here and changed in the folder goes through the app's resolve, as
+  /// hosted sync does.
+  Future<SyncReport> _syncFolder(SyncAdapter adapter) async {
+    final p = _requirePool;
+    if (p.wipePending) await _finishWipe(adapter);
+    final folder = _requireFolder;
+    // Checked before the repair below, which would write this device's feed
+    // back into the emptied folder.
+    if (await _folderEmptied(folder)) {
+      return SyncReport(
+        pushed: 0,
+        pulled: 0,
+        conflicts: 0,
+        rotated: false,
+        refusals: const [FolderRefusal(kind: FolderRefusalKind.emptied)],
+      );
+    }
+    // The pool is gone: the keys go and the app decides what to do with its
+    // data, as for a removed hosted device.
+    if (await _folderTombstoned(folder, p)) {
+      await _forget();
+      throw const DeviceRemovedException();
+    }
+    // A failed PUT leaves an archived segment of this device missing from the
+    // folder. Rewriting it first keeps the read below from taking the device's
+    // own feed for a rollback, which would stop every later sync.
+    await _folderWriter(p.keys.poolId).repair();
+    var view = await _readFolderView(folder, p.keys.poolId);
+    if (view.chain.head == null) {
+      throw const IntegrityException('the folder chain has no genesis entry');
+    }
+    await _adoptPendingFolderKey(view);
+    if (!view.chain.isActive(_dev.id)) {
+      await _forget();
+      throw const DeviceRemovedException();
+    }
+    await _openFolderEpochs(view);
+    await _adoptFolderKit(view);
+    final lapsed = await _lapsedFolderInvites(folder, view);
+    // The owner removes a lapsed invite. The removal rotates the epoch itself.
+    if (view.chain.owner == _dev.id && lapsed.isNotEmpty) {
+      for (final id in lapsed) {
+        await _removeFolderDevice(id);
+      }
+      view = await _readFolderView(folder, p.keys.poolId);
+    }
+    // The owner rotates a due pool, and so does the device whose rekey made it
+    // due, since no removal waits on the owner. Two rotators could fork the
+    // chain, so no other device does; the chain rules refuse one that tries.
+    if (view.chain.rotationDue &&
+        (view.chain.owner == _dev.id || view.chain.rotationDueBy == _dev.id) &&
+        (_recoveryKit != null || view.chain.kitSpent) &&
+        p.keys.currentEpoch == view.chain.epoch) {
+      await _rotateFolder(view);
+      view = await _readFolderView(folder, p.keys.poolId);
+    }
+    await _countersignFolder(view);
+    final merged = await mergeFeedRecords(
+      keys: p.keys,
+      view: view,
+      adapter: adapter,
+    );
+    // Member records are reserved, so the merge leaves them out. They are read
+    // here from the verified heads, one per chain member, so the member view and
+    // the upgrade blockers hold what each device published.
+    final members = <String, MemberRecord>{};
+    for (final id in view.chain.members.keys) {
+      final recordId = await p.keys.recordId(kMemberCollection, id);
+      final heads = [...?view.heads[recordId]]
+        ..sort((x, y) => compareDerBytes(x.id, y.id));
+      if (heads.isEmpty) continue;
+      try {
+        final o = await openRecordData(
+          keys: p.keys,
+          recordId: recordId,
+          data: heads.first.version.envelope,
+        );
+        if (o.deleted) continue;
+        members[id] = MemberRecord.fromJson(
+          jsonDecode(utf8.decode(o.body)) as Map<String, Object?>,
+        );
+      } on Object {
+        // A record that does not open or parse names nobody, as in hosted mode.
+        continue;
+      }
+    }
+    _members = members;
+    await _persistPool();
+    final remote = <String, MergedRecord>{};
+    for (final m in merged.records) {
+      remote[await p.keys.recordId(m.collection, m.localId)] = m;
+    }
+    final bases = await _readFolderBases();
+    final handled = <String>{};
+    var pushed = 0;
+    var conflicts = 0;
+    // Held from the moment the folder chain says a rotation is due, as hosted
+    // mode holds: until the rotate entry lands, a record sealed now would sit
+    // under a key a removed device may still hold. Local edits wait in the
+    // adapter.
+    final holding = view.chain.rotationDue;
+    // A batch that markPushed left dirty comes back with a new modifiedMs; the
+    // seen set stops one that stays dirty from looping forever.
+    final seen = <String>{};
+    while (!holding) {
+      final raw = await runAppCallback(
+        () => adapter.pendingChanges(limit: _pushBatchSize),
+      );
+      final batch = [
+        for (final c in raw)
+          if (seen.add('${c.collection}\u0000${c.id}\u0000${c.modifiedMs}')) c,
+      ];
+      if (batch.isEmpty) break;
+      final r = await _folderPush(adapter, batch, view, remote, bases, handled);
+      pushed += r.pushed;
+      conflicts += r.conflicts;
+      if (raw.length < _pushBatchSize) break;
+    }
+    if (!holding) {
+      // Records a rotation left under an older epoch are sealed again first, so
+      // the incoming pass below sees them as this device's own.
+      await _resealFolder(view, handled, bases);
+    }
+    // Held devices still read. Only an unpushed local edit blocks the incoming
+    // pass, since a remote version applied over it would replace that edit.
+    final editWaits =
+        holding &&
+        (await runAppCallback(() => adapter.pendingChanges(limit: 1)))
+            .isNotEmpty;
+    // Records with a local edit were settled above; the rest apply only what
+    // the folder changed since this device last read them.
+    var pulled = 0;
+    if (!editWaits) {
+      pulled = await _applyHeadChanges(adapter, view, remote, bases, handled);
+    }
+    await _writeFolderBases(bases);
+    // The seen vector follows the re-seal, so a member that reads it has
+    // already re-sealed what it authored under the rotation it passed.
+    await _publishFolderSeen(view);
+    await _dropFolderKeys(view, lapsed);
+    await _compactFolder();
+    p.lastFullSyncMs = _nowMs;
+    await _persistPool();
+    return SyncReport(
+      pushed: pushed,
+      pulled: pulled,
+      conflicts: conflicts,
+      rotated: false,
+      unreadable: merged.unreadable,
+      oversized: const [],
+      changedSegments: view.changedSegments,
+      refusals: view.refusals,
+      writesHeld: holding,
+    );
+  }
+
+  /// Seals again each record whose heads all sit under an epoch older than the
+  /// current one, as one new version in this device's feed that names every
+  /// head. A device re-seals what it authored, and the owner re-seals what a
+  /// removed device authored, since only the owner still has the keys to read
+  /// it. A library record with several heads (a member record the owner and
+  /// the member both wrote at the join) is folded by the owner alone, to the
+  /// head that sorts first. Any other conflict is left for a local edit.
+  Future<void> _resealFolder(
+    FeedView view,
+    Set<String> handled,
+    Map<String, Set<String>> bases,
+  ) async {
+    final p = _requirePool;
+    final current = p.keys.currentEpoch;
+    final isOwner = view.chain.owner == _dev.id;
+    final entries = <FeedEntry>[];
+    for (final e in view.heads.entries) {
+      if (handled.contains(e.key)) continue;
+      final heads = [...e.value]..sort((x, y) => compareDerBytes(x.id, y.id));
+      if (heads.any(
+        (h) => (peekEpoch(h.version.envelope) ?? current) >= current,
+      )) {
+        continue;
+      }
+      final OpenedRecord first;
+      try {
+        first = await openRecordData(
+          keys: p.keys,
+          recordId: e.key,
+          data: heads.first.version.envelope,
+        );
+      } on IntegrityException {
+        continue;
+      }
+      final OpenedRecord o;
+      if (heads.length == 1) {
+        final mine = first.writerDeviceId == _dev.id;
+        final removedAuthor =
+            isOwner && !view.chain.isActive(first.writerDeviceId);
+        if (!mine && !removedAuthor) continue;
+        o = first;
+      } else {
+        if (!isOwner || !isReservedCollection(first.collection)) continue;
+        o = first;
+      }
+      final version = await _folderVersion(
+        p.keys,
+        o.collection,
+        o.localId,
+        o.deleted ? null : o.body,
+        modifiedMs: o.modifiedMs,
+        schema: o.schema,
+        parents: [for (final h in heads) h.id],
+      );
+      entries.add(FeedEntry(FeedKind.record, version.encode()));
+      bases[e.key] = {b64u(await version.id())};
+      handled.add(e.key);
+    }
+    if (entries.isNotEmpty) await _folderWriter(p.keys.poolId).append(entries);
+  }
+
+  /// Publishes this device's verified vector when it differs from the last one
+  /// it published, so a compaction elsewhere can read how far it has come.
+  Future<void> _publishFolderSeen(FeedView view) async {
+    final p = _requirePool;
+    final published = view.seenBy[_dev.id] ?? const <String, int>{};
+    for (final e in view.seen.entries) {
+      if (e.key == _dev.id) continue;
+      if (published[e.key] != e.value) {
+        await _folderWriter(p.keys.poolId).publishSeen(view.seen);
+        return;
+      }
+    }
+  }
+
+  /// Whether the rotation that made [epoch] has reached every active member: each
+  /// one's latest seen vector covers the segment that carries the rotate entry.
+  bool _rotationPassed(FeedView view, int epoch, Set<String> lapsed) {
+    final binding = view.chain.rotations[epoch];
+    if (binding == null) return false;
+    int? rotateSeq;
+    for (final e in view.chain.entryHashes.entries) {
+      if (constantTimeEquals(e.value, binding.chainHead)) rotateSeq = e.key + 1;
+    }
+    final at = rotateSeq == null ? null : view.chainAt[rotateSeq];
+    if (at == null) return false;
+    for (final m in view.chain.members.values) {
+      if (!m.active || m.id == _dev.id || lapsed.contains(m.id)) continue;
+      final covered = view.seenBy[m.id]?[at.device] ?? -1;
+      if (covered < at.seq) return false;
+    }
+    return true;
+  }
+
+  /// Drops every epoch key below the newest rotation that has passed, and only
+  /// when no record head is sealed under an epoch below it. A head this device
+  /// cannot read blocks the drop, since its epoch is unknown to it.
+  Future<void> _dropFolderKeys(FeedView view, Set<String> lapsed) async {
+    final p = _requirePool;
+    var cap = p.keys.currentEpoch;
+    for (final nodes in view.heads.values) {
+      for (final n in nodes) {
+        final epoch = peekEpoch(n.version.envelope) ?? 0;
+        if (epoch < cap) cap = epoch;
+      }
+    }
+    var floor = 1;
+    for (final epoch in view.chain.rotations.keys.toList()..sort()) {
+      if (epoch <= cap && _rotationPassed(view, epoch, lapsed)) floor = epoch;
+    }
+    if (floor <= p.keys.lowestEpoch) return;
+    p.keys.dropBelow(floor);
+    await _persistPool();
+  }
+
+  /// Compacts this device's feed once [kFolderCompactEvery] segments have been
+  /// written since its last snapshot. The view is read again: a snapshot made
+  /// from the view this sync began with would miss the segments it just wrote.
+  Future<void> _compactFolder() async {
+    final p = _requirePool;
+    final folder = _requireFolder;
+    final high = await folder.archive.highestSeq(_dev.id);
+    if (high == null || high - p.folderSnapshotSeq < kFolderCompactEvery) {
+      return;
+    }
+    final view = await _readFolderView(folder, p.keys.poolId);
+    final active = {
+      for (final m in view.chain.members.values)
+        if (m.active) m.id,
+    };
+    // A snapshot that deletes nothing only adds a segment: wait until every
+    // other active member has verified some of this feed.
+    for (final member in active) {
+      if (member == _dev.id || !view.seen.containsKey(member)) continue;
+      if ((view.seenBy[member]?[_dev.id] ?? -1) < 0) return;
+    }
+    try {
+      await _folderWriter(p.keys.poolId)
+          .compact(view: view, activeMembers: active);
+    } on KodsyncException {
+      // The live state does not fit one snapshot: the feed keeps its segments.
+      return;
+    }
+    p.folderSnapshotSeq = (await folder.archive.highestSeq(_dev.id)) ?? 0;
+    await _persistPool();
+  }
+
+  /// Rotates this device's device key. The rekey entry is signed by the old key,
+  /// and the new key covers the seqs from the segment after it, so the old key
+  /// is closed at that point in the chain (`docs/modes.md`, "Keys and eras").
+  Future<void> _rekeyFolder() async {
+    final p = _requirePool;
+    final folder = _requireFolder;
+    final old = _dev;
+    final next = await _DeviceKeys.draw(old.id, _random);
+    final view = await _readFolderView(folder, p.keys.poolId);
+    final head = view.chain.head;
+    if (head == null) {
+      throw const IntegrityException('the folder chain has no genesis entry');
+    }
+    final position = await nextPosition(folder.archive, old.id);
+    final fromSeq = position.seq + 1;
+    _pendingKeys = next;
+    await _persistDevice();
+    final payload = await ChainPayload.rekey(
+      app: config.appId,
+      poolId: p.keys.poolId,
+      seq: head.nextSeq,
+      prev: head.nextPrev,
+      actor: old.id,
+      newSigner: next.sign,
+      signPub: next.identity.signPub,
+      boxPub: next.identity.boxPub,
+      fromSeq: fromSeq,
+      random: _random,
+    );
+    final entry = await _entryAfter(
+      head,
+      p.keys.poolId,
+      ChainKind.rekey,
+      payload,
+    );
+    await _folderWriter(p.keys.poolId)
+        .append([FeedEntry(FeedKind.chain, entry)]);
+    // An entry at the same head can win the fork, and then the chain never
+    // records the new key. The new key is kept pending until a read shows the
+    // chain records it, and the old key signs until then.
+    await _adoptPendingFolderKey(await _readFolderView(folder, p.keys.poolId));
+    if (_pendingKeys != null) {
+      throw const KodsyncException(
+        'the folder chain does not record the new device key; the old key is kept',
+      );
+    }
+  }
+
+  /// Switches to the pending device key once the verified chain records it.
+  /// Called on every read before this device writes, so a rekey that lands
+  /// late is adopted before any segment the new key must sign.
+  Future<void> _adoptPendingFolderKey(FeedView view) async {
+    final pending = _pendingKeys;
+    if (pending == null) return;
+    final recorded = view.chain.members[_dev.id];
+    if (recorded == null ||
+        !recorded.active ||
+        !constantTimeEquals(recorded.signPub, pending.identity.signPub)) {
+      return;
+    }
+    _device = pending;
+    _pendingKeys = null;
+    await _persistDevice();
+  }
+
+  /// Writes one batch of local changes as one segment. The segment is archived
+  /// and published before the adapter hears that the changes went out.
+  Future<({int pushed, int conflicts})> _folderPush(
+    SyncAdapter adapter,
+    List<OutgoingChange> batch,
+    FeedView view,
+    Map<String, MergedRecord> remote,
+    Map<String, Set<String>> bases,
+    Set<String> handled,
+  ) async {
+    final p = _requirePool;
+    final entries = <FeedEntry>[];
+    final applied = <IncomingChange>[];
+    final done = <OutgoingChange>[];
+    var conflicts = 0;
+    for (final c in batch) {
+      final id = await p.keys.recordId(c.collection, c.id);
+      handled.add(id);
+      final nodes = view.heads[id] ?? const <VersionNode>[];
+      final current = {for (final n in nodes) b64u(n.id)};
+      final theirs = remote[id];
+      var body = c.body;
+      var modifiedMs = c.modifiedMs;
+      // A crash after the segment append but before the bases write leaves
+      // this device's own version as the remote head with the same content;
+      // that is not a conflict.
+      final converged =
+          theirs != null &&
+          _sameHeads(current, {for (final h in theirs.heads) b64u(h)}) &&
+          _sameBody(theirs.body, c.body);
+      if (theirs != null &&
+          !converged &&
+          !_sameHeads(current, bases[id] ?? const {})) {
+        conflicts++;
+        final choice = await runAppCallback(
+          () => adapter.resolve(c, _incoming(theirs)),
+        );
+        switch (choice) {
+          case KeepRemote():
+            applied.add(_incoming(theirs));
+            bases[id] = current;
+            continue;
+          case KeepLocal():
+            break;
+          case Merged(body: final merged):
+            body = merged;
+            modifiedMs = max(c.modifiedMs, theirs.modifiedMs);
+            applied.add(
+              IncomingChange(
+                collection: c.collection,
+                id: c.id,
+                body: merged,
+                deleted: false,
+                modifiedMs: modifiedMs,
+                schema: c.schema,
+                writerDeviceId: _dev.id,
+              ),
+            );
+        }
+      }
+      final version = await _folderVersion(
+        p.keys,
+        c.collection,
+        c.id,
+        body,
+        modifiedMs: modifiedMs,
+        schema: c.schema,
+        sensitivity: c.sensitivity,
+        parents: [for (final n in nodes) n.id],
+      );
+      entries.add(FeedEntry(FeedKind.record, version.encode()));
+      bases[id] = {b64u(await version.id())};
+      done.add(c);
+    }
+    if (entries.isNotEmpty) await _folderWriter(p.keys.poolId).append(entries);
+    await _writeFolderBases(bases);
+    if (applied.isNotEmpty) {
+      await runAppCallback(() => adapter.applyRemote(applied));
+    }
+    if (done.isNotEmpty) await runAppCallback(() => adapter.markPushed(done));
+    return (pushed: done.length, conflicts: conflicts);
+  }
+
+  IncomingChange _incoming(MergedRecord m) => IncomingChange(
+    collection: m.collection,
+    id: m.localId,
+    body: m.body,
+    deleted: m.deleted,
+    modifiedMs: m.modifiedMs,
+    schema: m.schema,
+    writerDeviceId: m.writerDeviceId,
+  );
+
+  /// Applies the records whose folder heads changed since [bases] and that are
+  /// not in [skip]: a record with a local edit waits for its push. Each applied
+  /// record's heads become its base, so an unchanged record is not read again.
+  /// Returns how many records were applied.
+  Future<int> _applyHeadChanges(
+    SyncAdapter adapter,
+    FeedView view,
+    Map<String, MergedRecord> remote,
+    Map<String, Set<String>> bases,
+    Set<String> skip,
+  ) async {
+    final incoming = <IncomingChange>[];
+    for (final e in view.heads.entries) {
+      if (skip.contains(e.key)) continue;
+      final current = {for (final n in e.value) b64u(n.id)};
+      if (_sameHeads(current, bases[e.key] ?? const {})) continue;
+      final m = remote[e.key];
+      if (m == null) continue;
+      bases[e.key] = current;
+      incoming.add(_incoming(m));
+    }
+    if (incoming.isNotEmpty) {
+      await runAppCallback(() => adapter.applyRemote(incoming));
+    }
+    return incoming.length;
+  }
+
+  static bool _sameHeads(Set<String> a, Set<String> b) =>
+      a.length == b.length && a.containsAll(b);
+  static bool _sameBody(Uint8List? a, Uint8List? b) {
+    if (a == null || b == null) return a == b;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// Whether the welcome's entry is in [chain]. An add that commuted with
+  /// another add at its seq is not the head, so it is found among the fork's
+  /// entries.
+  Future<bool> _holdsWelcomeEntry(ChainView chain, Welcome w) async {
+    if (chain.hasEntry(w.chainSeq, w.chainHash)) return true;
+    for (final fork in chain.forks) {
+      if (fork.seq != w.chainSeq) continue;
+      for (final raw in fork.entries) {
+        if (constantTimeEquals(await sha512(raw), w.chainHash)) return true;
+      }
+    }
+    return false;
+  }
+
+  bool _admissionVisible(FeedView view, Welcome w) {
+    final head = view.chain.head;
+    return head != null &&
+        head.seq >= w.chainSeq &&
+        view.chain.isActive(_dev.id);
+  }
+
+  /// Opens the epoch wraps this device has not yet, under the pool's persisted
+  /// naming key. A rotation this device was not left out of reaches it here.
+  Future<void> _openFolderEpochs(FeedView view, {FolderReader? store}) async {
+    final p = _requirePool;
+    if (view.chain.epoch <= p.keys.currentEpoch) return;
+    final before = p.keys.currentEpoch;
+    await openEpochs(
+      app: config.appId,
+      poolId: p.keys.poolId,
+      chain: view.chain,
+      store: store ?? _requireFolder.store,
+      recipient: _dev.id,
+      box: _dev.box,
+      held: p.keys.epochs,
+      naming: p.keys.naming,
+      auths: p.keys.auths,
+    );
+    if (p.keys.currentEpoch != before) await _persistPool();
+  }
+
+  /// The active devices whose invite has lapsed: admitted by an add entry that
+  /// this read's segments received more than [kInviteWindow] ago, and not
+  /// proven, since no segment of theirs is in the folder. The receipt time is
+  /// the provider's time for the segment that carries the add entry.
+  Future<Set<String>> _lapsedFolderInvites(
+    FolderMode folder,
+    FeedView view,
+  ) async {
+    final lapsed = <String>{};
+    for (final m in view.chain.members.values) {
+      final addSeq = m.addSeq;
+      if (!m.active || addSeq == null) continue;
+      // A device that has written any segment is proven: its own member record
+      // is one. The add's provider clock is read only for the rest.
+      final proven = view.seen.containsKey(m.id);
+      final at = proven ? null : view.chainAt[addSeq];
+      final receivedMs = at == null
+          ? null
+          : await folder.store.modifiedMs(segmentPath(at.device, at.seq));
+      if (inviteLapsed(
+        proven: proven,
+        addedAtMs: receivedMs,
+        nowMs: _nowMs,
+        window: kInviteWindow,
+      )) {
+        lapsed.add(m.id);
+      }
+    }
+    return lapsed;
+  }
+
+  /// Owner only: removes [deviceId] and tombstones its member record. The
+  /// removal and its cut share one segment; the rotation follows in the next,
+  /// so the removed device has no wrap for the epoch that comes after it.
+  Future<void> _removeFolderDevice(String deviceId) async {
+    final p = _requirePool;
+    final folder = _requireFolder;
+    final poolId = p.keys.poolId;
+    final view = await _readFolderView(folder, poolId);
+    final head = view.chain.head;
+    if (head == null) {
+      throw const IntegrityException('the folder chain has no genesis entry');
+    }
+    if (view.chain.owner != _dev.id) {
+      throw const KodsyncException(
+        'only the owner removes a device from a folder pool',
+        code: 'not_permitted',
+      );
+    }
+    if (!view.chain.isActive(deviceId)) {
+      throw KodsyncException('device $deviceId is not in the pool');
+    }
+    // The removal rotates, and the rotation wraps for a live kit. Refused here,
+    // before the remove entry lands, so a removal never stays half done.
+    if (_recoveryKit == null && !view.chain.kitSpent) {
+      throw const IntegrityException('the pool has no recovery kit');
+    }
+    final recordId = await p.keys.recordId(kMemberCollection, deviceId);
+    final tombstone = await _folderVersion(
+      p.keys,
+      kMemberCollection,
+      deviceId,
+      null,
+      modifiedMs: _nowMs,
+      parents: [
+        for (final n in view.heads[recordId] ?? const <VersionNode>[]) n.id,
+      ],
+    );
+    // The cut names the last segment of the removed feed this device verified.
+    final verified = view.seen[deviceId];
+    await _folderWriter(poolId).append([
+      FeedEntry(
+        FeedKind.chain,
+        await _entryAfter(
+          head,
+          poolId,
+          ChainKind.remove,
+          ChainPayload.remove(deviceId: deviceId),
+        ),
+      ),
+      if (verified != null)
+        FeedEntry(
+          FeedKind.cut,
+          RemovalCut(deviceId: deviceId, seq: verified).encode(),
+        ),
+      FeedEntry(FeedKind.record, tombstone.encode()),
+    ]);
+    _members.remove(deviceId);
+    await _persistPool();
+    await _rotateFolder(await _readFolderView(folder, poolId));
+  }
+
+  /// Takes the kit record from the verified heads when it names the chain's
+  /// live kit, so an owner that did not make the kit, after a transfer or a
+  /// member's replacement, can still wrap for it. A record that does not open
+  /// or does not match the chain leaves the held kit as it is.
+  Future<void> _adoptFolderKit(FeedView view) async {
+    final p = _requirePool;
+    final recordId = await p.keys.recordId(kRecoveryCollection, kRecoveryId);
+    final heads = [...?view.heads[recordId]]
+      ..sort((x, y) => compareDerBytes(x.id, y.id));
+    for (final head in heads) {
+      final _Kit kit;
+      try {
+        final o = await openRecordData(
+          keys: p.keys,
+          recordId: recordId,
+          data: head.version.envelope,
+        );
+        if (o.deleted) continue;
+        kit = _kitFromJson(
+          jsonDecode(utf8.decode(o.body)) as Map<String, Object?>,
+        );
+      } on Object {
+        continue;
+      }
+      if (!await _kitIsLive(kit, view.chain)) continue;
+      final held = _recoveryKit;
+      if (held != null && constantTimeEquals(held.signPub, kit.signPub)) {
+        return;
+      }
+      _recoveryKit = kit;
+      await _persistPool();
+      return;
+    }
+  }
+
+  /// Whether [kit] is the kit the chain names, wrap key included.
+  Future<bool> _kitIsLive(_Kit kit, ChainView chain) async {
+    final sign = chain.kitSignPub;
+    final box = chain.kitBoxPub;
+    final commit = chain.kitWrapCommit;
+    return sign != null &&
+        box != null &&
+        commit != null &&
+        constantTimeEquals(kit.signPub, sign) &&
+        constantTimeEquals(kit.boxPub, box) &&
+        constantTimeEquals(await kitWrapCommitment(kit.wrapKey), commit);
+  }
+
+  /// Makes the next epoch over the chain in [view]: the wraps first, one per
+  /// active member and one for the kit, then the segment with the rotate entry.
+  Future<void> _rotateFolder(FeedView view) async {
+    final p = _requirePool;
+    final kit = view.chain.kitSpent ? null : _recoveryKit;
+    if (kit == null && !view.chain.kitSpent) {
+      throw const IntegrityException('the pool has no recovery kit');
+    }
+    if (kit != null && !await _kitIsLive(kit, view.chain)) {
+      throw const IntegrityException(
+        'the recovery record wrap key does not match the chain',
+      );
+    }
+    final head = view.chain.head;
+    if (head == null) {
+      throw const IntegrityException('the folder chain has no genesis entry');
+    }
+    final rotation = await rotateEpoch(
+      app: config.appId,
+      poolId: p.keys.poolId,
+      keys: p.keys,
+      chain: view.chain,
+      kitWrapKey: kit?.wrapKey,
+      random: _random,
+      kitRecipient: kit == null
+          ? kRecoveryRecipient
+          : await currentKitRecipient(_requireFolder.store, kit.signPub),
+    );
+    final store = _requireFolder.store;
+    for (final w in rotation.wraps.entries) {
+      if (!await store.writeOnce(w.key, w.value)) {
+        throw KodsyncException('the folder already holds ${w.key}');
+      }
+    }
+    await _folderWriter(p.keys.poolId).append([
+      FeedEntry(
+        FeedKind.chain,
+        await _entryAfter(
+          head,
+          p.keys.poolId,
+          ChainKind.rotate,
+          ChainPayload.rotate(
+            epoch: rotation.epoch,
+            authHash: rotation.authHash,
+          ),
+        ),
+      ),
+    ]);
+    p.keys.epochs[rotation.epoch] = rotation.key;
+    p.keys.auths[rotation.epoch] = rotation.auth;
+    await _persistPool();
+  }
+
+  /// The recovery entries the folder holds that the chain verifies alone: the
+  /// kit's recover-start and recover-complete. Member countersigns are not
+  /// entries; they are read by [_countersignFor].
+  Future<List<Uint8List>> _looseChain(FolderStore store) async {
+    final out = <Uint8List>[];
+    final List<String> names;
+    try {
+      names = await store.list('recover');
+    } on KodsyncException {
+      return out;
+    }
+    for (final name in names) {
+      if (!isSafeEntryName(name)) continue;
+      if (!name.endsWith('.start') && !name.endsWith('.complete')) continue;
+      final Uint8List? bytes;
+      try {
+        bytes = await store.read('recover/$name');
+      } on KodsyncException {
+        continue;
+      }
+      if (bytes != null) out.add(bytes);
+    }
+    return out;
+  }
+
+  String get _recoverSeenKey => 'kodsync.${config.appId}.recover-seen';
+
+  /// Member: countersigns the open recovery once this device has waited the
+  /// recovery wait on its own clock from its first sight of the start. The
+  /// first sight is kept in the secret store, so a restart does not restart
+  /// the wait (`docs/modes.md`, "Recovery in folder mode").
+  Future<void> _countersignFolder(FeedView view) async {
+    final p = _requirePool;
+    final start = view.chain.pendingRecoveryStart;
+    final pending = view.chain.pendingRecovery;
+    if (start == null || pending == null || !view.chain.isActive(_dev.id)) {
+      return;
+    }
+    final key = b64u(start);
+    final seen = await _readRecoverSeen();
+    final firstSeen = seen[key] ?? _nowMs;
+    if (!seen.containsKey(key)) {
+      seen[key] = firstSeen;
+      await _secrets.write(_recoverSeenKey, _json(seen));
+    }
+    final sig = await countersignRecovery(
+      key: _dev.sign,
+      app: config.appId,
+      poolId: p.keys.poolId,
+      // The countersign names the device being recovered, as the chain checks.
+      deviceId: pending.id,
+      startHash: start,
+      firstSeenMs: firstSeen,
+      nowMs: _nowMs,
+      random: _random,
+    );
+    if (sig == null) return;
+    // A signature is hedged, so each call differs: an own countersign that
+    // already verifies stands, and a sync does not write another.
+    final store = _requireFolder.store;
+    final attested = await chainRecoverAttestMessage(
+      app: config.appId,
+      poolId: p.keys.poolId,
+      deviceId: pending.id,
+      startHash: start,
+    );
+    final own = 'recover/$key.attest.${_dev.id}.';
+    for (final name in await store.list('recover')) {
+      final path = 'recover/$name';
+      if (!path.startsWith(own)) continue;
+      final held = await store.read(path);
+      if (held != null &&
+          await wireVerifies(_dev.sign.publicKey, attested, held)) {
+        return;
+      }
+    }
+    // The signature hash is in the name, so a planted file under this device's
+    // name cannot make the write fail.
+    await store.writeOnce(
+      'recover/$key.attest.${_dev.id}.${b64u(await sha512(sig))}',
+      sig,
+    );
+  }
+
+  Future<Map<String, int>> _readRecoverSeen() async {
+    final raw = await _secrets.read(_recoverSeenKey);
+    if (raw == null) return {};
+    final j = jsonDecode(utf8.decode(raw)) as Map<String, Object?>;
+    return {for (final e in j.entries) e.key: e.value! as int};
+  }
+
+  /// The first countersign the folder holds for the recovery starting at
+  /// [start], from a member the chain admits now and that verifies over this
+  /// recovery. Files that do not verify are skipped, so a planted file cannot
+  /// stand in for a member's signature.
+  Future<({String id, Uint8List sig})?> _countersignFor(
+    FolderStore store,
+    String poolId,
+    Uint8List start,
+    ChainView chain,
+  ) async {
+    final pending = chain.pendingRecovery;
+    if (pending == null) return null;
+    final prefix = 'recover/${b64u(start)}.attest.';
+    for (final name in await store.list('recover')) {
+      final path = 'recover/$name';
+      if (!path.startsWith(prefix)) continue;
+      final rest = path.substring(prefix.length);
+      // The device id has no dot, so the hash suffix starts at the first one.
+      final dot = rest.indexOf('.');
+      final id = dot < 0 ? rest : rest.substring(0, dot);
+      final member = chain.members[id];
+      if (member == null || !member.active) continue;
+      final sig = await store.read(path);
+      if (sig == null) continue;
+      final message = await chainRecoverAttestMessage(
+        app: config.appId,
+        poolId: poolId,
+        deviceId: pending.id,
+        startHash: start,
+      );
+      if (await wireVerifies(member.signPub, message, sig)) {
+        return (id: id, sig: sig);
+      }
+    }
+    return null;
+  }
+
+  /// The kit's recover-start entry, after the view's head. Its file time is
+  /// the recovery clock's anchor, so the wait starts no earlier than the
+  /// provider saw it. A spent kit starts nothing: members would refuse the
+  /// entry, so the device is told here.
+  Future<Uint8List> _recoverStartFor(
+    FeedView view,
+    String poolId,
+    _KitKeyRecord kit,
+  ) async {
+    final head = view.chain.head;
+    if (head == null) {
+      throw const IntegrityException('the folder chain has no genesis entry');
+    }
+    if (view.chain.kitSpent) {
+      throw const KodsyncException(
+        'the kit was vetoed or has recovered once: a member must replace it',
+        code: 'kit_spent',
+      );
+    }
+    return buildChainEntry(
+      app: config.appId,
+      poolId: poolId,
+      seq: head.nextSeq,
+      prev: head.nextPrev,
+      kind: ChainKind.recoverStart,
+      actor: kKitActor,
+      payload: ChainPayload.recoverStart(
+        deviceId: _dev.id,
+        signPub: _dev.identity.signPub,
+        boxPub: _dev.identity.boxPub,
+      ),
+      signer: kit.sign,
+      random: _random,
+    );
+  }
+
+  Future<RecoveryAttempt> _startFolderRecovery(
+    FolderMode folder,
+    String poolId,
+    _KitKeyRecord kit,
+  ) async {
+    final view = await _readFolderView(folder, poolId);
+    final entry = await _recoverStartFor(view, poolId, kit);
+    await publishRecoverStart(folder.store, entry);
+    final started = DateTime.fromMillisecondsSinceEpoch(_nowMs);
+    return RecoveryAttempt(
+      deviceId: _dev.id,
+      client: config.client,
+      platform: config.platform,
+      startedAt: started,
+      completesAt: started.add(kRecoveryMinWait),
+    );
+  }
+
+  /// Member: vetoes the open recovery of [deviceId] with a cancel in its feed.
+  Future<void> _vetoFolderRecovery(String deviceId) async {
+    final p = _requirePool;
+    final view = await _readFolderView(_requireFolder, p.keys.poolId);
+    final head = view.chain.head;
+    if (head == null) {
+      throw const IntegrityException('the folder chain has no genesis entry');
+    }
+    if (view.chain.pendingRecovery?.id != deviceId) {
+      throw KodsyncException(
+        'no recovery of $deviceId is open',
+        code: 'no_recovery',
+      );
+    }
+    await _folderWriter(p.keys.poolId).append([
+      FeedEntry(
+        FeedKind.chain,
+        await _entryAfter(
+          head,
+          p.keys.poolId,
+          ChainKind.recoverCancel,
+          ChainPayload.recoverCancel(deviceId: deviceId),
+        ),
+      ),
+    ]);
+  }
+
+  /// Owner: makes the pending kit live. Its wraps for every epoch the pool
+  /// still holds sit under the kit's own tagged name, the kit entry follows in
+  /// the feed, and the kit record replaces the old one.
+  /// The folder as read now, once it is known that this device is the owner,
+  /// the only device that may make a kit.
+  Future<FeedView> _folderKitView(_Pool p) async {
+    final view = await _readFolderView(_requireFolder, p.keys.poolId);
+    if (view.chain.head == null) {
+      throw const IntegrityException('the folder chain has no genesis entry');
+    }
+    if (view.chain.owner != _dev.id) {
+      throw const KodsyncException(
+        'only the owner makes a recovery kit',
+        code: 'not_permitted',
+      );
+    }
+    return view;
+  }
+
+  Future<void> _confirmFolderRecoveryKit(_PendingKit pending) async {
+    final p = _requirePool;
+    final folder = _requireFolder;
+    final poolId = p.keys.poolId;
+    final view = await _folderKitView(p);
+    final recovery = await _makeRecovery(
+      p.keys,
+      _folderChain(view.chain, poolId),
+      floor: p.keys.lowestEpoch,
+      pending: pending,
+      recipientOf: kitRecipientFor,
+    );
+    final kit = recovery.kit;
+    final wrapCommit = await kitWrapCommitment(kit.wrapKey);
+    final name = await kitRecipientFor(kit.signPub);
+    for (final w in recovery.wraps) {
+      final authHash = w.epoch == 1
+          ? null
+          : view.chain.rotations[w.epoch]!.authHash;
+      final path = wrapPath(w.epoch, authHash, name);
+      if (!await folder.store.writeOnce(path, w.blob)) {
+        throw KodsyncException('the folder already holds $path');
+      }
+    }
+    // The package goes up before the chain names its kit, so the chain never
+    // points at a kit the folder cannot open.
+    final recordId = await p.keys.recordId(kRecoveryCollection, kRecoveryId);
+    final record = await _folderVersion(
+      p.keys,
+      kRecoveryCollection,
+      kRecoveryId,
+      _json({
+        'kitId': b64u(kit.kitId),
+        'signPub': b64u(kit.signPub),
+        'boxPub': b64u(kit.boxPub),
+        'wrapKey': b64u(kit.wrapKey),
+        'madeBy': _dev.id,
+        'madeAtMs': _nowMs,
+      }),
+      modifiedMs: _nowMs,
+      parents: [
+        for (final n in view.heads[recordId] ?? const <VersionNode>[]) n.id,
+      ],
+    );
+    final kitEntry = await _entryAfter(
+      view.chain.head!,
+      poolId,
+      ChainKind.kit,
+      ChainPayload.kit(
+        signPub: kit.signPub,
+        kitId: kit.kitId,
+        kitPackage: recovery.package,
+        boxPub: kit.boxPub,
+        wrapCommit: wrapCommit,
+      ),
+    );
+    await _folderWriter(poolId).append([
+      FeedEntry(FeedKind.chain, kitEntry),
+      FeedEntry(FeedKind.record, record.encode()),
+    ]);
+    // A concurrent kit entry at the same seq can win the fork. Then this kit
+    // is not live, and the pending words stay for the app to replace.
+    final live = await _readFolderView(folder, poolId);
+    final liveSign = live.chain.kitSignPub;
+    if (liveSign == null || !constantTimeEquals(liveSign, kit.signPub)) {
+      throw const KodsyncException(
+        'another recovery kit replaced this one; its words are not live',
+      );
+    }
+    _recoveryKit = kit;
+    _recoveryUnsent = false;
+    _dropPendingEntropy();
+    await _persistPool();
+  }
+
+  /// Completes a recovery of this device. A folder pool completes once the
+  /// recovery wait has passed on the provider's clock, with a member countersign
+  /// when the folder holds one. A peer pool completes only with a member's
+  /// countersign, which a member gives after its own wait. The device then opens
+  /// the kit's wraps from the first epoch the folder still holds.
+  Future<PoolMembership> _completeFolderRecovery(
+    String poolId,
+    _KitKeyRecord kit,
+    SyncAdapter adapter,
+    FolderMode folder, {
+    Uri? server,
+    bool peer = false,
+  }) async {
+    await _writeRecoveryComplete(poolId, kit, folder, peer: peer);
+    return _openRecoveredFolder(
+      poolId,
+      kit,
+      adapter,
+      folder,
+      server: server,
+      peer: peer,
+    );
+  }
+
+  /// Writes this device's recover-complete into [folder] once the wait and, for
+  /// a peer pool, a member's countersign allow it. The entry is the kit's, and
+  /// the chain decides whether it admits the device.
+  Future<void> _writeRecoveryComplete(
+    String poolId,
+    _KitKeyRecord kit,
+    FolderMode folder, {
+    required bool peer,
+  }) async {
+    final view = await _readFolderView(folder, poolId, peer: peer);
+    final pending = view.chain.pendingRecovery;
+    final start = view.chain.pendingRecoveryStart;
+    final head = view.chain.head;
+    if (pending == null || start == null || head == null) {
+      throw const KodsyncException(
+        'no recovery of this device is open',
+        code: 'no_recovery',
+      );
+    }
+    if (pending.id != _dev.id) {
+      throw const KodsyncException(
+        'no recovery of this device is open',
+        code: 'no_recovery',
+      );
+    }
+    final chainPackage = view.chain.kitPackage;
+    if (chainPackage == null ||
+        !constantTimeEquals(kit.package, chainPackage)) {
+      throw const IntegrityException(
+        'the kit package is not the one the chain names',
+      );
+    }
+    if (!peer) {
+      final elapsed = await folderRecoveryClock(
+        store: folder.store,
+        random: _random,
+        wait: kRecoveryMinWait,
+      )(start);
+      if (!elapsed) {
+        throw const KodsyncException(
+          'the recovery wait has not passed',
+          code: 'recovery_waiting',
+        );
+      }
+    }
+    final countersign = await _countersignFor(
+      folder.store,
+      poolId,
+      start,
+      view.chain,
+    );
+    if (peer && countersign == null) {
+      throw const KodsyncException(
+        'no member has countersigned this recovery yet',
+        code: 'recovery_waiting',
+      );
+    }
+    final entry = await buildChainEntry(
+      app: config.appId,
+      poolId: poolId,
+      seq: head.nextSeq,
+      prev: head.nextPrev,
+      kind: ChainKind.recoverComplete,
+      actor: kKitActor,
+      payload: ChainPayload.recoverComplete(
+        deviceId: _dev.id,
+        attester: countersign?.id ?? '',
+        attestSig: countersign?.sig,
+      ),
+      signer: kit.sign,
+      random: _random,
+    );
+    await folder.store.writeOnce(
+      'recover/${b64u(await sha512(entry))}.complete',
+      entry,
+    );
+  }
+
+  /// Opens the kit's wraps from the folder once the chain admits this device,
+  /// and makes the folder pool this device's.
+  Future<PoolMembership> _openRecoveredFolder(
+    String poolId,
+    _KitKeyRecord kit,
+    SyncAdapter adapter,
+    FolderMode folder, {
+    Uri? server,
+    bool peer = false,
+  }) async {
+    final after = await _readFolderView(folder, poolId, peer: peer);
+    if (!after.chain.isActive(_dev.id)) {
+      throw const IntegrityException(
+        'the folder chain does not admit this device',
+      );
+    }
+    final name = await currentKitRecipient(folder.store, kit.sign.publicKey);
+    // The kit made at pool creation covers epoch 1. A withheld first wrap
+    // would otherwise start the chain at a later epoch, with epoch 1 silently
+    // missing. A kit made later starts at its floor, which the chain does not
+    // record, so only the first kit's cover is checked here.
+    int? from;
+    for (var e = 1; e <= after.chain.epoch && from == null; e++) {
+      final authHash = e == 1 ? null : after.chain.rotations[e]?.authHash;
+      if (e > 1 && authHash == null) continue;
+      if (await folder.store.read(wrapPath(e, authHash, name)) != null) {
+        from = e;
+      }
+    }
+    if (from == null || (name == kRecoveryRecipient && from != 1)) {
+      throw const IntegrityException('recovery wraps are incomplete');
+    }
+    final held = <int, Uint8List>{};
+    final auths = <int, Uint8List>{};
+    final naming = await openEpochs(
+      app: config.appId,
+      poolId: poolId,
+      chain: after.chain,
+      store: folder.store,
+      recipient: name,
+      box: kit.box,
+      held: held,
+      auths: auths,
+      kitWrapKey: kit.wrapKey,
+      kitRoot: kit.sign.seed,
+      from: from,
+    );
+    if (naming == null || !held.containsKey(after.chain.epoch)) {
+      throw const IntegrityException('recovery wraps are incomplete');
+    }
+    _folder = folder;
+    final keys = PoolKeys(
+      app: config.appId,
+      poolId: poolId,
+      naming: naming,
+      epochs: held,
+      auths: auths,
+    );
+    _members = {};
+    _recoveryKit = null;
+    _recoveryUnsent = false;
+    // The words just used are spent. A replacement is drawn now, as in the
+    // hosted completion.
+    _dropPendingEntropy();
+    _pendingKit = _drawKit();
+    _pool =
+        _Pool(
+            keys,
+            server ?? config.server,
+            kProtocolVersion,
+            await keys.keyword(),
+            ChainState.fromVerifiedView(
+              after.chain,
+              app: config.appId,
+              poolId: poolId,
+              recoveryMinWait: kRecoveryMinWait,
+            ),
+          )
+          ..folder = true
+          ..peer = peer
+          ..wipePending = true;
+    await _persistPool();
+    await _finishWipe(adapter);
+    await _writeOwnFolderMember();
+    return _requirePool.membershipOf(_dev.id);
+  }
+
+  /// Removes this device from the folder pool it reads, as the hosted leave does.
+  /// The owner must transfer ownership first while other devices are active.
+  Future<void> _leaveFolderPool() async {
+    final p = _requirePool;
+    final view = await _readFolderView(_requireFolder, p.keys.poolId);
+    final head = view.chain.head;
+    if (head == null) {
+      throw const IntegrityException('the folder chain has no genesis entry');
+    }
+    if (!view.chain.isActive(_dev.id)) return;
+    final others = view.chain.members.entries.any(
+      (e) => e.key != _dev.id && e.value.active,
+    );
+    if (view.chain.owner == _dev.id && others) {
+      throw const OwnerTransferFirstException();
+    }
+    final recordId = await p.keys.recordId(kMemberCollection, _dev.id);
+    final tombstone = await _folderVersion(
+      p.keys,
+      kMemberCollection,
+      _dev.id,
+      null,
+      modifiedMs: _nowMs,
+      parents: [
+        for (final h in view.heads[recordId] ?? const <VersionNode>[]) h.id,
+      ],
+    );
+    final entry = await _entryAfter(
+      head,
+      p.keys.poolId,
+      ChainKind.remove,
+      ChainPayload.remove(deviceId: _dev.id),
+    );
+    // Without a cut, readers drop every record this device wrote once it is
+    // removed, its own tombstone included. The cut names this segment, so the
+    // records it carries stay counted, as they do after the owner's removal.
+    final next = await nextPosition(_requireFolder.archive, _dev.id);
+    await _folderWriter(p.keys.poolId).append([
+      FeedEntry(FeedKind.record, tombstone.encode()),
+      FeedEntry(FeedKind.chain, entry),
+      FeedEntry(
+        FeedKind.cut,
+        RemovalCut(deviceId: _dev.id, seq: next.seq).encode(),
+      ),
+    ]);
+    _members.remove(_dev.id);
+    await _persistPool();
+  }
+
+  /// Deletes the folder pool. The owner's delete entry goes in one segment,
+  /// which stays as the tombstone: a device that reads it wipes. Every other
+  /// file of the folder is removed, so a folder with the tombstone alone still
+  /// reads as deleted, and a fully emptied folder is refused as such.
+  Future<void> _deleteFolderPool() async {
+    final p = _requirePool;
+    final folder = _requireFolder;
+    final poolId = p.keys.poolId;
+    final view = await _readFolderView(folder, poolId);
+    final head = view.chain.head;
+    if (head == null) {
+      throw const IntegrityException('the folder chain has no genesis entry');
+    }
+    if (view.chain.owner != _dev.id) {
+      throw const KodsyncException(
+        'only the owner deletes a folder pool',
+        code: 'not_permitted',
+      );
+    }
+    final at = await nextPosition(folder.archive, _dev.id);
+    await _folderWriter(poolId).append([
+      FeedEntry(
+        FeedKind.chain,
+        await _entryAfter(
+          head,
+          poolId,
+          ChainKind.delete,
+          ChainPayload.delete(),
+        ),
+      ),
+    ]);
+    final keep = segmentPath(_dev.id, at.seq);
+    final store = folder.store;
+    for (final device in await store.list('feeds')) {
+      for (final name in await store.list('feeds/$device')) {
+        final path = 'feeds/$device/$name';
+        if (path != keep) await store.delete(path);
+      }
+    }
+    for (final dir in const ['wraps', 'recover', 'blobs', 'offers', 'clock']) {
+      await store.delete(dir);
+    }
+  }
+
+  /// Hands the owner role to another active member through an owner chain
+  /// entry in this device's feed. The chain rules are the hosted ones; the
+  /// checks here only give the caller the reason before anything is written.
+  Future<void> _transferFolderOwner(String deviceId) async {
+    final p = _requirePool;
+    final poolId = p.keys.poolId;
+    final view = await _readFolderView(_requireFolder, poolId);
+    final head = view.chain.head;
+    if (head == null) {
+      throw const IntegrityException('the folder chain has no genesis entry');
+    }
+    if (view.chain.owner != _dev.id) {
+      throw const KodsyncException(
+        'only the owner transfers ownership of a folder pool',
+        code: 'not_permitted',
+      );
+    }
+    if (!view.chain.isActive(deviceId)) {
+      throw KodsyncException('device $deviceId is not an active member');
+    }
+    await _folderWriter(poolId).append([
+      FeedEntry(
+        FeedKind.chain,
+        await _entryAfter(
+          head,
+          poolId,
+          ChainKind.owner,
+          ChainPayload.owner(deviceId: deviceId),
+        ),
+      ),
+    ]);
+  }
+
+  // ---- blobs -------------------------------------------------------------
+
+  /// Chunks live at `blobs/<blobId>/<index>.chunk` (`docs/modes.md`). The id
+  /// comes from a record, so it must be one folder entry before it names a path.
+  String _folderBlobDir(String blobId) {
+    if (!isSafeEntryName(blobId)) {
+      throw IntegrityException('not a blob id: $blobId');
+    }
+    return 'blobs/$blobId';
+  }
+
+  Future<void> _putFolderBlobChunk(
+    String blobId,
+    int index,
+    Uint8List sealed,
+  ) async {
+    final store = _requireFolder.store;
+    final path = '${_folderBlobDir(blobId)}/$index.chunk';
+    if (await store.writeOnce(path, sealed)) return;
+    // Write once: a chunk already in place must hold these bytes, or the folder
+    // holds another writer's chunk under this name.
+    final held = await store.read(path);
+    if (held == null || !constantTimeEquals(held, sealed)) {
+      throw IntegrityException('blob chunk $index is held with other bytes');
+    }
+  }
+
+  Future<Uint8List> _folderBlobChunk(String blobId, int index) async {
+    final bytes = await _requireFolder.store.read(
+      '${_folderBlobDir(blobId)}/$index.chunk',
+    );
+    if (bytes == null) throw IntegrityException('blob chunk $index is missing');
+    return bytes;
+  }
+
+  Future<Set<int>> _folderBlobChunks(String blobId) async {
+    final names = await _requireFolder.store.list(_folderBlobDir(blobId));
+    final chunk = RegExp(r'^(0|[1-9]\d*)\.chunk$');
+    return {
+      for (final n in names)
+        if (chunk.firstMatch(n) case final m?) int.parse(m.group(1)!),
+    };
+  }
+
+  Future<void> _deleteFolderBlob(String blobId) =>
+      _requireFolder.store.delete(_folderBlobDir(blobId));
+}

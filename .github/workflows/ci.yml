@@ -1,0 +1,271 @@
+name: CI
+
+# The server, the Dart package, the two against each other, and the image.
+# Advisories appear without any change here, so the deny job also runs weekly.
+
+# Branches get CI through their pull request; pushes to every branch would spend the private
+# repository's limited Actions minutes twice.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# RUST_VERSION matches the Rust image in server/Dockerfile.
+env:
+  RUST_VERSION: 1.100.1
+  DART_VERSION: 3.14.4
+
+jobs:
+  server:
+    name: "Server: format, lint, test"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy --component rustfmt
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  pentest:
+    name: "Server: API pentest (${{ matrix.backend }})"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The server job's cargo test already runs these binaries on SQLite.
+        backend: [postgres]
+    services:
+      postgres:
+        image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
+        env:
+          POSTGRES_PASSWORD: kodsync-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    defaults:
+      run:
+        working-directory: server
+    env:
+      KODSYNC_TEST_BACKEND: ${{ matrix.backend }}
+      KODSYNC_TEST_POSTGRES_URL: postgres://postgres:kodsync-test@127.0.0.1:5432/postgres
+      # A run's own number seeds the property tests, so each run explores other
+      # inputs; a failure prints the seed that replays it.
+      KODSYNC_PENTEST_SEED: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server
+      - run: >
+          cargo test --locked
+          --test pentest_inventory --test pentest_access --test pentest_input
+          --test pentest_resources --test pentest_flows --test pentest_misconfig
+      - name: Drop the Postgres test databases
+        if: always()
+        run: cargo test --locked --test postgres_cleanup -- --ignored
+
+  deny:
+    name: "Server: licenses, advisories, sources"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny check
+        working-directory: server
+
+  osv:
+    name: "Package: dependency advisories (OSV)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Pinned by digest (osv-scanner v2.8.0): a tag can be moved after release.
+      - run: >
+          docker run --rm -v "$PWD:/src" ghcr.io/google/osv-scanner@sha256:ac5adadd5ad1bedcb2b09b68f7955084237754dbcc2cb77220fdb05d3d71cb7e
+          scan source --lockfile /src/kodsync/pubspec.lock
+
+  package:
+    # The coverage job runs the Dart suite; running it here too doubled the slowest step.
+    name: "Package: format, analyze"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kodsync
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
+        with:
+          sdk: ${{ env.DART_VERSION }}
+      - uses: ./.github/actions/openssl
+      - run: dart pub get
+      - run: dart format --output=none --set-exit-if-changed .
+      - run: dart analyze --fatal-infos
+
+  e2e:
+    name: Package against the real server
+    needs: [server, package]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
+        with:
+          sdk: ${{ env.DART_VERSION }}
+      - uses: ./.github/actions/openssl
+      - run: dart pub get
+        working-directory: kodsync
+      - run: bash tool/e2e.sh
+
+  bundled-openssl:
+    # The OpenSSL an app gets without configuring any: the build hook downloads
+    # the pinned release file, checks its SHA-256, and the package loads it.
+    name: "Package: bundled OpenSSL (${{ matrix.os }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
+        with:
+          sdk: ${{ env.DART_VERSION }}
+      - run: tool/openssl/probe.sh
+
+  coverage:
+    name: "Coverage: Dart package and Rust server"
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
+        env:
+          POSTGRES_PASSWORD: kodsync-test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      # The Rust Postgres leg of coverage.sh reads this URL instead of starting its own server.
+      KODSYNC_TEST_POSTGRES_URL: postgres://postgres:kodsync-test@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component llvm-tools-preview
+          rustup default "$RUST_VERSION"
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-llvm-cov@0.9.4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
+        with:
+          sdk: ${{ env.DART_VERSION }}
+      - uses: ./.github/actions/openssl
+      - run: dart pub get
+        working-directory: kodsync
+      - run: bash tool/coverage.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage-lcov
+          path: coverage/*.lcov
+          if-no-files-found: error
+
+  image:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --tag kodsync:ci server
+
+  deploy:
+    # The proxy renders its config from a template at start and runs read-only; a layout
+    # that docker cannot start fails here, not on an operator's host. Docker is the only
+    # way to see that, so this job is the check for server/docker-compose.yml and server/proxy.
+    name: Deployment files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck tool/*.sh tool/openssl/*.sh server/tool/*.sh
+      - run: docker compose -f server/docker-compose.yml config --quiet
+      - uses: ./.github/actions/openssl
+      - name: Dummy ML-DSA-87 certificate
+        run: |
+          mkdir -p server/secrets/tls
+          LD_LIBRARY_PATH="$KODSYNC_OPENSSL_DIR" "$OPENSSL_BIN" req -x509 -newkey ML-DSA-87 -nodes -days 1 \
+            -subj /CN=localhost -keyout server/secrets/tls/privkey.pem -out server/secrets/tls/fullchain.pem
+          # As server/README.md, "TLS proxy", has the operator do: nginx starts as root
+          # without DAC_OVERRIDE, so the key must be root's.
+          sudo chown root:root server/secrets/tls/privkey.pem
+          sudo chmod 600 server/secrets/tls/privkey.pem
+      - name: Render and test the proxy config
+        # Same service as compose runs: read-only root, the template mount, the tmpfs. Only the
+        # upstream name is added, because the sync container is not started here.
+        run: |
+          printf 'services:\n  proxy:\n    extra_hosts: ["sync:127.0.0.1"]\n' > "$RUNNER_TEMP/proxy-hosts.yml"
+          docker compose -f server/docker-compose.yml -f "$RUNNER_TEMP/proxy-hosts.yml" \
+            run --rm --no-deps proxy nginx -T > "$RUNNER_TEMP/nginx.out"
+          grep --quiet 'listen 8443' "$RUNNER_TEMP/nginx.out"
+          grep --quiet 'listen 8081' "$RUNNER_TEMP/nginx.out"

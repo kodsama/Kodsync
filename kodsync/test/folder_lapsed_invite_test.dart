@@ -1,0 +1,122 @@
+import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/folder_pairing.dart' show kInviteWindow;
+import 'package:test/test.dart';
+
+import 'support/folder_group.dart';
+
+import 'package:kodsync/testing.dart';
+
+import 'support/memory_feed_archive.dart';
+import 'support/admit.dart';
+
+/// Offers a device to the folder pool and has the owner approve it. The
+/// returned device has not accepted: its digits and welcome are left unread.
+Future<
+  ({
+    Kodsync device,
+    MemoryAdapter adapter,
+    JoinOffer offer,
+    OfferApproval approval,
+  })
+>
+_invite(FolderGroup g, ClockFolderStore store, TestClock clock) async {
+  final device = folderDevice('invitee', 50, clock: clock.call);
+  await device.open();
+  final adapter = MemoryAdapter();
+  final offer = await device.openOffer(
+    adapter: adapter,
+    folder: FolderMode(store: store, archive: MemoryFeedArchive()),
+  );
+  final approval = await g.owner.approveOffer(
+    await g.owner.readOffer(offer.qrText),
+  );
+  return (device: device, adapter: adapter, offer: offer, approval: approval);
+}
+
+void main() {
+  group('an invite that never completes in a folder pool', () {
+    late TestClock clock;
+    late ClockFolderStore store;
+
+    setUp(() {
+      clock = TestClock();
+      store = ClockFolderStore(clock);
+    });
+
+    test(
+      'is removed once the window passes, and the removal rotates the epoch',
+      () async {
+        final g = await folderGroup(2, folder: store, clock: clock.call);
+        // Admitted, but the invitee never accepts its welcome.
+        final invite = await _invite(g, store, clock);
+        await admitOffer(g.owner, invite.approval, invite.device, invite.offer);
+        final invitee = (await g.owner.status()).silentMembers;
+        expect(invitee, hasLength(1));
+
+        clock.ms += kInviteWindow.inMilliseconds - 1000;
+        await g.owner.sync(g.ownerAdapter);
+        expect((await g.owner.status()).currentEpoch, 1);
+
+        clock.ms += 2000;
+        await g.owner.sync(g.ownerAdapter);
+        expect((await g.owner.status()).currentEpoch, 2);
+        expect((await g.owner.status()).silentMembers, isEmpty);
+
+        await g.syncAll();
+        await g.syncAll();
+        for (final s in g.secrets) {
+          expect(await heldEpochs(s, folderTestApp), {2});
+        }
+      },
+    );
+
+    test(
+      'is kept when its join was proven one second before the window',
+      () async {
+        final g = await folderGroup(2, folder: store, clock: clock.call);
+        final invite = await _invite(g, store, clock);
+        clock.ms += kInviteWindow.inMilliseconds - 1000;
+        final (incoming, _) = await admitOffer(
+          g.owner,
+          invite.approval,
+          invite.device,
+          invite.offer,
+        );
+        await invite.device.acceptWelcome(
+          incoming!,
+          digits: incoming.digits,
+          adapter: invite.adapter,
+        );
+        clock.ms += 2000;
+        await g.owner.sync(g.ownerAdapter);
+        expect((await g.owner.status()).currentEpoch, 1);
+        expect((await g.owner.status()).silentMembers, isEmpty);
+      },
+    );
+
+    test(
+      'is kept when the joiner accepted and went offline past the window',
+      () async {
+        final g = await folderGroup(2, folder: store, clock: clock.call);
+        final invite = await _invite(g, store, clock);
+        final (incoming, _) = await admitOffer(
+          g.owner,
+          invite.approval,
+          invite.device,
+          invite.offer,
+        );
+        await invite.device.acceptWelcome(
+          incoming!,
+          digits: incoming.digits,
+          adapter: invite.adapter,
+        );
+
+        clock.ms += kInviteWindow.inMilliseconds + 60000;
+        await g.owner.sync(g.ownerAdapter);
+
+        expect((await g.owner.status()).currentEpoch, 1);
+        expect((await g.owner.status()).silentMembers, isEmpty);
+      },
+    );
+  });
+}

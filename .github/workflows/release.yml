@@ -1,0 +1,116 @@
+name: Release
+
+# A tag v* publishes a GitHub release with the server image, its Rust dependency
+# SBOM, SHA-512 checksums and an ML-DSA-87 signature of those checksums. The image
+# is saved as an archive, not pushed to a registry. The signing key is the
+# RELEASE_SIGNING_KEY secret; SECURITY.md, "Release signing", says how to set it.
+# The release needs a successful CI run on the tagged commit.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Require a passing CI run on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          passed=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          if [ "$passed" -eq 0 ]; then
+            echo "::error title=CI::No successful CI run on $GITHUB_SHA. Nothing was published. Wait for CI on the commit, then re-run this job." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require the tag to match the manifests
+        # The package reports kLibraryVersion on every session; a tag cut before the bump
+        # would ship a package whose manifest and reports disagree.
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          lib=$(sed -n "s/^const String kLibraryVersion = '\(.*\)';/\1/p" kodsync/lib/src/config.dart)
+          pub=$(sed -n 's/^version: //p' kodsync/pubspec.yaml)
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' server/Cargo.toml | head -n 1)
+          for v in "$lib" "$pub" "$crate"; do
+            if [ "$v" != "$tag" ]; then
+              echo "::error title=Version::Tag $GITHUB_REF_NAME, kLibraryVersion $lib, pubspec $pub, Cargo $crate must agree. Nothing was published." >&2
+              exit 1
+            fi
+          done
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-cyclonedx@0.5.10
+      - name: Build the server image
+        run: docker build --tag "kodsync:${GITHUB_REF_NAME}" server
+      - name: Write the artifacts
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir release
+          docker save "kodsync:${TAG}" | gzip > "release/kodsync-server-${TAG}.tar.gz"
+          # The SBOM lists the Rust crates compiled into the binary. The distroless base
+          # image is pinned by digest in server/Dockerfile and not listed here.
+          (cd server && cargo cyclonedx --format json --override-filename kodsync-server-sbom)
+          mv "server/kodsync-server-sbom.json" "release/kodsync-server-${TAG}.cdx.json"
+          (cd release && sha512sum -- * > SHA512SUMS)
+      - name: Build OpenSSL
+        # ML-DSA needs OpenSSL 3.5 or later. The ubuntu-latest image ships 3.0, so
+        # build the pinned release from its tarball, checked against the SHA-256
+        # that OpenSSL publishes next to it.
+        # Built fresh here, not restored from the cache: this binary receives the release key.
+        env:
+          OPENSSL_VERSION: "4.1.1"
+          OPENSSL_SHA256: "cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62"
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/openssl-src"
+          prefix="$RUNNER_TEMP/openssl-$OPENSSL_VERSION"
+          mkdir "$src"
+          curl --fail --silent --show-error --location --output "$src/openssl.tar.gz" \
+            "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz"
+          echo "$OPENSSL_SHA256  $src/openssl.tar.gz" | sha256sum --check
+          tar --extract --gzip --file "$src/openssl.tar.gz" --directory "$src"
+          cd "$src/openssl-$OPENSSL_VERSION"
+          ./Configure --prefix="$prefix" --libdir=lib no-docs
+          make --jobs "$(nproc)"
+          make install_sw
+          LD_LIBRARY_PATH="$prefix/lib" "$prefix/bin/openssl" version | grep --quiet '^OpenSSL 4\.1\.'
+          echo "OPENSSL_BIN=$prefix/bin/openssl" >> "$GITHUB_ENV"
+          echo "OPENSSL_LIB_DIR=$prefix/lib" >> "$GITHUB_ENV"
+      - name: Sign the checksums
+        # Runs before publishing, so a missing or wrong key stops the release.
+        # The private key goes to openssl through a file descriptor, never to disk.
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          public_key=.github/release-signing.pub.pem
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "::error title=Release signing::RELEASE_SIGNING_KEY is not set. Nothing was published. See SECURITY.md, Release signing." >&2
+            exit 1
+          fi
+          if [ ! -f "$public_key" ]; then
+            echo "::error title=Release signing::$public_key is missing. Nothing was published. See SECURITY.md, Release signing." >&2
+            exit 1
+          fi
+          export LD_LIBRARY_PATH="$OPENSSL_LIB_DIR"
+          "$OPENSSL_BIN" pkeyutl -sign -inkey <(printf '%s\n' "$RELEASE_SIGNING_KEY") \
+            -rawin -in release/SHA512SUMS -out release/SHA512SUMS.sig
+          "$OPENSSL_BIN" pkeyutl -verify -pubin -inkey "$public_key" \
+            -rawin -in release/SHA512SUMS -sigfile release/SHA512SUMS.sig
+          cat release/SHA512SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --verify-tag --generate-notes release/*

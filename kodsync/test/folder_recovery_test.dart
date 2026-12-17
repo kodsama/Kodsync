@@ -1,0 +1,561 @@
+import 'dart:typed_data';
+
+import 'package:kodsync/kodsync.dart';
+import 'package:test/test.dart';
+
+import 'support/folder_group.dart';
+
+import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
+
+import 'package:kodsync/testing.dart';
+
+import 'support/memory_feed_archive.dart';
+
+// A completed recovery spends the kit, so each test makes its own pool.
+
+const _wait = Duration(hours: 72);
+
+Duration _after(Duration d) => d + const Duration(seconds: 1);
+
+FolderMode _folderOf(FolderGroup g) =>
+    FolderMode(store: g.folder, archive: MemoryFeedArchive());
+
+/// Once a member has written a segment, the provider clock no longer completes
+/// a recovery: only a countersign does (`docs/modes.md`, "Recovery in folder
+/// mode"). So the member first sees the open start, and countersigns after the
+/// wait on its own clock.
+Future<void> _memberCountersigns(
+  FolderGroup g,
+  TestClock clock, {
+  bool sawStart = false,
+}) async {
+  if (!sawStart) await g.devices[1].sync(g.adapters[1]);
+  clock.ms += _after(_wait).inMilliseconds;
+  await g.devices[1].sync(g.adapters[1]);
+  expect(_attests(g), isNotEmpty);
+}
+
+/// The countersign files the folder holds, which earlier tests of the group
+/// may have left.
+Set<String> _attests(FolderGroup g) =>
+    g.folder.files.keys.where((k) => k.contains('.attest.')).toSet();
+
+/// A folder that refuses a write once under [prefix], as one that already
+/// holds the name does.
+class _RefusingFolder extends MemoryFolderStore {
+  _RefusingFolder(this.prefix);
+
+  final String prefix;
+  bool refuse = false;
+
+  @override
+  Future<bool> writeOnce(String path, Uint8List bytes) async {
+    if (refuse && path.startsWith(prefix)) return false;
+    return super.writeOnce(path, bytes);
+  }
+}
+
+void main() {
+  group('recovery in a folder pool', () {
+    late TestClock clock;
+    late FolderGroup g;
+
+    setUp(() async {
+      clock = TestClock();
+      g = await folderGroup(
+        2,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+    });
+
+    test(
+      'a recovery completes once a member countersigns after the wait',
+      () async {
+        final r = folderDevice('recovering', 9, clock: clock.call);
+        await r.open();
+        await r.recover(
+          poolId: g.poolId,
+          words: g.wordsText,
+          folder: _folderOf(g),
+        );
+        await _memberCountersigns(g, clock);
+
+        final adapter = MemoryAdapter();
+        await r.completeRecovery(
+          poolId: g.poolId,
+          words: g.wordsText,
+          adapter: adapter,
+          folder: _folderOf(g),
+        );
+        expect(r.pool, isNotNull);
+        final report = await r.sync(adapter);
+        expect(report.unreadable, 0);
+      },
+    );
+
+    test(
+      'a rotation while the kit is spent writes no wrap for the kit',
+      () async {
+        final r = folderDevice('recovering', 9, clock: clock.call);
+        await r.open();
+        await r.recover(
+          poolId: g.poolId,
+          words: g.wordsText,
+          folder: _folderOf(g),
+        );
+        await g.devices[0].vetoRecovery(r.device.id);
+        await g.devices[0].removeDevice(g.devices[1].device.id);
+        final names = [
+          for (final d in await g.folder.list('wraps/2'))
+            ...await g.folder.list('wraps/2/$d'),
+        ];
+        expect(names, isNotEmpty);
+        expect(names.where((n) => n.startsWith('recovery')), isEmpty);
+      },
+    );
+
+    test(
+      'a completed recovery spends the words and holds new ones to confirm',
+      () async {
+        final r = folderDevice('recovering', 9, clock: clock.call);
+        await r.open();
+        await r.recover(
+          poolId: g.poolId,
+          words: g.wordsText,
+          folder: _folderOf(g),
+        );
+        await _memberCountersigns(g, clock);
+        final adapter = MemoryAdapter();
+        await r.completeRecovery(
+          poolId: g.poolId,
+          words: g.wordsText,
+          adapter: adapter,
+          folder: _folderOf(g),
+        );
+        final fresh = await r.pendingRecoveryKit();
+        expect(fresh, isNotNull);
+        expect(fresh!.wordsText, isNot(g.wordsText));
+        expect((await r.status()).recoveryKitSpent, isTrue);
+
+        final again = folderDevice('again', 10, clock: clock.call);
+        await again.open();
+        await expectLater(
+          again.recover(
+            poolId: g.poolId,
+            words: g.wordsText,
+            folder: _folderOf(g),
+          ),
+          throwsA(isA<KodsyncException>()),
+        );
+
+        await r.confirmRecoveryKit();
+        expect(await r.pendingRecoveryKit(), isNull);
+        expect((await r.status()).recoveryKitSpent, isFalse);
+        expect(await r.checkRecoveryWords(fresh.wordsText), isTrue);
+        final attempt = await again.recover(
+          poolId: g.poolId,
+          words: fresh.wordsText,
+          folder: _folderOf(g),
+        );
+        expect(attempt.deviceId, again.device.id);
+      },
+    );
+
+    test('a recovery does not complete before the minimum wait', () async {
+      final r = folderDevice('recovering', 10, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        folder: _folderOf(g),
+      );
+      await g.devices[1].sync(g.adapters[1]);
+      clock.ms += const Duration(hours: 71).inMilliseconds;
+
+      await expectLater(
+        r.completeRecovery(
+          poolId: g.poolId,
+          words: g.wordsText,
+          adapter: MemoryAdapter(),
+          folder: _folderOf(g),
+        ),
+        throwsA(isA<KodsyncException>()),
+      );
+      expect(r.pool, isNull);
+
+      await _memberCountersigns(g, clock, sawStart: true);
+      await r.completeRecovery(
+        poolId: g.poolId,
+        words: g.wordsText,
+        adapter: MemoryAdapter(),
+        folder: _folderOf(g),
+      );
+      expect(r.pool, isNotNull);
+    });
+
+    test(
+      'a junk countersign file does not block the member countersign',
+      () async {
+        final r = folderDevice('recovering', 12, clock: clock.call);
+        await r.open();
+        await r.recover(
+          poolId: g.poolId,
+          words: g.wordsText,
+          folder: _folderOf(g),
+        );
+        final startName = g.folder.files.keys.singleWhere(
+          (k) => k.startsWith('recover/') && k.endsWith('.start'),
+        );
+        final key = startName.substring(
+          'recover/'.length,
+          startName.length - '.start'.length,
+        );
+        g.folder.files['recover/$key.attest.${g.devices[1].device.id}'] =
+            Uint8List.fromList([1, 2, 3]);
+
+        await _memberCountersigns(g, clock);
+        final adapter = MemoryAdapter();
+        await r.completeRecovery(
+          poolId: g.poolId,
+          words: g.wordsText,
+          adapter: adapter,
+          folder: _folderOf(g),
+        );
+        expect(r.pool, isNotNull);
+      },
+    );
+
+    test('a withheld epoch-1 kit wrap refuses the recovery', () async {
+      final r = folderDevice('recovering', 13, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        folder: _folderOf(g),
+      );
+      await _memberCountersigns(g, clock);
+      final withheld = g.folder.files.keys
+          .where((k) => k.startsWith('wraps/1/') && k.contains('recovery'))
+          .toList();
+      expect(withheld, isNotEmpty);
+      g.folder.files.removeWhere((k, _) => withheld.contains(k));
+
+      await expectLater(
+        r.completeRecovery(
+          poolId: g.poolId,
+          words: g.wordsText,
+          adapter: MemoryAdapter(),
+          folder: _folderOf(g),
+        ),
+        throwsA(isA<IntegrityException>()),
+      );
+      expect(r.pool, isNull);
+    });
+
+    test('a veto of a device that has no recovery open is refused', () async {
+      await expectLater(
+        g.devices[1].vetoRecovery('NOSUCHDEVICE'),
+        throwsA(
+          isA<KodsyncException>().having(
+            (e) => e.message,
+            'message',
+            contains('no recovery of NOSUCHDEVICE is open'),
+          ),
+        ),
+      );
+    });
+
+    test('a member veto stops the countersign it names', () async {
+      final r = folderDevice('recovering', 11, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        folder: _folderOf(g),
+      );
+      await g.devices[1].sync(g.adapters[1]);
+      final attests = _attests(g);
+      await g.devices[1].vetoRecovery(r.device.id);
+      clock.ms += _after(_wait).inMilliseconds;
+      await g.devices[1].sync(g.adapters[1]);
+      expect(_attests(g), attests);
+
+      await expectLater(
+        r.completeRecovery(
+          poolId: g.poolId,
+          words: g.wordsText,
+          adapter: MemoryAdapter(),
+          folder: _folderOf(g),
+        ),
+        throwsA(isA<KodsyncException>()),
+      );
+      expect(r.pool, isNull);
+    });
+  });
+
+  group('a member countersign in a folder pool', () {
+    test('does not shorten the minimum wait, and completes after it', () async {
+      final clock = TestClock();
+      final g = await folderGroup(
+        2,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+      final r = folderDevice('recovering', 9, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        folder: _folderOf(g),
+      );
+      // The member first sees the start now. Before its wait has run on its
+      // own clock it has nothing to countersign, so the recovery stays open.
+      await g.devices[1].sync(g.adapters[1]);
+      clock.ms += const Duration(hours: 71).inMilliseconds;
+      await g.devices[1].sync(g.adapters[1]);
+      expect(_attests(g), isEmpty);
+      await expectLater(
+        r.completeRecovery(
+          poolId: g.poolId,
+          words: g.wordsText,
+          adapter: MemoryAdapter(),
+          folder: _folderOf(g),
+        ),
+        throwsA(isA<KodsyncException>()),
+      );
+
+      clock.ms += _after(const Duration(hours: 1)).inMilliseconds;
+      await g.devices[1].sync(g.adapters[1]);
+      expect(_attests(g), isNotEmpty);
+      await r.completeRecovery(
+        poolId: g.poolId,
+        words: g.wordsText,
+        adapter: MemoryAdapter(),
+        folder: _folderOf(g),
+      );
+      expect(r.pool, isNotNull);
+    });
+
+    test('a member writes one countersign however often it syncs', () async {
+      final clock = TestClock();
+      final g = await folderGroup(
+        2,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+      final r = folderDevice('recovering', 9, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        folder: _folderOf(g),
+      );
+      await g.devices[1].sync(g.adapters[1]);
+      clock.ms += _after(_wait).inMilliseconds;
+      for (var i = 0; i < 3; i++) {
+        await g.devices[1].sync(g.adapters[1]);
+      }
+      expect(_attests(g), hasLength(1));
+    });
+  });
+
+  group('the stored chain after a countersigned recovery', () {
+    test('advances to the completion and verifies a later delete', () async {
+      final clock = TestClock();
+      const minWait = _wait;
+      final g = await folderGroup(
+        2,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+      final r = folderDevice('recovering', 9, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        folder: _folderOf(g),
+      );
+      await _memberCountersigns(g, clock);
+      final startSeq = await storedHeadSeq(g.secrets[1]);
+
+      clock.ms += _after(minWait - _wait).inMilliseconds;
+      final adapter = MemoryAdapter();
+      await r.completeRecovery(
+        poolId: g.poolId,
+        words: g.wordsText,
+        adapter: adapter,
+        folder: _folderOf(g),
+      );
+      await g.devices[1].sync(g.adapters[1]);
+      expect(await storedHeadSeq(g.secrets[1]), greaterThan(startSeq));
+
+      // The recovered device is the owner now, so it deletes the pool.
+      await r.deletePool();
+      final wipes0 = g.adapters[1].wipes;
+      await expectLater(
+        g.devices[1].sync(g.adapters[1]),
+        throwsA(isA<DeviceRemovedException>()),
+      );
+      expect(g.devices[1].pool, isNull);
+      expect(g.adapters[1].wipes, wipes0);
+    });
+
+    test('the recovered device is the owner and may delete the pool', () async {
+      final clock = TestClock();
+      const minWait = _wait;
+      final g = await folderGroup(
+        2,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+      final r = folderDevice('recovering', 9, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        folder: _folderOf(g),
+      );
+      await _memberCountersigns(g, clock);
+      clock.ms += _after(minWait - _wait).inMilliseconds;
+      final adapter = MemoryAdapter();
+      await r.completeRecovery(
+        poolId: g.poolId,
+        words: g.wordsText,
+        adapter: adapter,
+        folder: _folderOf(g),
+      );
+
+      // Only the owner deletes a folder pool, so the completed device must be it.
+      await r.deletePool();
+      expect(r.pool, isNull);
+    });
+
+    test('the recovered device wipes on a delete before any sync', () async {
+      final clock = TestClock();
+      const minWait = _wait;
+      final g = await folderGroup(
+        2,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+      final r = folderDevice('recovering', 9, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        folder: _folderOf(g),
+      );
+      await _memberCountersigns(g, clock);
+      clock.ms += _after(minWait - _wait).inMilliseconds;
+      final adapter = MemoryAdapter();
+      await r.completeRecovery(
+        poolId: g.poolId,
+        words: g.wordsText,
+        adapter: adapter,
+        folder: _folderOf(g),
+      );
+
+      // The recovered device has not synced since it completed. Its stored chain
+      // must already hold the completion, or the owner's delete does not extend
+      // it. Completing the recovery wiped the adapter once already.
+      await r.deletePool();
+      expect(r.pool, isNull);
+    });
+  });
+
+  group('the recovery kit of a folder pool', () {
+    test('after a veto only the owner replaces the kit', () async {
+      final clock = TestClock();
+      final g = await folderGroup(
+        2,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+      final r = folderDevice('recovering', 9, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        folder: _folderOf(g),
+      );
+      await expectLater(
+        g.devices[1].newRecoveryKit(),
+        throwsA(isA<KodsyncException>()),
+      );
+
+      await g.devices[1].vetoRecovery(r.device.id);
+      await g.devices[1].sync(g.adapters[1]);
+      expect(
+        (await storedPoolJson(g.secrets[1]))['chain']! as Map<String, Object?>,
+        containsPair('kitSpent', true),
+      );
+
+      await expectLater(
+        g.devices[1].newRecoveryKit(),
+        throwsA(isA<KodsyncException>()),
+      );
+      await g.owner.sync(g.adapters[0]);
+      final fresh = await g.owner.newRecoveryKit();
+      await g.owner.confirmRecoveryKit();
+      await g.owner.sync(g.adapters[0]);
+      await g.devices[1].sync(g.adapters[1]);
+      expect(await g.owner.checkRecoveryWords(fresh.wordsText), isTrue);
+      expect(
+        (await storedPoolJson(g.secrets[1]))['chain']! as Map<String, Object?>,
+        containsPair('kitSpent', false),
+      );
+    });
+
+    test(
+      'a new kit replaces the old words, and only the owner makes one',
+      () async {
+        final clock = TestClock();
+        final g = await folderGroup(
+          2,
+          folder: ClockFolderStore(clock),
+          clock: clock.call,
+        );
+        await expectLater(
+          g.devices[1].newRecoveryKit(),
+          throwsA(isA<KodsyncException>()),
+        );
+
+        final fresh = await g.owner.newRecoveryKit();
+        await g.owner.confirmRecoveryKit();
+        expect(await g.owner.checkRecoveryWords(g.wordsText), isFalse);
+        expect(await g.owner.checkRecoveryWords(fresh.wordsText), isTrue);
+
+        final r = folderDevice('recovering', 9, clock: clock.call);
+        await r.open();
+        await r.recover(
+          poolId: g.poolId,
+          words: fresh.wordsText,
+          folder: _folderOf(g),
+        );
+        await _memberCountersigns(g, clock);
+        await r.completeRecovery(
+          poolId: g.poolId,
+          words: fresh.wordsText,
+          adapter: MemoryAdapter(),
+          folder: _folderOf(g),
+        );
+        expect(r.pool, isNotNull);
+      },
+    );
+  });
+
+  group('a recovery kit made after a rotation', () {
+    test('is refused when a wrap for its recipient already exists', () async {
+      final store = _RefusingFolder('wraps/2/');
+      final g = await folderGroup(3, folder: store);
+      await g.owner.removeDevice(g.devices[2].device.id);
+      await g.owner.newRecoveryKit();
+      store.refuse = true;
+      await expectLater(
+        g.owner.confirmRecoveryKit(),
+        throwsA(isA<KodsyncException>()),
+      );
+    });
+  });
+}

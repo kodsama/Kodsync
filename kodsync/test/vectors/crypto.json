@@ -1,0 +1,144 @@
+{
+ "derive": [
+  {
+   "ikm": "eb4645280ed9cbcddac18a0a17db88c0e43de6746a43feed8aed62b32d77a12fa6f7921c0df55bae1af5a1fd99ade1bacd4eb835d2fa7c80fef8af743f88e288",
+   "label": "record",
+   "parts": [
+    {
+     "text": "notes"
+    },
+    {
+     "text": "ABCDEFGHJKMNPQRS"
+    }
+   ],
+   "length": 64,
+   "out": "4baa8e51b509d7c4801bbd9d48786cb4fe7bdc97088b7fa196fcbc9313fd8ccf443c4e871a4c2ae39405d028bfc72217be9705fbe9aacb2a97207104a61c0b7b"
+  },
+  {
+   "ikm": "277b38a45508e34e07f4512f12011900020447b1af728d6db31c5d3e99704d132810b4c3df29a73de12d8925c79e99ae3c42443fc16e361e36012b0d286bc1bb",
+   "label": "keyword",
+   "parts": [
+    {
+     "text": "notes"
+    },
+    {
+     "text": "ABCDEFGHJKMNPQRS"
+    }
+   ],
+   "length": 3,
+   "out": "fab43c"
+  },
+  {
+   "ikm": "c756c987b7c190eaf83b7596a92aa657ccdb81a4ccd4754e2a6563b212ba31e00d357bc6b825a567ccc11a8c38657d768608c5efea250de09c697f643b5531be",
+   "label": "naming",
+   "parts": [
+    {
+     "text": "app"
+    },
+    {
+     "text": "pool/1"
+    }
+   ],
+   "length": 64,
+   "out": "8fa3036cb9a8da7a497741b0f8da1692fff844db78cc2833d45fb4efca5490f714a8ba86b86a3ef70a09c8ac10afc58c41112857503215230bdf973fe24f9151"
+  },
+  {
+   "ikm": "f7187b2fefeb3a343e3b7bccd52577da665a29f94b0594fc33a2b105bc4edf8b41847f336d1c4d46438f49bb8424c05772da024ce0c5038fe3ff989d28ce6714",
+   "label": "epoch-auth",
+   "parts": [
+    {
+     "text": "app"
+    },
+    {
+     "text": "pool/1"
+    }
+   ],
+   "length": 64,
+   "out": "deeff4f77bd151897e11ca48fcd47182d3ecd88de2e9eca7b3f4ed9fe8fdda0c19c8dbaa3e952af53a4e24939ba64cedd574e89f90102a759ff3733d965821cd"
+  },
+  {
+   "ikm": "6b58a049afc6f867c8f80cbccc4e73d15a08af15d001264a23cec2328ed2065eb1c98af3bab63f724dbe03922ae46287d0fe8c984e36e5dc573437a588b02ccc",
+   "label": "recovery-auth",
+   "parts": [
+    {
+     "text": "app"
+    },
+    {
+     "text": "pool/1"
+    }
+   ],
+   "length": 64,
+   "out": "3265ff5b0974628bba68874ff9719f5c1656885dbdecb553272dbd4f40cc83e7c8efa2976f354767247bc145be1c429a95dcb425f291daa895c1f8373f3cc255"
+  },
+  {
+   "ikm": "010e561650ba640ad0ceb1ad9cd59796ede996bb48d25347413f67b309f63139086cb1f377e2b30ebe8584777e54b92fa5eee11082a2dcc77e2115f581179c3d",
+   "label": "blob-chunk",
+   "parts": [
+    {
+     "hex": "617070"
+    },
+    {
+     "hex": "706f6f6c2f31"
+    },
+    {
+     "hex": "1712598f68920b8c29534325e549c8b5"
+    }
+   ],
+   "length": 64,
+   "out": "ebefd13b69d0675cc2b436e0a939fa59bc8243e70d415b0e11fd50dff531934e88833d6fb8adda4e7d8f6a6c3629f06badd886c7a1acc4e67b578e6ae8795701"
+  },
+  {
+   "ikm": "73d8638407ee138c66bf755f374194d86a1c72c0281b7cdc77777689a210deb4937904982b3b09261976f3980dbf7f07cedd2b61fd6d15cc089cc47ef6109294",
+   "label": "backup",
+   "parts": [
+    {
+     "text": "notes"
+    }
+   ],
+   "length": 32,
+   "out": "6419ff0e5bc5b3ee676e5b02daa87901aa9e7078b9527c2578a92f694f2e3aad"
+  },
+  {
+   "ikm": "7a779a15f754325091d743fcd84ad7899ac37c54d5b1338fe19991b2a5e7ddf8922683cd01de21d03950dcdb7905051f09d2f820dafd857c5320f6ee383a0b81",
+   "label": "kit-kek",
+   "parts": [],
+   "length": 32,
+   "out": "724e6b04abaa9797f0b7d4cd1ef4658557330de76b20c946b1fc37b6cabc1c81"
+  },
+  {
+   "ikm": "f0aac92d2ff7d0bd738ff956eb53e299308fcd799fc7cdc78f943162ecd0554427567111e50ca2ff3251b621b010e5c0e0007049ba473bf38bfb0f077f03cb7d",
+   "label": "kit-id",
+   "parts": [],
+   "length": 32,
+   "out": "ba610765d324e7f36bb04049a6347ade736fb66ee76047484e9a5727d799dc30"
+  }
+ ],
+ "sealSym": [
+  {
+   "key": "a75fd2940200969b55c63a791d469229196c765c4bd3aa4edbb29f383f25baada3a7239ab9d73892f08c71ca15540c434967ed8980e7e7561785dcdba00156e8",
+   "label": "record",
+   "context": "617070706f6f6c2f313ab62003425a20fad10a3d68b703085e",
+   "kek": "b288ce7037d3d60ab78d2bc1948e617cc632e48bbcc3115996d8c82140f3a602",
+   "keyId": "03a220adf0fad922906c66bd38b9ceb4fafca489f603a934a5054591ebf812f0"
+  },
+  {
+   "key": "86dedbf4ee71c87c084a8490cf329c4b3fc8a68c5e9dbf2dac0b6a068635ef94561de9c74e885614f47d9be0cfbf12cf725256ca3409e3eaf27fae16334e3f1b",
+   "label": "backup",
+   "context": "4b53424b2d7072656669782d6279746573",
+   "kek": "0abb4c4aac325757a870dbdb88088de77d9f693a31c90543009b9e362550c733",
+   "keyId": "aec45ac2df68fe100467d7e5a23dba5af99652bceb8432eb4437b036e9aa47cb"
+  },
+  {
+   "key": "a3a826f43085819bb48c07b2db2c2e17588bcd0738420a3c09d4b125addcf904f51d064edb9b3c9c62f096108274c6169b7f7713314d706c8bb23d5f5a00810b",
+   "label": "blob-chunk",
+   "context": "2898064039bbd9f761a56009194f10d17620e2103aa938d5108038e1795b6816ce232f9f92ceb3018185e267803730ab",
+   "kek": "13cdf62857a60780a47ab5221e4eaaae99d07b4aa5dd757de44b848aeab0ad11",
+   "keyId": "ce92661a5bca189e79f6e386646bad7b7ac5cf5b4f1a9c3a38548bc1e17bbaf4"
+  }
+ ],
+ "kit": {
+  "entropy": "9e80b8f4c5da9282d687ec1361998d5fe4fb7bde3c2e940bdc94480f36ce007a",
+  "kitKek": "d58f049dadb2e673f9243bfb098c8173626edc3c4cb4f5f7f11dca3dabf24ef5",
+  "kitId": "e3a05b46fbfcc5492e5c396a4e490f8a0f818281f0aff36473bc1b67c15492d8"
+ }
+}

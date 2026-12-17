@@ -1,0 +1,1378 @@
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:meta/meta.dart';
+
+import 'adapter.dart';
+import 'app_callback.dart';
+import 'chain.dart';
+import 'cms.dart' show wireVerifies;
+import 'chain_rules.dart';
+import 'chain_state.dart';
+import 'codec.dart';
+import 'config.dart';
+import 'crypto.dart';
+import 'envelope.dart';
+import 'errors.dart';
+import 'feed.dart';
+import 'feed_archive.dart';
+import 'models.dart';
+import 'pool_keys.dart';
+
+/// Why a device's feed is not applied at all. Its other segments and its
+/// chain entries are judged on their own.
+enum FeedRefusal {
+  /// The folder shows a lower seq than the archive holds.
+  rollback,
+
+  /// The device signed two different segments with one seq.
+  equivocation,
+
+  /// Seqs are missing, or a segment does not follow the one before it.
+  broken,
+}
+
+/// One device as the chain describes it.
+class FeedMember {
+  FeedMember({
+    required this.id,
+    required this.signPub,
+    required this.boxPub,
+    this.addSeq,
+  });
+
+  final String id;
+  Uint8List signPub;
+  Uint8List boxPub;
+  bool active = true;
+
+  /// The chain seq of the add entry that admitted this device. Null for the
+  /// genesis device.
+  final int? addSeq;
+
+  /// The first feed seq the current [signPub] signs. Segments below it are
+  /// not its to sign.
+  int signFromSeq = 0;
+
+  /// The signing keys this device used before its last rekey, each with the
+  /// seqs it covered. A superseded key signs nothing from its end point on.
+  List<KeyEra> formerSignEras = [];
+
+  FeedMember copy() =>
+      FeedMember(id: id, signPub: signPub, boxPub: boxPub, addSeq: addSeq)
+        ..active = active
+        ..signFromSeq = signFromSeq
+        ..formerSignEras = List.of(formerSignEras);
+}
+
+/// A signing key and the feed seqs it signs: [fromSeq] up to [untilSeq],
+/// which is null for the current key.
+class KeyEra {
+  const KeyEra({required this.signPub, required this.fromSeq, this.untilSeq});
+
+  final Uint8List signPub;
+  final int fromSeq;
+  final int? untilSeq;
+
+  bool covers(int seq) =>
+      seq >= fromSeq && (untilSeq == null || seq < untilSeq!);
+}
+
+/// The membership chain as the feeds say it is. Built from the entries that
+/// verify, under the rules in `docs/modes.md`.
+class ChainView {
+  ChainView({
+    required this.members,
+    required this.owner,
+    required this.removedBy,
+    required this.head,
+    required this.kitSignPub,
+    this.kitId,
+    this.kitPackage,
+    required this.kitBoxPub,
+    this.kitWrapCommit,
+    required this.forks,
+    this.refusedEntries = const [],
+    required this.epoch,
+    required this.rotations,
+    required this.rotationDue,
+    this.rotationDueBy,
+    required this.pendingRecovery,
+    required this.pendingRecoveryStart,
+    required this.entryHashes,
+    this.protocol = kProtocolMin,
+    this.deleted = false,
+    this.kitSpent = false,
+  });
+
+  /// Every device the chain ever admitted. Removed devices have `active` false.
+  final Map<String, FeedMember> members;
+
+  /// The protocol the owner's upgrade entries moved the pool to.
+  final int protocol;
+
+  /// True when a verified delete entry is in the folder. The pool is gone.
+  final bool deleted;
+
+  /// True from a recover-cancel or recover-complete until a kit entry
+  /// replaces the kit. Only the owner replaces it, so the stored chain keeps it.
+  final bool kitSpent;
+  final String? owner;
+
+  /// The actor of the remove entry for each removed device.
+  final Map<String, String> removedBy;
+
+  /// The newest entry that joined the chain, or null when there is none.
+  final ChainHead? head;
+  final Uint8List? kitSignPub;
+
+  /// The kit's id, from the genesis or the latest kit entry.
+  final Uint8List? kitId;
+  final Uint8List? kitPackage;
+  final Uint8List? kitBoxPub;
+
+  /// The commitment the kit's wrap key must match, from the genesis or kit entry.
+  final Uint8List? kitWrapCommit;
+
+  /// Every seq where two or more valid entries competed. Apps must show these:
+  /// a fork means some device signed two histories or two members raced.
+  final List<ChainFork> forks;
+
+  /// Chain entries that reached their seq and were refused there, by actor.
+  /// Entries behind a stopped head are never tried and are not listed.
+  final List<({int seq, String actor})> refusedEntries;
+
+  /// The newest epoch a rotate entry named, and the rotate entry behind each
+  /// epoch: its commitment `SHA-512(auth)` and the head it follows. Epoch 1
+  /// has no rotate entry: its wraps are bound to genesis.
+  final int epoch;
+  final Map<int, EpochBinding> rotations;
+
+  /// Whether the chain says the next rotation is due. Devices hold their record
+  /// writes until the rotate entry lands.
+  final bool rotationDue;
+
+  /// The device, other than the owner, that may rotate while one is due.
+  final String? rotationDueBy;
+
+  /// A device the kit started to recover, waiting for a member's veto or the
+  /// kit's completion. Null when no recovery is open.
+  final FeedMember? pendingRecovery;
+
+  /// The hash of the recover-start entry that opened [pendingRecovery]. A
+  /// member countersigns this hash, and in a folder pool the provider's clock
+  /// times it too.
+  final Uint8List? pendingRecoveryStart;
+
+  /// The hash of the entry the chain follows at each seq, so a welcome that
+  /// names a seq can be checked against the entry this device verified there.
+  final Map<int, Uint8List> entryHashes;
+
+  bool hasEntry(int seq, Uint8List hash) {
+    final held = entryHashes[seq];
+    return held != null && constantTimeEquals(held, hash);
+  }
+
+  bool isActive(String deviceId) => members[deviceId]?.active ?? false;
+
+  static final ChainView empty = ChainView(
+    members: const {},
+    owner: null,
+    removedBy: const {},
+    head: null,
+    kitSignPub: null,
+    kitId: null,
+    kitPackage: null,
+    kitBoxPub: null,
+    kitWrapCommit: null,
+    forks: const [],
+    refusedEntries: const [],
+    epoch: 1,
+    rotations: const {},
+    rotationDue: false,
+    rotationDueBy: null,
+    pendingRecovery: null,
+    pendingRecoveryStart: null,
+    entryHashes: const {},
+    protocol: kProtocolMin,
+  );
+}
+
+/// Valid entries that extend one head. [winner] is the entry the chain
+/// follows, or null when none can win and the chain stops at [seq].
+class ChainFork {
+  const ChainFork({
+    required this.seq,
+    required this.entries,
+    required this.winner,
+  });
+
+  final int seq;
+  final List<Uint8List> entries;
+  final Uint8List? winner;
+}
+
+class _ChainState implements ChainFacts {
+  _ChainState({
+    required this.members,
+    required this.owner,
+    required this.removedBy,
+    required this.kitSignPub,
+    required this.kitId,
+    required this.kitPackage,
+    required this.kitBoxPub,
+    this.kitWrapCommit,
+  });
+
+  final Map<String, FeedMember> members;
+  @override
+  String owner;
+  final Map<String, String> removedBy;
+  @override
+  Uint8List? kitSignPub;
+  Uint8List? kitId;
+  Uint8List? kitPackage;
+  Uint8List? kitBoxPub;
+  Uint8List? kitWrapCommit;
+  int epoch = 1;
+  final Map<int, EpochBinding> rotations = {};
+  FeedMember? pending;
+  Uint8List? pendingStart;
+  @override
+  bool kitSpent = false;
+
+  /// Whether a rotation is due, by the rules hosted mode applies in
+  /// `chain_state.dart`: a removal or rekey that leaves another member active
+  /// makes it due, and a rotate clears it.
+  @override
+  bool rotationDue = false;
+
+  @override
+  String? rotationDueBy;
+
+  @override
+  int get currentEpoch => epoch;
+
+  @override
+  int protocol = kProtocolMin;
+
+  @override
+  bool deleted = false;
+
+  @override
+  String? get pendingDevice => pending?.id;
+
+  @override
+  Iterable<String> get activeDeviceIds =>
+      members.values.where((m) => m.active).map((m) => m.id);
+
+  @override
+  bool isActive(String deviceId) => members[deviceId]?.active ?? false;
+
+  @override
+  bool isKnown(String deviceId) => members.containsKey(deviceId);
+
+  @override
+  bool hasCaseVariant(String deviceId) {
+    final folded = deviceId.toLowerCase();
+    return members.keys.any((id) => id.toLowerCase() == folded);
+  }
+
+  @override
+  Uint8List? memberSignPub(String deviceId) =>
+      isActive(deviceId) ? members[deviceId]!.signPub : null;
+
+  _ChainState copy() =>
+      _ChainState(
+          members: {for (final e in members.entries) e.key: e.value.copy()},
+          owner: owner,
+          removedBy: Map.of(removedBy),
+          kitSignPub: kitSignPub,
+          kitId: kitId,
+          kitPackage: kitPackage,
+          kitBoxPub: kitBoxPub,
+          kitWrapCommit: kitWrapCommit,
+        )
+        ..epoch = epoch
+        ..rotations.addAll(rotations)
+        ..pending = pending?.copy()
+        ..pendingStart = pendingStart
+        ..kitSpent = kitSpent
+        ..rotationDue = rotationDue
+        ..rotationDueBy = rotationDueBy
+        ..protocol = protocol
+        ..deleted = deleted;
+}
+
+class _Candidate {
+  _Candidate(this.entry, this.hash);
+
+  final ChainEntry entry;
+  final Uint8List hash;
+}
+
+/// A candidate that verifies and follows the head, with the state it leads to.
+class _Contender {
+  _Contender(this.candidate, this.after);
+
+  final _Candidate candidate;
+  final _ChainState after;
+}
+
+/// Builds the chain from every entry in [raw] that verifies and extends the
+/// chain. Entries are self-signed, so a segment's own signature does not
+/// matter here.
+///
+/// Where two valid entries extend the same head, [_beats] decides from the
+/// entries' actors and kinds, never from their hashes, because a removed
+/// device can sign many entries and keep the one whose hash it likes. Only
+/// rotates by ordinary members tie-break by hash. When no entry wins, the
+/// chain stops at that head and the fork is recorded in [ChainView.forks].
+Future<ChainView> evaluateChain({
+  required String app,
+  required String poolId,
+  required Iterable<Uint8List> raw,
+  RecoveryElapsed? recoveryElapsed,
+  Set<String> contestedStarts = const {},
+}) async {
+  final candidates = <String, _Candidate>{};
+  for (final bytes in raw) {
+    final ChainEntry entry;
+    try {
+      entry = ChainEntry.parse(bytes);
+    } on FormatException {
+      continue;
+    }
+    final hash = await entry.hash();
+    candidates.putIfAbsent(b64u(hash), () => _Candidate(entry, hash));
+  }
+  _ChainState? state;
+  var headSeq = -1;
+  var headHash = ChainHead.zeroHash;
+  final forks = <ChainFork>[];
+  final refusedEntries = <({int seq, String actor})>[];
+  final hashes = <int, Uint8List>{};
+  while (true) {
+    final contenders = <_Contender>[];
+    for (final c in candidates.values) {
+      if (c.entry.seq != headSeq + 1 || !_same(c.entry.prev, headHash)) {
+        continue;
+      }
+      final after = await _apply(
+        state,
+        c.entry,
+        app,
+        poolId,
+        recoveryElapsed,
+        contestedStarts,
+      );
+      if (after != null) {
+        contenders.add(_Contender(c, after));
+      } else {
+        refusedEntries.add((seq: c.entry.seq, actor: c.entry.actor));
+      }
+    }
+    if (contenders.isEmpty) break;
+    final _Contender chosen;
+    if (contenders.length == 1) {
+      chosen = contenders.single;
+    } else {
+      final winner =
+          await _commutedAdds(
+            contenders,
+            state,
+            app,
+            poolId,
+            recoveryElapsed,
+            contestedStarts,
+          ) ??
+          _forkWinner(contenders, state);
+      forks.add(
+        ChainFork(
+          seq: headSeq + 1,
+          entries: [for (final c in contenders) c.candidate.entry.raw],
+          winner: winner?.candidate.entry.raw,
+        ),
+      );
+      if (winner == null) break;
+      chosen = winner;
+    }
+    state = chosen.after;
+    headSeq = chosen.candidate.entry.seq;
+    headHash = chosen.candidate.hash;
+    hashes[headSeq] = headHash;
+  }
+  final s = state;
+  if (s == null) return ChainView.empty;
+  return ChainView(
+    members: s.members,
+    owner: s.owner,
+    removedBy: s.removedBy,
+    head: ChainHead(headSeq, headHash),
+    kitSignPub: s.kitSignPub,
+    kitId: s.kitId,
+    kitPackage: s.kitPackage,
+    kitBoxPub: s.kitBoxPub,
+    kitWrapCommit: s.kitWrapCommit,
+    forks: forks,
+    refusedEntries: refusedEntries,
+    epoch: s.epoch,
+    rotations: Map.unmodifiable(s.rotations),
+    rotationDue: s.rotationDue,
+    rotationDueBy: s.rotationDueBy,
+    pendingRecovery: s.pending,
+    pendingRecoveryStart: s.pendingStart,
+    entryHashes: Map.unmodifiable(hashes),
+    protocol: s.protocol,
+    deleted: s.deleted,
+    kitSpent: s.kitSpent,
+  );
+}
+
+/// The head that adds by different members at one seq lead to, with every add
+/// applied, or null when they do not commute. Adds commute when each is an
+/// ordinary member's add, by a distinct actor, for a distinct device: each
+/// then still needs its actor active and the device new, checked on the state
+/// the others left. The lower hash is the head, so every device reads the same
+/// head from the same files. An add that fails in that order stalls the fork
+/// as before.
+Future<_Contender?> _commutedAdds(
+  List<_Contender> contenders,
+  _ChainState? s,
+  String app,
+  String poolId,
+  RecoveryElapsed? recoveryElapsed,
+  Set<String> contestedStarts,
+) async {
+  if (s == null) return null;
+  final actors = <String>{};
+  final subjects = <String>{};
+  for (final c in contenders) {
+    final e = c.candidate.entry;
+    if (e.kind != ChainKind.add || e.actor == s.owner || e.actor == kKitActor) {
+      return null;
+    }
+    if (!actors.add(e.actor)) return null;
+    final subject = ChainBody.parse(e.kind, e.payload).deviceId!;
+    if (!subjects.add(subject)) {
+      return null;
+    }
+  }
+  final ordered = [...contenders]
+    ..sort((a, b) => _compare(a.candidate.hash, b.candidate.hash));
+  var after = ordered.first.after;
+  for (final c in ordered.skip(1)) {
+    final next = await _apply(
+      after,
+      c.candidate.entry,
+      app,
+      poolId,
+      recoveryElapsed,
+      contestedStarts,
+    );
+    if (next == null) return null;
+    after = next;
+  }
+  return _Contender(ordered.first.candidate, after);
+}
+
+/// The contender every other one loses to, or null when no such contender
+/// exists. Before genesis there is no owner to rank against, so no fork
+/// there has a winner.
+_Contender? _forkWinner(List<_Contender> contenders, _ChainState? s) {
+  if (s == null) return null;
+  for (final a in contenders) {
+    final beatsAll = contenders.every(
+      (b) => identical(a, b) || _beats(a.candidate, b.candidate, s) == true,
+    );
+    if (beatsAll) return a;
+  }
+  return null;
+}
+
+/// Whether [a] wins over [b], in this order: an entry that removes the actor
+/// of the other wins; then the owner's entry; then the kit's entry; then, for
+/// two ordinary members, a rotate or a kit entry by hash. Any other ordinary
+/// pair has no winner, since a membership change must not depend on which
+/// hash is smaller.
+bool? _beats(_Candidate a, _Candidate b, _ChainState s) {
+  final ea = a.entry;
+  final eb = b.entry;
+  if (ea.kind == ChainKind.remove && _removes(ea, eb.actor)) return true;
+  if (eb.kind == ChainKind.remove && _removes(eb, ea.actor)) return false;
+  final aOwner = ea.actor == s.owner;
+  final bOwner = eb.actor == s.owner;
+  if (aOwner != bOwner) return aOwner;
+  if (aOwner) return null;
+  final aKit = ea.actor == kKitActor;
+  final bKit = eb.actor == kKitActor;
+  if (aKit != bKit) return aKit;
+  if (aKit) return null;
+  // Two members' rotates: the hash decides, so the chain never stalls. Kit
+  // entries are the owner's alone, so two of them never reach this point.
+  final bothRotate = ea.kind == ChainKind.rotate && eb.kind == ChainKind.rotate;
+  if (!bothRotate) return null;
+  return _compare(a.hash, b.hash) < 0;
+}
+
+bool _removes(ChainEntry remove, String actor) =>
+    ChainBody.parse(remove.kind, remove.payload).deviceId == actor;
+
+/// The state after [e], or null when [e] does not verify or breaks a rule.
+/// Only genesis applies to an empty state.
+Future<_ChainState?> _apply(
+  _ChainState? s,
+  ChainEntry e,
+  String app,
+  String poolId,
+  RecoveryElapsed? recoveryElapsed,
+  Set<String> contestedStarts,
+) async {
+  final ChainBody body;
+  try {
+    body = ChainBody.parse(e.kind, e.payload);
+  } on FormatException {
+    return null;
+  }
+  final refusal = await refuseChainEntry(
+    app: app,
+    poolId: poolId,
+    entry: e,
+    body: body,
+    facts: s,
+  );
+  if (refusal != null) return null;
+  if (e.kind == ChainKind.genesis) {
+    final id = body.deviceId!;
+    return _ChainState(
+      members: {
+        id: FeedMember(id: id, signPub: body.signPub!, boxPub: body.boxPub!),
+      },
+      owner: id,
+      removedBy: {},
+      kitSignPub: body.kitSignPub,
+      kitId: body.kitId,
+      kitPackage: body.kitPackage,
+      kitBoxPub: body.kitBoxPub,
+      kitWrapCommit: body.kitWrapCommit,
+    );
+  }
+  final next = s!.copy();
+  switch (e.kind) {
+    case ChainKind.add:
+      final id = body.deviceId!;
+      next.members[id] = FeedMember(
+        id: id,
+        signPub: body.signPub!,
+        boxPub: body.boxPub!,
+        addSeq: e.seq,
+      );
+    case ChainKind.remove:
+      final id = body.deviceId!;
+      next.members[id]!.active = false;
+      next.removedBy[id] = e.actor;
+      final after = rotationDueAfter(
+        due: next.rotationDue,
+        dueBy: next.rotationDueBy,
+        kind: e.kind,
+        actor: e.actor,
+        othersActive: next.activeDeviceIds.isNotEmpty,
+      );
+      next.rotationDue = after.due;
+      next.rotationDueBy = after.dueBy;
+    case ChainKind.owner:
+      next.owner = body.deviceId!;
+    case ChainKind.delete:
+      next.deleted = true;
+    case ChainKind.kit:
+      next.kitSignPub = body.signPub;
+      next.kitId = body.kitId;
+      next.kitPackage = body.kitPackage;
+      next.kitBoxPub = body.boxPub;
+      next.kitWrapCommit = body.kitWrapCommit;
+      next.kitSpent = false;
+    case ChainKind.rotate:
+      // Each rotation names the next epoch and commits to its auth tag. The
+      // wraps for it sit beside the feeds, bound to that tag.
+      final epoch = body.epoch!;
+      next.epoch = epoch;
+      next.rotations[epoch] = EpochBinding(
+        actor: e.actor,
+        authHash: body.authHash!,
+        chainHead: e.prev,
+      );
+      final after = rotationDueAfter(
+        due: next.rotationDue,
+        dueBy: next.rotationDueBy,
+        kind: e.kind,
+        actor: e.actor,
+        othersActive: false,
+      );
+      next.rotationDue = after.due;
+      next.rotationDueBy = after.dueBy;
+    case ChainKind.rekey:
+      final actor = next.members[e.actor]!;
+      final newPub = body.signPub!;
+      final fromSeq = body.fromSeq!;
+      // Each new key starts no earlier than the one before it, so a later
+      // rekey cannot reopen seqs an earlier key already gave up.
+      if (fromSeq < actor.signFromSeq) return null;
+      actor.formerSignEras = [
+        ...actor.formerSignEras,
+        KeyEra(
+          signPub: actor.signPub,
+          fromSeq: actor.signFromSeq,
+          untilSeq: fromSeq,
+        ),
+      ];
+      actor.signPub = newPub;
+      actor.signFromSeq = fromSeq;
+      actor.boxPub = body.boxPub!;
+      final after = rotationDueAfter(
+        due: next.rotationDue,
+        dueBy: next.rotationDueBy,
+        kind: e.kind,
+        actor: e.actor,
+        othersActive: next.members.values.any(
+          (m) => m.id != e.actor && m.active,
+        ),
+      );
+      next.rotationDue = after.due;
+      next.rotationDueBy = after.dueBy;
+    case ChainKind.recoverStart:
+      final id = body.deviceId!;
+      next.pending = FeedMember(
+        id: id,
+        signPub: body.signPub!,
+        boxPub: body.boxPub!,
+      );
+      next.pendingStart = await e.hash();
+    case ChainKind.recoverCancel:
+      next.pending = null;
+      next.pendingStart = null;
+      next.kitSpent = true;
+    case ChainKind.recoverComplete:
+      final pending = next.pending!;
+      final start = next.pendingStart!;
+      final attester = body.attester!;
+      if (attester.isEmpty) {
+        // Without a countersign, only an outside clock completes a start, and
+        // a pool with none (a peer pool) has no such way. The provider sets the
+        // file times, so its clock alone may complete a start only while no
+        // active member has written past it.
+        if (contestedStarts.contains(b64u(start))) return null;
+        if (recoveryElapsed == null || !await recoveryElapsed(start)) {
+          return null;
+        }
+      } else {
+        // A folder pool keeps the wait on its provider clock on top of the
+        // countersign, which does not shorten it. A peer pool has no clock, so
+        // the member's countersign, given only after its own wait, is the wait.
+        if (recoveryElapsed != null && !await recoveryElapsed(start)) {
+          return null;
+        }
+        // The member must be active now, and it signs this recovery's start,
+        // not another one.
+        final member = s.members[attester];
+        if (member == null || !member.active) return null;
+        final message = await chainRecoverAttestMessage(
+          app: app,
+          poolId: poolId,
+          deviceId: pending.id,
+          startHash: start,
+        );
+        if (!await wireVerifies(member.signPub, message, body.attestSig!)) {
+          return null;
+        }
+      }
+      next.members[pending.id] = pending;
+      // The kit is the proof, and the lost device may have been the owner.
+      next.owner = pending.id;
+      next.pending = null;
+      next.pendingStart = null;
+      // The words that recovered once must not recover again.
+      next.kitSpent = true;
+    default:
+    // A genesis entry returned above, so no other kind reaches this switch.
+  }
+  return next;
+}
+
+bool _same(List<int> a, List<int> b) => constantTimeEquals(a, b);
+
+int _compare(Uint8List a, Uint8List b) {
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+/// A record version that counts, with the id and the device that wrote it.
+class VersionNode {
+  VersionNode({
+    required this.id,
+    required this.version,
+    required this.deviceId,
+    required this.seq,
+  });
+
+  final Uint8List id;
+  final RecordVersion version;
+  final String deviceId;
+  final int seq;
+}
+
+/// What the feeds say, after every check. Record heads are per record id.
+class FeedView {
+  FeedView({
+    required this.chain,
+    required this.refused,
+    required this.refusals,
+    required this.rejectedSegments,
+    required this.heads,
+    required this.seen,
+    required this.seenBy,
+    this.chainAt = const {},
+    this.changedSegments = const {},
+  });
+
+  final ChainView chain;
+
+  /// Folder segments whose bytes differ from the archive, by device id and
+  /// seq. The read used the archived copy for each, so the feed stays applied.
+  final Map<String, List<int>> changedSegments;
+
+  /// Feeds not applied, by device id.
+  final Map<String, FeedRefusal> refused;
+
+  /// Every refusal and flag the read raised, in the order it found them.
+  final List<FolderRefusal> refusals;
+
+  /// Segments that failed to parse, belong to another pool, or fail their
+  /// signature. Their chain entries still count when they verify alone.
+  final int rejectedSegments;
+
+  /// Per record id, the versions no other counted version names as a parent.
+  final Map<String, List<VersionNode>> heads;
+
+  /// The highest seq applied for each device feed. Equals the archive's view
+  /// after this read.
+  final Map<String, int> seen;
+
+  /// Each applied device's own seen vector, from its latest seen entry. A
+  /// device absent here has published none. Compaction reads these.
+  final Map<String, Map<String, int>> seenBy;
+
+  /// Where each chain entry sits in the feeds, by chain seq: the device whose
+  /// segment carries it and that segment's seq. A rotation's segment is what
+  /// the members' seen vectors must pass before the epoch before it is dropped.
+  final Map<int, ({String device, int seq})> chainAt;
+
+  /// This read with one more refusal, for a check the read does not make itself.
+  FeedView withRefusal(FolderRefusal refusal) => FeedView(
+    chain: chain,
+    refused: refused,
+    refusals: [...refusals, refusal],
+    rejectedSegments: rejectedSegments,
+    heads: heads,
+    seen: seen,
+    seenBy: seenBy,
+    chainAt: chainAt,
+    changedSegments: changedSegments,
+  );
+
+  /// Active members that the folder holds no accepted segment of. Compaction
+  /// does not wait for them, so the owner should remove one that never writes.
+  List<String> get silentMembers => [
+    for (final id in chain.members.keys)
+      if (chain.isActive(id) && !seen.containsKey(id)) id,
+  ];
+}
+
+/// Reads every segment in [segments] against [archive]. Nothing is trusted
+/// because it sits in the folder: each segment is checked for its signer, its
+/// position in the device's feed and its cut, and the verified segments go to
+/// [archive].
+Future<FeedView> readFeeds({
+  required String app,
+  required String poolId,
+  required Iterable<Uint8List> segments,
+  required FeedArchive archive,
+  RecoveryElapsed? recoveryElapsed,
+  Iterable<Uint8List> loose = const [],
+  Map<String, List<int>> changedSegments = const {},
+  Iterable<FolderRefusal> listingRefusals = const [],
+  required SignatureCache signatures,
+}) async {
+  final verdicts = signatures;
+  var rejected = 0;
+  final refusals = <FolderRefusal>[...listingRefusals];
+  final parsed = <Segment>[];
+  for (final raw in segments) {
+    try {
+      final s = Segment.parse(raw);
+      if (s.app != app || s.poolId != poolId || !_entriesParse(s)) {
+        rejected++;
+        refusals.add(
+          FolderRefusal(
+            kind: FolderRefusalKind.malformed,
+            deviceId: s.deviceId,
+            seq: s.seq,
+          ),
+        );
+      } else {
+        parsed.add(s);
+      }
+    } on FormatException {
+      rejected++;
+      refusals.add(const FolderRefusal(kind: FolderRefusalKind.malformed));
+    }
+  }
+  final chainRaw = [
+    ...loose,
+    for (final s in parsed)
+      for (final e in s.entries)
+        if (e.kind == FeedKind.chain) e.bytes,
+  ];
+  // Whether a member wrote past a start depends on who is active, which the
+  // chain decides. So the chain is built once with every completion the clock
+  // allows, to find the members, and again with the contested starts known.
+  final members = await evaluateChain(
+    app: app,
+    poolId: poolId,
+    raw: chainRaw,
+    recoveryElapsed: (_) async => true,
+  );
+  final chain = await evaluateChain(
+    app: app,
+    poolId: poolId,
+    recoveryElapsed: recoveryElapsed,
+    contestedStarts: await _contestedStarts(
+      chainRaw,
+      parsed,
+      members,
+      verdicts,
+    ),
+    raw: chainRaw,
+  );
+
+  final refused = <String, FeedRefusal>{};
+  final byDevice = <String, Map<int, _Checked>>{};
+  for (final s in parsed) {
+    final member = chain.members[s.deviceId];
+    if (member == null) {
+      rejected++;
+      refusals.add(
+        FolderRefusal(
+          kind: FolderRefusalKind.forged,
+          deviceId: s.deviceId,
+          seq: s.seq,
+        ),
+      );
+      continue;
+    }
+    if (!await _signedByMember(s, member, verdicts)) {
+      rejected++;
+      refusals.add(
+        FolderRefusal(
+          kind: FolderRefusalKind.badSignature,
+          deviceId: s.deviceId,
+          seq: s.seq,
+        ),
+      );
+      continue;
+    }
+    final hash = await s.hash();
+    final feed = byDevice.putIfAbsent(s.deviceId, () => {});
+    final seen = feed[s.seq];
+    if (seen == null) {
+      feed[s.seq] = _Checked(s, hash);
+    } else if (!_same(seen.hash, hash)) {
+      refused[s.deviceId] = FeedRefusal.equivocation;
+      refusals.add(
+        FolderRefusal(
+          kind: FolderRefusalKind.equivocation,
+          deviceId: s.deviceId,
+          seq: s.seq,
+        ),
+      );
+    }
+  }
+  for (final e in changedSegments.entries) {
+    for (final seq in e.value) {
+      refusals.add(
+        FolderRefusal(
+          kind: FolderRefusalKind.changedSegment,
+          deviceId: e.key,
+          seq: seq,
+        ),
+      );
+    }
+  }
+
+  // A member the archive has seen but the folder no longer holds is rolled
+  // back to nothing. Such a feed is never found in `byDevice`, so it is
+  // checked here.
+  for (final id in chain.members.keys) {
+    if (byDevice.containsKey(id) || refused.containsKey(id)) continue;
+    if (await archive.highestSeq(id) != null) {
+      refused[id] = FeedRefusal.rollback;
+    }
+  }
+
+  final accepted = <String, Map<int, _Checked>>{};
+  for (final entry in byDevice.entries) {
+    final device = entry.key;
+    final feed = entry.value;
+    if (refused.containsKey(device)) continue;
+    final refusal = await _checkFeed(device, feed, archive);
+    if (refusal != null) {
+      refused[device] = refusal;
+      if (refusal != FeedRefusal.rollback) {
+        refusals.add(
+          FolderRefusal(
+            kind: refusal == FeedRefusal.equivocation
+                ? FolderRefusalKind.equivocation
+                : FolderRefusalKind.broken,
+            deviceId: device,
+          ),
+        );
+      }
+      continue;
+    }
+    accepted[device] = feed;
+  }
+
+  // A cut counts only when the chain says the device was removed and the
+  // same actor that removed it signed the cut. A device's own cut is also
+  // its own removal, so the rule is the same for both.
+  final cuts = <String, int>{};
+  for (final feed in accepted.values) {
+    for (final c in feed.values) {
+      for (final e in c.segment.entries) {
+        if (e.kind != FeedKind.cut) continue;
+        final cut = RemovalCut.parse(e.bytes);
+        if (chain.removedBy[cut.deviceId] != c.segment.deviceId) continue;
+        final prior = cuts[cut.deviceId];
+        cuts[cut.deviceId] = prior == null || cut.seq < prior ? cut.seq : prior;
+      }
+    }
+  }
+
+  final byRecord = <String, Map<String, VersionNode>>{};
+  for (final entry in accepted.entries) {
+    final device = entry.key;
+    final active = chain.isActive(device);
+    final cut = cuts[device];
+    for (final c in entry.value.values) {
+      if (!active && (cut == null || c.segment.seq > cut)) continue;
+      for (final e in c.segment.entries) {
+        if (e.kind != FeedKind.record) continue;
+        final version = RecordVersion.parse(e.bytes);
+        final id = await version.id();
+        byRecord.putIfAbsent(version.recordId, () => {})[b64u(
+          id,
+        )] = VersionNode(
+          id: id,
+          version: version,
+          deviceId: device,
+          seq: c.segment.seq,
+        );
+      }
+    }
+  }
+
+  for (final feed in accepted.values) {
+    for (final c in feed.values) {
+      await archive.store(c.segment.deviceId, c.segment.seq, c.segment.raw);
+    }
+  }
+
+  final heads = <String, List<VersionNode>>{};
+  for (final entry in byRecord.entries) {
+    final nodes = entry.value.values.toList();
+    final named = <String>{
+      for (final n in nodes)
+        for (final p in n.version.parents) b64u(p),
+    };
+    heads[entry.key] = [
+      for (final n in nodes)
+        if (!named.contains(b64u(n.id))) n,
+    ];
+  }
+  final seen = <String, int>{
+    for (final entry in accepted.entries)
+      entry.key: entry.value.keys.reduce(max),
+  };
+  // A vector is the member's own claim. A claim past the newest segment the
+  // folder holds names segments that do not exist, so it is ignored; the
+  // compactor then waits on that member instead of deleting unread history.
+  final seenBy = <String, Map<String, int>>{};
+  for (final entry in accepted.entries) {
+    final latest = entry.value.keys.toList()..sort((a, b) => b.compareTo(a));
+    for (final seq in latest) {
+      final vector = entry.value[seq]!.segment.entries.where(
+        (e) => e.kind == FeedKind.seen,
+      );
+      if (vector.isEmpty) continue;
+      final claimed = parseSeenVector(vector.single.bytes);
+      seenBy[entry.key] = {
+        for (final c in claimed.entries)
+          if (accepted[c.key] != null &&
+              c.value <= accepted[c.key]!.keys.reduce(max))
+            c.key: c.value,
+      };
+      break;
+    }
+  }
+  final chainAt = <int, ({String device, int seq})>{};
+  for (final feed in accepted.values) {
+    for (final c in feed.values) {
+      for (final e in c.segment.entries) {
+        if (e.kind != FeedKind.chain) continue;
+        final seq = ChainEntry.parse(e.bytes).seq;
+        chainAt[seq] = (device: c.segment.deviceId, seq: c.segment.seq);
+      }
+    }
+  }
+  return FeedView(
+    chain: chain,
+    refused: refused,
+    refusals: [
+      ...refusals,
+      for (final f in chain.forks)
+        FolderRefusal(kind: FolderRefusalKind.fork, seq: f.seq),
+      for (final r in chain.refusedEntries)
+        FolderRefusal(
+          kind: FolderRefusalKind.refusedChainEntry,
+          deviceId: r.actor,
+          seq: r.seq,
+        ),
+    ],
+    rejectedSegments: rejected,
+    heads: heads,
+    seen: seen,
+    seenBy: seenBy,
+    chainAt: chainAt,
+    changedSegments: changedSegments,
+  );
+}
+
+/// The b64u hashes of the recover-start entries that an active member has
+/// written past. A segment of an active member counts as written after a start
+/// unless the same device wrote it at or before the segment holding the start.
+/// Segments of different devices have no order in the folder, so every other
+/// device's segment counts: the rule then errs toward a countersign. A start
+/// that no segment holds yet is contested by any member segment.
+Future<Set<String>> _contestedStarts(
+  List<Uint8List> chainRaw,
+  List<Segment> parsed,
+  ChainView members,
+  SignatureCache verdicts,
+) async {
+  final holders = <String, ({String device, int seq})>{};
+  for (final s in parsed) {
+    // A start names its holder only from a segment its own member signed. A
+    // copied entry in another device's segment must not change who holds it.
+    final signer = members.members[s.deviceId];
+    if (signer == null || !await _signedByMember(s, signer, verdicts)) continue;
+    for (final e in s.entries) {
+      if (e.kind != FeedKind.chain) continue;
+      final entry = ChainEntry.parse(e.bytes);
+      if (entry.kind != ChainKind.recoverStart) continue;
+      holders[b64u(await entry.hash())] = (device: s.deviceId, seq: s.seq);
+    }
+  }
+  final writers = <({String device, int seq})>[];
+  for (final s in parsed) {
+    // A removed device's segments count too: its signed write past the start
+    // was made while it was a member, and removing it must not reopen the
+    // start to the clock.
+    final member = members.members[s.deviceId];
+    if (member == null) continue;
+    if (!await _signedByMember(s, member, verdicts)) continue;
+    writers.add((device: s.deviceId, seq: s.seq));
+  }
+  final contested = <String>{};
+  if (writers.isEmpty) return contested;
+  for (final raw in chainRaw) {
+    final ChainEntry entry;
+    try {
+      entry = ChainEntry.parse(raw);
+    } on FormatException {
+      continue;
+    }
+    if (entry.kind != ChainKind.recoverStart) continue;
+    final key = b64u(await entry.hash());
+    final holder = holders[key];
+    final after = writers.any(
+      (w) => holder == null || w.device != holder.device || w.seq > holder.seq,
+    );
+    if (after) contested.add(key);
+  }
+  return contested;
+}
+
+/// Whether a recovery opened by the recover-start entry with hash [startHash]
+/// has waited long enough on a clock outside the chain. A folder pool passes
+/// one (`docs/modes.md`, "Recovery in folder mode"); a peer pool passes none,
+/// so a recovery completes only with a member's countersign.
+typedef RecoveryElapsed = Future<bool> Function(Uint8List startHash);
+
+/// Whether every entry of [s] parses and the segment holds at most one seen
+/// vector. A malformed entry is refused with its segment, so one bad payload
+/// cannot fail reads of the whole pool. Runs before the signature check, so a
+/// removed device's entries are held to the same rule as an active member's.
+bool _entriesParse(Segment s) {
+  var seenVectors = 0;
+  try {
+    for (final e in s.entries) {
+      switch (e.kind) {
+        case FeedKind.record:
+          RecordVersion.parse(e.bytes);
+        case FeedKind.chain:
+          ChainEntry.parse(e.bytes);
+        case FeedKind.cut:
+          RemovalCut.parse(e.bytes);
+        case FeedKind.seen:
+          parseSeenVector(e.bytes);
+          seenVectors++;
+        case FeedKind.generation:
+          parseGeneration(e.bytes);
+      }
+    }
+  } on FormatException {
+    return false;
+  }
+  return seenVectors <= 1;
+}
+
+/// Whether a signature verdict for segment bytes, by signer key, is already
+/// known. A verdict is a pure function of the signer and the bytes, so the
+/// archive's unchanged segments are not verified again on every read. Who may
+/// sign at [s]'s seq is not cached: [_signedByMember] checks it each time.
+class SignatureCache {
+  final Map<String, bool> _verdicts = {};
+
+  /// Characters of key text held. A key is the digest of the signer, not the
+  /// signer: a public key is 2592 bytes, and a hostile host can plant many
+  /// bogus segments, so each entry stays small.
+  @visibleForTesting
+  int get keyChars => _verdicts.keys.fold(0, (n, k) => n + k.length);
+
+  Future<bool> verifies(Segment s, Uint8List signPub) async {
+    final signer = b64u(await sha512(signPub));
+    final key = '$signer.${b64u(await s.hash())}';
+    final known = _verdicts[key];
+    if (known != null) return known;
+    if (_verdicts.length >= kSignatureCacheMax) _verdicts.clear();
+    final verdict = await s.verify(signPub);
+    _verdicts[key] = verdict;
+    return verdict;
+  }
+}
+
+/// Most verdicts a [SignatureCache] holds before it starts over.
+const int kSignatureCacheMax = 4096;
+
+/// Whether [s] carries a signature by a key [member] held at [s]'s seq. A
+/// superseded key counts only for the seqs its era covers, so a stolen old key
+/// cannot write into the feed after the rekey.
+Future<bool> _signedByMember(
+  Segment s,
+  FeedMember member,
+  SignatureCache verdicts,
+) async {
+  if (s.seq >= member.signFromSeq &&
+      await verdicts.verifies(s, member.signPub)) {
+    return true;
+  }
+  for (final era in member.formerSignEras) {
+    if (era.covers(s.seq) && await verdicts.verifies(s, era.signPub)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+class _Checked {
+  _Checked(this.segment, this.hash);
+
+  final Segment segment;
+  final Uint8List hash;
+}
+
+bool _isSnapshot(_Checked c) =>
+    c.segment.entries.any((e) => e.kind == FeedKind.generation);
+
+/// Whether a device feed is applied: no rollback against the archive, no
+/// gap, and every segment follows the one before it by hash. Returns the
+/// refusal, or null when the feed is good.
+Future<FeedRefusal?> _checkFeed(
+  String device,
+  Map<int, _Checked> feed,
+  FeedArchive archive,
+) async {
+  final archived = await archive.highestSeq(device);
+  final high = feed.keys.reduce(max);
+  if (archived != null && high < archived) return FeedRefusal.rollback;
+  for (final c in feed.values) {
+    final old = await archive.segment(device, c.segment.seq);
+    if (old != null && !_same(old, c.segment.raw)) {
+      return FeedRefusal.equivocation;
+    }
+  }
+  final first = feed.keys.reduce(min);
+  for (final entry in feed.entries) {
+    final seq = entry.key;
+    final c = entry.value;
+    if (seq == first) {
+      if (seq == 0) continue;
+      // Compaction deletes the segments before the first one present, and only
+      // after it writes a snapshot segment in the feed. A prefix with no
+      // snapshot is a deletion, even where the link to the archive holds.
+      if (!feed.values.any(_isSnapshot)) return FeedRefusal.broken;
+      final archivedBefore = await archive.segment(device, seq - 1);
+      if (archivedBefore == null) continue;
+      if (!_same(await sha512(archivedBefore), c.segment.prev)) {
+        return FeedRefusal.broken;
+      }
+      continue;
+    }
+    final before = feed[seq - 1];
+    if (before == null || !_same(before.hash, c.segment.prev)) {
+      return FeedRefusal.broken;
+    }
+  }
+  return null;
+}
+
+/// The next position of [deviceId]'s own feed: its seq and the hash of the
+/// segment before it. Reads only the archive, so a folder that hides the
+/// device's own segments cannot make it reuse a seq.
+Future<({int seq, Uint8List prev})> nextPosition(
+  FeedArchive archive,
+  String deviceId,
+) async {
+  final high = await archive.highestSeq(deviceId);
+  if (high == null) return (seq: 0, prev: ChainHead.zeroHash);
+  final last = await archive.segment(deviceId, high);
+  return (seq: high + 1, prev: await sha512(last!));
+}
+
+/// One record as the app sees it after the merge.
+class MergedRecord {
+  MergedRecord({
+    required this.collection,
+    required this.localId,
+    required this.body,
+    required this.modifiedMs,
+    required this.schema,
+    required this.writerDeviceId,
+    required this.heads,
+  });
+
+  final String collection;
+  final String localId;
+
+  /// Null for a deleted record.
+  final Uint8List? body;
+  final int modifiedMs;
+  final int schema;
+  final String writerDeviceId;
+
+  /// Ids of every head this value came from. A local edit names them as
+  /// parents, which ends the conflict.
+  final List<Uint8List> heads;
+
+  bool get deleted => body == null;
+}
+
+/// Opens each record's heads and folds concurrent ones through the app's
+/// [SyncAdapter.resolve]. Heads sort by id, so every device folds the same
+/// sequence and gets the same value. The fold writes nothing: only a later
+/// edit ends a conflict.
+///
+/// A head that does not open with [keys] is left out of the value and counted
+/// in [unreadable], as hosted mode does with records it cannot read.
+Future<({List<MergedRecord> records, int unreadable})> mergeFeedRecords({
+  required PoolKeys keys,
+  required FeedView view,
+  required SyncAdapter adapter,
+}) async {
+  final out = <MergedRecord>[];
+  var unreadable = 0;
+  for (final entry in view.heads.entries) {
+    final heads = [...entry.value]..sort((a, b) => _compare(a.id, b.id));
+    final opened = <({VersionNode node, OpenedRecord rec})>[];
+    for (final h in heads) {
+      try {
+        final rec = await openRecordData(
+          keys: keys,
+          recordId: entry.key,
+          data: h.version.envelope,
+        );
+        opened.add((node: h, rec: rec));
+      } on IntegrityException {
+        unreadable++;
+      }
+    }
+    if (opened.isEmpty) continue;
+    // The library's own records (members, kit) never reach the app's adapter.
+    if (isReservedCollection(opened.first.rec.collection)) continue;
+    final ids = [for (final h in heads) h.id];
+    var current = opened.first.rec;
+    for (final next in opened.skip(1)) {
+      final choice = await runAppCallback(
+        () => adapter.resolve(
+          OutgoingChange(
+            collection: current.collection,
+            id: current.localId,
+            body: current.deleted ? null : current.body,
+            modifiedMs: current.modifiedMs,
+            schema: current.schema,
+          ),
+          IncomingChange(
+            collection: next.rec.collection,
+            id: next.rec.localId,
+            body: next.rec.deleted ? null : next.rec.body,
+            deleted: next.rec.deleted,
+            modifiedMs: next.rec.modifiedMs,
+            schema: next.rec.schema,
+            writerDeviceId: next.rec.writerDeviceId,
+          ),
+        ),
+      );
+      current = switch (choice) {
+        KeepLocal() => current,
+        KeepRemote() => next.rec,
+        Merged(:final body) => OpenedRecord(
+          collection: current.collection,
+          localId: current.localId,
+          body: body,
+          deleted: false,
+          modifiedMs: current.modifiedMs > next.rec.modifiedMs
+              ? current.modifiedMs
+              : next.rec.modifiedMs,
+          schema: current.schema,
+          writerDeviceId: current.writerDeviceId,
+          writerHead: current.writerHead,
+          epoch: current.epoch,
+          sensitivity: current.sensitivity,
+        ),
+      };
+    }
+    out.add(
+      MergedRecord(
+        collection: current.collection,
+        localId: current.localId,
+        body: current.deleted ? null : current.body,
+        modifiedMs: current.modifiedMs,
+        schema: current.schema,
+        writerDeviceId: current.writerDeviceId,
+        heads: ids,
+      ),
+    );
+  }
+  return (records: out, unreadable: unreadable);
+}
