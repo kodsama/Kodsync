@@ -249,7 +249,9 @@ later sync.
 - The next sync tries the route again. Catch-up then fills what it lacks.
 - Outside a sync, a failed write throws. Admit, leave and blob calls can be retried.
 - A store that refuses one file (a `KodsyncException` other than `RouteUnavailableException`)
-  refuses that feed only, as a folder read did in 1.1.
+  refuses that feed only, as a folder read did in 1.1. The server route does this for the statuses
+  400, 403, 409 and 413. Any other error, `507 quota_exceeded` for one, makes the route
+  unavailable for the rest of that sync.
 - An app-written `FolderStore` throws `RouteUnavailableException` when the whole store is
   unreachable. A refusal of one file is any other `KodsyncException`.
 
@@ -275,11 +277,12 @@ what they ask for. It opens nothing and checks only who may write. The server's 
 [protocol.md](protocol.md#routes); this section covers what the route does to the pool.
 
 - **Registration.** `createPool` with a server route, or `addRoute` with one, registers the pool on
-  the server with `POST /v1/feed-pools`. The request carries the genesis entry, the device and an
-  optional entitlement. An `addRoute` on a server that does not know the pool pushes every file the
+  the server with `POST /v1/feed-pools`. The request carries the genesis entry, the chain entries after it, the device and an
+  optional entitlement. The registering device must be a member once the entries apply, else
+  `403 device_not_member`. An `addRoute` on a server that does not know the pool pushes every file the
   replica holds (see Catch-up).
 - **Roots.** A pool's files live under `feeds`, `wraps`, `recover`, `offers`, `clock` and `blobs`.
-  Other paths are refused. A file is at most 8 MiB. Each pool has a byte quota on the server.
+  Other paths are refused. A file is at most 8 MiB (`413 file_too_large`). Each pool has a byte quota on the server (`507 quota_exceeded`).
 - **Reads and writes.** `GET /v1/pools/{id}/files?dir=` lists one level. `GET`, `PUT` and `DELETE`
   on `/v1/pools/{id}/files/{path}` read, write and remove one file. A `PUT` answers `201` when it
   writes, and `409` when the path already holds a file. A `GET` carries the header
@@ -290,8 +293,9 @@ what they ask for. It opens nothing and checks only who may write. The server's 
   - the device is in the pool and not removed;
   - the signature verifies under the device's current key.
 
-  The chain entries inside an accepted segment are applied to the server's view of the members.
-  Anyone may relay a segment. A device deletes only its own feed's files. The owner may delete any
+  The chain entries inside an accepted segment are applied to the server's view of the members,
+  under the server's authority rules (see [protocol.md](protocol.md#enforcement)). An entry that
+  fails them changes nothing, and the segment is still stored. Anyone may relay a segment. A device deletes only its own feed's files. The owner may delete any
   feed, and deleting the pool is the owner's call.
 - **Removal.** A removed device's session gets `410 device_removed` with the signed removal entry.
   The client drops the pool only when that entry verifies against the chain the device already holds
@@ -533,7 +537,8 @@ member takes the route the pool uses (see [integration.md](integration.md#3-new-
   default. The mailbox takes the four files of one pairing, each written once and sealed under the QR
   secret. The hello comes first and opens the offer. It needs the owner token the new device keeps. The
   other files need a live hello. `DELETE /v1/offers/{offerId}` ends the offer. The server keeps an
-  offer for the pairing window, 15 minutes.
+  offer for the pairing window, 15 minutes. A file not yet written reads as `404`. An offer that
+  ended reads as `410 offer_gone`.
 - **Folder.** `openOffer` writes the hello into each folder the constructor lists as `joinFolders`. A
   member that the folder reaches answers there, and writes the same four files. A folder offer lasts 15
   minutes too. Each member refuses a hello whose `createdAtMs` is older than that. The new device deletes
@@ -563,7 +568,7 @@ with them. A folder the device reached with its own login stays with the device 
 folder route, so the person does not retype credentials. The library keeps the route descriptors with
 the pool's keys and opens each route on every start.
 
-An invite that never completes lapses after the 15-minute window, and the owner removes it. A device that
+An invite that never completes lapses on a folder route after the 15-minute window, and the owner removes it. The server does not lapse an invite. A device that
 has written any segment is proven and never lapses; its own member record is one such segment.
 
 ## Compaction by generation
@@ -626,7 +631,7 @@ holds.
 it through the same route. The route is the server (the default), a folder descriptor, or the peers route.
 Nothing is wiped and no member key is used until the wait has passed.
 
-The wait is 72 hours. It runs on a clock the route provides, never on the recovering device's clock. A
+The wait is 72 hours, fixed in the client. The server enforces none. It runs on a clock the route provides, never on the recovering device's clock. A
 recovery completes in one of two ways.
 
 - **A member countersigns.** An active member signs `chainRecoverAttestMessage` over the recovery's

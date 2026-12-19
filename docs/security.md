@@ -29,7 +29,7 @@ listed below. None of them can forge data, keys or members.
 | Network observer | See that a device talks to a route, sizes, timing | Read or change anything (TLS) |
 | Stolen server database | Public keys, sealed feed segments, wraps, recovery files, sealed offer files, kit packages, device rows, hashed session tokens, activity days, counts | Open anything. No password hash or verifier exists to guess against. Kit packages are sealed under keys from the 256 random bits of the words |
 | Server operator | Delete pools, withhold or replay old files, refuse service, see metadata, refuse a device's sign-in | Read data, forge a segment or chain entry, add a member that devices accept, remove a device (a removal needs a removal entry the device can verify), step into an offer without its secret |
-| Someone who sees the offer QR in its 10 minutes | Read the hello (the new device's name and platform). Race the real member to answer, with a pool of their own | Read the member's pool. The confirmation digits and keywords differ on the two screens (see Controls) |
+| Someone who sees the offer QR in its 15 minutes | Read the hello (the new device's name and platform). Race the real member to answer, with a pool of their own | Read the member's pool. The confirmation digits and keywords differ on the two screens (see Controls) |
 | Removed device | Keep every record and key it already had | Sign in again (refused at once), write a segment (the writer check finds no current key), read anything written after the removal's rotation lands |
 | Removed device plus server operator | Keep reading what it already held. Mint a next epoch, or re-admit itself: the chain refuses a rotate or an add by a device that is not active | Read writes sealed after the removal's rotation lands, or any epoch the chain does not carry. If the remover went offline mid-rotation, new writes are held, not sealed under the old key (see Withholding) |
 | Holder of the recovery kit | Sign in as the kit, read the pool, and join it. The kit writes only `recover/` and `clock/` files, so it cannot write a feed | Nothing less: treat the kit like the data itself |
@@ -62,12 +62,24 @@ Write checks the server runs:
 - Feed files of another device may be deleted only by the owner. A device may delete its own feed.
 - A recovery start or complete must be signed by the kit. The server applies it only after the
   signature checks.
+- A chain entry in a stored segment changes the server's rows only when its actor is a device that
+  is not removed (the kit, for recover-start and recover-complete alone). Only the owner's `owner`,
+  `kit` and `remove` of another device apply. A device may remove itself, any member's `add`
+  applies, and a `rekey` changes the actor's own keys. A refused entry changes nothing, and the
+  segment is still stored: devices judge the chain.
+- `POST /v1/feed-pools` applies the `entries` it carries by the same rules. The registering device
+  must then be a member with the keys it sent, else `403 device_not_member`. A stranger who holds
+  only the genesis entry cannot register.
 - The kit session writes only `recover/` and `clock/` files. It deletes only `clock/` files.
 - Writes are checked again inside the write transaction, so a device removed while its request
   waited for the lock cannot write.
 
 Chain entries that the server reads update its device rows. These rows decide who may write.
 They do not decide membership. Devices judge membership from the chain they verify themselves.
+A member cannot, through a server route, make the server accept a new owner, a new kit or the
+removal of another device. Only the owner's signed entry does. A member can add a device, rekey
+itself, remove itself, relay another device's signed segment and write the shared paths. The server
+holds none of these as proof of membership.
 
 ## Controls
 
@@ -202,16 +214,15 @@ They do not decide membership. Devices judge membership from the chain they veri
   with `confirmRecoveryKit()`. Until then the pool cannot be recovered at all.
 - The recovery kit is the pool's root credential. It reads every epoch from the floor up, adds a
   device after the wait, and replaces itself. Its controls, in order:
-  1. The wait. The server's `KODSYNC_RECOVERY_WAIT_HOURS` (default 72) sets the value members see.
-     Clients refuse a complete under 72 hours, whatever the server says. The server logs a warning at
-     startup when the setting is below 72.
+  1. The wait. It is 72 hours, fixed in the client and measured on the route's store clock
+     (`x-kodsync-written-ms` on a server route). The server enforces no wait. Clients refuse a
+     complete under 72 hours.
   2. Veto. Any active member who syncs within the wait refuses the recovery. The pool then waits
      for a kit that replaces the refused one.
   3. Alert. Each sync shows every open recovery to every member. The server sends no push notice.
      An app should surface an open recovery as soon as it can. A member that stays offline for the
      whole wait gets no warning.
-  4. Client minimum. The 72-hour floor holds on every device. A lowered server setting cannot shorten
-     a recovery that a current client would accept.
+  4. Client minimum. The 72-hour wait holds on every device. No server setting changes it.
   5. Replacement. A new kit cancels any recovery the old kit left open. Only the owner may replace
      the kit, spent or not. A member cannot take the kit slot after a veto or a completed recovery.
      That would let it recover a device of its own and become owner.
@@ -253,20 +264,15 @@ They do not decide membership. Devices judge membership from the chain they veri
 - Joining stores the new keys before erasing old data. It finishes an interrupted erase before
   anything else syncs.
 - Load shedding on the server: live challenges and offers are capped per source (IPv6: per /48) and
-  in all. Requests past `KODSYNC_MAX_CONCURRENCY` in flight are refused at once. Live change streams
-  are capped (`KODSYNC_MAX_STREAMS_PER_DEVICE`, `KODSYNC_MAX_STREAMS_PER_POOL`, `KODSYNC_MAX_STREAMS`).
+  in all. Requests past `KODSYNC_MAX_CONCURRENCY` in flight are refused at once.
   Expiry sweeps delete in short batches.
 - Several server processes on one Postgres database share their state through the database alone.
-  Their `NOTIFY` messages hold a pool id and a counter, never content. The database URL carries the
+  The database URL carries the
   database password, and sqlx encrypts the connection only as the URL asks. Set `sslmode=require`
   (or stricter) whenever the database is not on the same host. `verify-ca` and `verify-full` check the
   certificate against the Mozilla root set. A private CA needs `sslrootcert=<pem file>` added to the
   URL. The bundled Postgres container serves no TLS, so `sslmode=require` fails there. Keep that
   container on the private compose network.
-- The server's `/v1/pools/{poolId}/events` route serves a counter-only live stream. A stream closes
-  when its device is removed, its pool is deleted or its session expires. A removed device's next
-  reconnect is refused. The stream opens with the session token alone, as a pull does, so it reveals
-  nothing a pull would not. The package does not open this stream.
 - Rate limits key IPv6 clients by /64. The intake layer reads a request body before the limits check,
   so a refused request has already cost its body, within the budget below. It refuses a body that
   declares more than the route takes. It reads the rest as it arrives, within a per-site memory
@@ -287,7 +293,7 @@ They do not decide membership. Devices judge membership from the chain they veri
   buckets by HMAC-SHA512 of the address under a random secret in `server_secrets`. The `source`
   columns of challenges, offers and presences hold those keys, so a database copy reveals no address
   without that secret. The secret is as sensitive as the database, so keep backups private.
-- Offers expire after 10 minutes and work once. Invites after 15 minutes.
+- Offers on the server expire after 15 minutes and work once. The server holds no invite expiry.
 - A folder invite that never writes a segment is lapsed 15 minutes after the segment that carries its
   add entry was received, by the provider's file time. Readers leave a lapsed invite out of the
   check that a rotation has passed, which drops epoch keys. The owner then writes a signed remove entry for it, which

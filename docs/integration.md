@@ -366,7 +366,7 @@ Recovery is two steps, with a wait between them. Unlike a join, the recovering d
 2. `completeRecovery(poolId: ..., words: ..., adapter: ..., route: ...)` after `completesAt`, with the words again: the library keeps none. It wipes this device's data, joins the pool and makes this device the owner. It returns a `PoolMembership`. Show its `keyword` and ask the person to compare it with a device they trust, or with the kit they wrote down. Then `sync`. Before `completesAt` it throws `KodsyncException` with code `recovery_waiting`. Calling it again is safe. A peers-only pool also needs a member to countersign the recovery first.
 3. The words just used are spent: they recover nothing more. `completeRecovery` has already drawn new words. Show `pendingRecoveryKit()` once, then call `confirmRecoveryKit()` after the person has written them down. Until then the pool cannot be recovered, and `status()` reports `recoveryKitSpent`.
 
-The wait is measured on the route's clock: the server's write time for a server route, the folder provider's time for a folder route. It is never the device's clock. The server sets the wait with `KODSYNC_RECOVERY_WAIT_HOURS` (72 hours by default). No `Kodsync` option changes it. A test server that completes recoveries at once is driven by moving `FakeServer`'s clock with `advanceClock`.
+The wait is measured on the route's clock: the server's write time for a server route, the folder provider's time for a folder route. It is never the device's clock. The wait is 72 hours, fixed in the library. The server enforces none, and no `Kodsync` option changes it. A test server that completes recoveries at once is driven by moving `FakeServer`'s clock with `advanceClock`.
 
 A member sees an open attempt in `status()` (`recoveryAttempt`) and in each `SyncReport`. A member never starts one itself, so an attempt there is a use of the kit: show it loudly with two actions. `vetoRecovery(deviceId)` refuses the device; `vetoRecoveryAndReplaceKit(deviceId)` refuses it and makes the new kit's words in one call, returning the new `RecoveryKit` to show once. Call `confirmRecoveryKit()` after the person has the words; until then the vetoed kit stays in place. Until a new kit is in place no recovery starts.
 
@@ -406,14 +406,13 @@ A start is contested only when another device's write lands on the route between
 | `IntegrityException` | "Data from the server did not check out. Nothing was changed. Try again, and contact support if it keeps happening." Log the message; never the data. |
 | `IntegrityException` with "blob chunk N is missing" | The file is gone or incomplete. Show that the attachment cannot be opened. |
 | `SyncApiException` `rate_limited` (429) | "Too many tries. Wait `details['retryAfter']` seconds." |
-| `SyncApiException` `quota_exceeded` (507) | "The pool is full." Show `details['limit']`. |
+| `SyncApiException` `quota_exceeded` (507) | "The pool is full." Show `details['limit']`. The library treats any status other than 400, 403, 409 and 413 as the server route being unavailable for that sync, so a 507 stops the push to that route and the sync reports the route. Other routes still sync. |
 | `pool_not_found` | "This pool no longer exists on the server." |
-| `invite_expired` | "The invitation timed out. Start again." |
 | `SyncApiException` `entitlement_required` (403) | Only from `createPool`. Show the paywall. If the person already paid, the backend's token was refused: retry once, then report it. |
 | `SyncApiException` `pool_creation_closed` (403) | Only from `createPool`, on a server that is not open to pool creation. Not a paywall: report it as a server setup problem. |
 | `SyncApiException` `protocol_retired` (426) | "Your pool uses a retired format." Read only; offer a backup. |
 | `SyncApiException` `protocol_unsupported` | Mapped to `IncompatibleProtocolException`. |
-| `SyncApiException` `body_too_large` or `chunk_too_large` (413) | A request is too big. Log which collection or blob. A chunk too large is a bug in the package; log it. |
+| `SyncApiException` `body_too_large` or `file_too_large` (413) | A request or file is too big for the server (a JSON body over 1 MiB, a file over 8 MiB). The library refuses that one file and goes on. Log which collection or blob. A file too large is a bug in the package; log it. |
 | `SyncReport.oversized` not empty | A record is too big to sync (a sealed record is at most 256 KiB). Log which collection; the app should keep records under 256 KiB sealed. |
 | `SyncApiException` `server_busy` (503) | "The sync server is busy. Trying again shortly." Retry after `details['retryAfter']`. |
 | `ImpostorOfferException` (an `InvalidCodeException`) from `approveOffer` | "This QR belongs to a device pretending to be one of yours. Do not add it." |
@@ -630,6 +629,6 @@ Order of work, any app:
 
 Limits that shape the adapter:
 
-- A sealed record is at most 256 KiB, a push at most 200 records, and the server's byte and record quotas apply to the pool.
+- A sealed record is at most 256 KiB, a push at most 200 records, and the server's byte quota applies to the pool.
 - A record is one row. Rows that only make sense together (a parent and its link rows) go in one body.
 - Ordering across collections is not guaranteed. `applyRemote` must accept a child before its parent.
