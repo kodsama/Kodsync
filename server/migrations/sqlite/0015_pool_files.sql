@@ -9,3 +9,13 @@ CREATE TABLE pool_files (
     written_ms INTEGER NOT NULL,
     PRIMARY KEY (pool_id, path)
 ) STRICT, WITHOUT ROWID;
+
+-- The signed entry that removed each device, as the feeds carried it. A
+-- removed device that signs in gets it back, so it can prove the removal to
+-- itself before it drops the pool's keys.
+CREATE TABLE removals (
+    pool_id TEXT NOT NULL REFERENCES pools (id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL,
+    entry BLOB NOT NULL,
+    PRIMARY KEY (pool_id, device_id)
+) STRICT, WITHOUT ROWID;

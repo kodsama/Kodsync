@@ -128,6 +128,15 @@ extension _FolderPools on Kodsync {
           ? await _syncPeer(adapter)
           : await _syncFolder(adapter);
       await store.catchUp(self: _dev.id);
+    } on RemovalClaim catch (claim) {
+      if (!await _provesRemoval(claim.entry)) {
+        throw const IntegrityException(
+          'a server reports this device removed, but no removal in the '
+          'chain proves it; the pool keys are kept',
+        );
+      }
+      await _forget();
+      throw const DeviceRemovedException();
     } finally {
       store.syncing = false;
     }
@@ -139,6 +148,46 @@ extension _FolderPools on Kodsync {
     return report.withRoutes([
       for (final r in routes) RouteOutcome(r.route, error: r.error),
     ]);
+  }
+
+  /// A session on [origin] for pool [poolId]: this device's own, or during a
+  /// recovery the [kit]'s until the recovery lets this device in.
+  Future<SessionGrant> _serverSession(
+    Uri origin,
+    String poolId,
+    SignKey? kit,
+  ) async {
+    if (kit == null) return _openSessionAs(origin, poolId, _dev);
+    try {
+      return await _openSessionAs(origin, poolId, _dev);
+    } on SyncApiException catch (e) {
+      if (e.code != 'signature_invalid') rethrow;
+      return _openSessionFor(origin, poolId, kKitDevice, kit);
+    }
+  }
+
+  /// Whether [raw] is a removal of this device, signed by a member of the
+  /// chain this device verified.
+  Future<bool> _provesRemoval(Uint8List? raw) async {
+    if (raw == null) return false;
+    final p = _requirePool;
+    final ChainEntry entry;
+    try {
+      entry = ChainEntry.parse(raw);
+      if (entry.kind != ChainKind.remove ||
+          ChainBody.parse(entry.kind, entry.payload).deviceId != _dev.id) {
+        return false;
+      }
+    } on FormatException {
+      return false;
+    }
+    final actor = p.chain.devices[entry.actor];
+    return actor != null &&
+        await entry.verify(
+          app: config.appId,
+          poolId: p.keys.poolId,
+          actorSignPub: actor.signPub,
+        );
   }
 
   /// The files of pool [poolId] as the feed engine sees them: this device's
@@ -167,16 +216,7 @@ extension _FolderPools on Kodsync {
               _apiFor(origin),
               poolId,
               () async =>
-                  (kit == null
-                          ? await _openSessionAs(origin, poolId, _dev)
-                          : await _openSessionFor(
-                              origin,
-                              poolId,
-                              kKitDevice,
-                              kit,
-                            ))
-                      .session
-                      .token,
+                  (await _serverSession(origin, poolId, kit)).session.token,
             ),
           ),
         );
@@ -604,6 +644,7 @@ extension _FolderPools on Kodsync {
               random: _random,
               wait: kRecoveryMinWait,
             ),
+      recoveryContested: asPeer ? null : folderWritesAfterStart(store),
     );
     final lapsed = await _lapsedFolderInvites(folder, view);
     final settled = await _settleFolderView(view, poolId, bytes, lapsed);
@@ -697,7 +738,8 @@ extension _FolderPools on Kodsync {
       bytes: p.folderBytes,
       members: [
         for (final id in chain.members.keys.toList()..sort())
-          _folderMember(id, chain.members[id]!, owner: chain.owner),
+          if (chain.members[id]!.active)
+            _folderMember(id, chain.members[id]!, owner: chain.owner),
       ],
       recoveryAttempt: await _folderRecoveryAttempt(folder, chain),
       singleActiveDevice:
@@ -833,12 +875,17 @@ extension _FolderPools on Kodsync {
   /// offer secret. Nothing is written.
   Future<OfferPreview> _readFolderOffer(OfferKeys keys) async {
     final p = _requirePool;
+    final store = _requireFolder.store;
     final read = await readFolderHello(
-      folder: _requireFolder.store,
+      folder: store,
       keys: keys,
       app: config.appId,
       now: DateTime.fromMillisecondsSinceEpoch(_nowMs),
     );
+    // A member answered already: only it may welcome the device.
+    if (await store.read(answerPath(keys.offerId)) != null) {
+      throw const OfferTakenException();
+    }
     return OfferPreview(
       hello: read.hello,
       helloBlob: read.blob,
@@ -1146,6 +1193,9 @@ extension _FolderPools on Kodsync {
     await _persistPool();
     await _finishWipe(adapter);
     await _writeOwnFolderMember();
+    // The new member reads the pool now, so the app has its data when the
+    // join returns.
+    await _syncPool(adapter);
   }
 
   /// The record heads this device last applied, by record id, kept in the
@@ -2361,6 +2411,9 @@ extension _FolderPools on Kodsync {
     if (naming == null || !held.containsKey(after.chain.epoch)) {
       throw const IntegrityException('recovery wraps are incomplete');
     }
+    // Admitted: from here this device writes as itself, not as the kit.
+    final store = folder.store;
+    if (store is PoolStore) store.renewSessions();
     _folder = folder;
     final keys = PoolKeys(
       app: config.appId,

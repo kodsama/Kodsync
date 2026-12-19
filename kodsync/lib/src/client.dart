@@ -2212,7 +2212,12 @@ class Kodsync {
   }) => _exclusive(() async {
     final p = _pool;
     if (p == null) throw const NotInPoolException();
-    await _leaveFolderPool();
+    try {
+      await _leaveFolderPool();
+    } on RemovalClaim {
+      // A server refuses a device once its own removal is stored: the leave
+      // is done.
+    }
     await _forget();
     if (wipeLocalData) await runAppCallback(() => adapter.wipe());
   });

@@ -800,6 +800,7 @@ Future<FeedView> readFeeds({
   required Iterable<Uint8List> segments,
   required FeedArchive archive,
   RecoveryElapsed? recoveryElapsed,
+  RecoveryContested? recoveryContested,
   Iterable<Uint8List> loose = const [],
   Map<String, List<int>> changedSegments = const {},
   Iterable<FolderRefusal> listingRefusals = const [],
@@ -848,12 +849,13 @@ Future<FeedView> readFeeds({
     app: app,
     poolId: poolId,
     recoveryElapsed: recoveryElapsed,
-    contestedStarts: await _contestedStarts(
-      chainRaw,
-      parsed,
-      members,
-      verdicts,
-    ),
+    // A store whose clock measures the wait also orders the writes on it, so
+    // [recoveryContested] says which starts a member wrote past. Without one,
+    // segments of different devices have no order, and any member segment
+    // contests a start no segment holds.
+    contestedStarts: recoveryContested == null
+        ? await _contestedStarts(chainRaw, parsed, members, verdicts)
+        : await _contestedByClock(chainRaw, recoveryContested),
     raw: chainRaw,
   );
 
@@ -1113,6 +1115,31 @@ Future<Set<String>> _contestedStarts(
   }
   return contested;
 }
+
+/// The b64u hashes of the recover-start entries [contested] says a member
+/// wrote past.
+Future<Set<String>> _contestedByClock(
+  List<Uint8List> chainRaw,
+  RecoveryContested contested,
+) async {
+  final out = <String>{};
+  for (final raw in chainRaw) {
+    final ChainEntry entry;
+    try {
+      entry = ChainEntry.parse(raw);
+    } on FormatException {
+      continue;
+    }
+    if (entry.kind != ChainKind.recoverStart) continue;
+    final hash = await entry.hash();
+    if (await contested(hash)) out.add(b64u(hash));
+  }
+  return out;
+}
+
+/// Whether a member wrote past the recover-start entry with hash [startHash],
+/// by the clock of the store the feeds are on.
+typedef RecoveryContested = Future<bool> Function(Uint8List startHash);
 
 /// Whether a recovery opened by the recover-start entry with hash [startHash]
 /// has waited long enough on a clock outside the chain. A folder pool passes

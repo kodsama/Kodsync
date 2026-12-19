@@ -5,6 +5,7 @@ import 'feed_archive.dart';
 import 'feed_writer.dart' show segmentPath, segmentSeqOf;
 import 'folder_store.dart';
 import 'models.dart';
+import 'server_store.dart';
 
 /// One route of a pool, opened for this session: where the pool's files live
 /// off the device. [error] is the first failure seen on it since [reset].
@@ -156,6 +157,13 @@ class PoolStore implements FolderStore {
       if (ms != null) return ms;
     }
     return _local(path) ? replica.modifiedMs(path) : null;
+  }
+
+  /// Signs in again to each server route on its next call.
+  void renewSessions() {
+    for (final r in routes) {
+      if (r.store case final ServerStore s) s.renewSession();
+    }
   }
 
   /// Whether some route measures time for a recovery wait. A pool with

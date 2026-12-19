@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'api.dart';
+import 'codec.dart';
 import 'errors.dart';
 import 'folder_store.dart';
 
@@ -31,6 +32,10 @@ class ServerStore implements FolderStore {
 
   static bool _offer(String path) => path.startsWith('offers/');
 
+  /// Signs in again on the next call: after a recovery completes, the device
+  /// signs in as itself instead of as the kit.
+  void renewSession() => _token = null;
+
   Future<T> _authed<T>(Future<T> Function(String token) call) async {
     try {
       try {
@@ -41,6 +46,10 @@ class ServerStore implements FolderStore {
         return await call(_token!);
       }
     } on SyncApiException catch (e) {
+      if (e.code == 'device_removed') {
+        final removal = e.details['removal'];
+        throw RemovalClaim(removal is String ? unb64u(removal) : null);
+      }
       if (const {400, 403, 409, 413}.contains(e.status)) rethrow;
       throw RouteUnavailableException('the server refused: ${e.message}');
     } on KodsyncException {
@@ -75,6 +84,16 @@ class ServerStore implements FolderStore {
   Future<int?> modifiedMs(String path) async => _offer(path)
       ? null
       : (await _authed((t) => _api.getFile(_poolId, path, t)))?.writtenMs;
+}
+
+/// A server says this device was removed from the pool. [entry] is the
+/// removal it holds, which the device checks against the chain it verified
+/// before it drops the pool: a server alone cannot remove a device.
+class RemovalClaim extends KodsyncException {
+  const RemovalClaim(this.entry)
+    : super('the server says this device was removed', code: 'device_removed');
+
+  final Uint8List? entry;
 }
 
 /// An offer's files on a server's offer mailbox, for a device in no pool:

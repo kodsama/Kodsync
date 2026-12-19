@@ -26,18 +26,22 @@ Future<PoolMembership> recoverPool(
 }
 
 class Env {
-  Env(this.server, [this.client, this.realClock = false]);
+  Env(this.server, [this.client, this.realClock = false, this.advance]);
 
   final Uri server;
   final http.Client? client;
 
-  /// A real server stamps receipts with its own clock, so a recovery started
-  /// in a test cannot pass the 72 hour wait; only the fake server's clock can.
+  /// A real server stamps files with its own clock, so a recovery started in
+  /// a test cannot pass the 72 hour wait; only the fake server's clock can.
   final bool realClock;
+
+  /// Moves the fake server's clock, where the test has one.
+  final void Function(Duration by)? advance;
 }
 
-/// Recovers as [recoverPool] does, or, on a [Env.realClock] server, checks
-/// that the device refuses to finish before the wait and returns null.
+/// Recovers as a device that lost the others does, once the wait passed on
+/// the fake server's clock, or, on a [Env.realClock] server, checks that the
+/// device refuses to finish before the wait and returns null.
 Future<PoolMembership?> recoverOrRefuse(
   Env env,
   Kodsync sync, {
@@ -45,17 +49,23 @@ Future<PoolMembership?> recoverOrRefuse(
   required String words,
   required SyncAdapter adapter,
 }) async {
-  if (!env.realClock) {
-    return recoverPool(sync, poolId: poolId, words: words, adapter: adapter);
-  }
   await sync.recover(poolId: poolId, words: words);
+  if (!env.realClock) {
+    // The wait is read on the server's clock, as the server stamps files.
+    env.advance?.call(const Duration(hours: 73));
+    return sync.completeRecovery(
+      poolId: poolId,
+      words: words,
+      adapter: adapter,
+    );
+  }
   await expectLater(
     sync.completeRecovery(poolId: poolId, words: words, adapter: adapter),
     throwsA(
-      isA<IntegrityException>().having(
+      isA<KodsyncException>().having(
         (e) => e.message,
         'message',
-        contains('before its wait has passed'),
+        contains('recovery wait has not passed'),
       ),
     ),
   );
@@ -89,12 +99,21 @@ Future<void> dropStoredKit(SecretStore secrets) async {
 }
 
 class TestDevice {
-  TestDevice._(this.sync, this.adapter, this.secrets, this.state);
+  TestDevice._(
+    this.sync,
+    this.adapter,
+    this.secrets,
+    this.state,
+    this.deviceFolder,
+  );
 
   final Kodsync sync;
   final MemoryAdapter adapter;
   final SecretStore secrets;
   final MemorySyncStateStore state;
+
+  /// The device's replica, kept across a restart.
+  final FolderMode deviceFolder;
 
   static Future<TestDevice> create(
     Env env,
@@ -111,6 +130,10 @@ class TestDevice {
   }) async {
     final store = secrets ?? MemorySecretStore();
     final state = MemorySyncStateStore();
+    // Every pool keeps a replica on the device.
+    final replica =
+        deviceFolder ??
+        FolderMode(store: MemoryFolderStore(), archive: MemoryFeedArchive());
     final sync = Kodsync(
       config: SyncConfig(
         appId: app,
@@ -127,10 +150,7 @@ class TestDevice {
       sleep: sleep,
       clock: clock,
       random: random,
-      // Every pool keeps a replica on the device.
-      deviceFolder:
-          deviceFolder ??
-          FolderMode(store: MemoryFolderStore(), archive: MemoryFeedArchive()),
+      deviceFolder: replica,
       openFolder: openFolder,
       joinFolders: joinFolders,
       // No address by default, so a hosted test opens no listener; a direct
@@ -138,7 +158,7 @@ class TestDevice {
       peerHosts: () async => peerHosts,
     );
     await sync.open();
-    final d = TestDevice._(sync, MemoryAdapter(), store, state);
+    final d = TestDevice._(sync, MemoryAdapter(), store, state, replica);
     d.adapter.deviceId = sync.device.id;
     return d;
   }
@@ -157,9 +177,10 @@ class TestDevice {
       state: state,
       httpClient: env.client,
       sleep: (_) async {},
+      deviceFolder: deviceFolder,
     );
     await again.open();
-    final d = TestDevice._(again, adapter, secrets, state);
+    final d = TestDevice._(again, adapter, secrets, state, deviceFolder);
     return d;
   }
 
@@ -738,7 +759,7 @@ void defineScenarios(Future<Env> Function() makeEnv) {
     await expectLater(
       a.sync.deletePool(),
       throwsA(
-        isA<SyncApiException>().having((e) => e.code, 'code', 'not_permitted'),
+        isA<KodsyncException>().having((e) => e.code, 'code', 'not_permitted'),
       ),
     );
     expect(a.sync.pool, isNotNull);

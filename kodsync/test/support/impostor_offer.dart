@@ -40,7 +40,7 @@ Future<String> postImpostorOffer({
     poolId: null,
     poolKeyword: null,
     hasData: false,
-    createdAtMs: 1,
+    createdAtMs: DateTime.now().millisecondsSinceEpoch,
     commit: await offerCommit(randomBytes(random, kOfferNonceBytes)),
   );
   await SyncApi(server, client: client).putOfferFile(

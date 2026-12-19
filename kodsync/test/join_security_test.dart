@@ -204,7 +204,7 @@ void main() {
           memberId: a.sync.device.id,
           random: Random(4),
         );
-        server.offers[offer.offerId]!..files['answer'] = (forged);
+        server.offers[offer.offerId]!.files['answer'] = forged;
         await expectLater(
           b.sync.waitForWelcome(offer),
           throwsA(isA<IntegrityException>()),

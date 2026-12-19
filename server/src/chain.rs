@@ -789,24 +789,13 @@ pub async fn removal_entry(
     pool_id: &str,
     device_id: &str,
 ) -> Result<Option<Vec<u8>>, ApiError> {
-    let rows: Vec<(Vec<u8>,)> = sqlx::query_as(
-        "SELECT raw FROM chain_entries WHERE pool_id = $1 AND kind = $2 ORDER BY seq",
+    Ok(sqlx::query_scalar(
+        "SELECT entry FROM removals WHERE pool_id = $1 AND device_id = $2",
     )
     .bind(pool_id)
-    .bind(Kind::Remove as i64)
-    .fetch_all(conn)
-    .await?;
-    for (raw,) in rows {
-        let entry = Entry::parse(&raw).map_err(invalid_entry)?;
-        if payload_of(&entry)?
-            == (Payload::Remove {
-                device_id: device_id.to_owned(),
-            })
-        {
-            return Ok(Some(raw));
-        }
-    }
-    Ok(None)
+    .bind(device_id)
+    .fetch_optional(conn)
+    .await?)
 }
 
 /// Whether the chain admits [device_id] and holds no remove for it since. The

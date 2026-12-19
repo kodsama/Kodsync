@@ -17,7 +17,12 @@ void main() {
   group('against an in-memory server', () {
     defineScenarios(() async {
       final server = FakeServer();
-      return Env(Uri.parse('https://sync.test'), server.client);
+      return Env(
+        Uri.parse('https://sync.test'),
+        server.client,
+        false,
+        server.advanceClock,
+      );
     });
   });
 
@@ -141,7 +146,7 @@ void main() {
         poolId: poolId,
         poolKeyword: poolId == null ? null : 'some words',
         hasData: false,
-        createdAtMs: 1,
+        createdAtMs: DateTime.now().millisecondsSinceEpoch,
         commit: Uint8List(kHashBytes),
       );
       await SyncApi(env.server, client: env.client).putOfferFile(

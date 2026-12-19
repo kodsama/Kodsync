@@ -48,6 +48,9 @@ class FakePool {
   /// Recovery kit packages, by kit id.
   final Map<String, Uint8List> kits = {};
 
+  /// The entry that removed each device, as the feeds carried it.
+  final Map<String, Uint8List> removals = {};
+
   int get bytes => files.values.fold(0, (n, f) => n + f.bytes.length);
 }
 
@@ -161,9 +164,16 @@ class FakeServer {
     headers: {'content-type': 'application/json'},
   );
 
-  http.Response _err(int status, String code) => _json(status, {
-    'error': {'code': code, 'message': code},
-  });
+  http.Response _err(int status, String code, [J extra = const {}]) =>
+      _json(status, {
+        'error': {'code': code, 'message': code, ...extra},
+      });
+
+  /// The `device_removed` answer, carrying the removal entry the fake holds.
+  http.Response _removed(FakePool pool, String deviceId) {
+    final raw = pool.removals[deviceId];
+    return _err(410, 'device_removed', {if (raw != null) 'removal': b64u(raw)});
+  }
 
   http.Response _meta() => _json(200, {
     'server': 'kodsync',
@@ -233,8 +243,9 @@ class FakeServer {
     if (method == 'GET' && path == '/healthz') return http.Response('ok', 200);
     final rendezvous = m('/v1/rendezvous/([^/]+)');
     if (rendezvous != null) return _rendezvous(method, rendezvous[1]!, body());
-    if (method == 'POST' && path == '/v1/feed-pools')
+    if (method == 'POST' && path == '/v1/feed-pools') {
       return _createPool(body());
+    }
     if (method == 'POST' && path == '/v1/sessions') return _session(body());
     final kit = m('/v1/kits/([^/]+)');
     if (kit != null && method == 'GET') return _getKit(kit[1]!);
@@ -262,7 +273,7 @@ class FakeServer {
     if (pool == null) return _err(404, 'pool_not_found');
     final device = pool.devices[who.device];
     if (device == null || device.status == 'removed') {
-      return _err(410, 'device_removed');
+      return _removed(pool, who.device);
     }
     if (list != null && method == 'GET') {
       final dir = r.url.queryParameters['dir'] ?? '';
@@ -299,6 +310,10 @@ class FakeServer {
           final refused = await _checkSegment(pool, filePath, r.bodyBytes);
           if (refused != null) return refused;
         }
+        if (root == 'recover' &&
+            (filePath.endsWith('.start') || filePath.endsWith('.complete'))) {
+          await _apply(pool, r.bodyBytes);
+        }
         if (pool.bytes + r.bodyBytes.length > _poolBytes) {
           return _err(413, 'pool_quota');
         }
@@ -306,7 +321,10 @@ class FakeServer {
         return http.Response('', 201);
       case 'DELETE':
         final parts = filePath.split('/');
-        if ((root == 'feeds' && parts.length > 1 && parts[1] != device.id) ||
+        if ((root == 'feeds' &&
+                parts.length > 1 &&
+                parts[1] != device.id &&
+                pool.owner != device.id) ||
             (device.id == kKitDevice && root != 'clock')) {
           return _err(403, 'not_permitted');
         }
@@ -403,9 +421,8 @@ class FakeServer {
     if (!await _verify(body, pool, d.id, d.signPub)) {
       return _err(401, 'signature_invalid');
     }
-    if (d.status == 'removed' || d.status == 'recovering') {
-      return _err(410, 'device_removed');
-    }
+    if (d.status == 'removed') return _removed(pool, d.id);
+    if (d.status == 'recovering') return _err(401, 'signature_invalid');
     d.status = 'active';
     return _json(200, {
       'session': _issue(pool.id, d.id),
@@ -538,6 +555,7 @@ class FakeServer {
         if (d != null && d.status == 'recovering') d.status = 'invited';
       case ChainKind.remove:
         pool.devices[body.deviceId!]?.status = 'removed';
+        pool.removals.putIfAbsent(body.deviceId!, () => raw);
         _tokens.removeWhere(
           (_, t) => t.pool == pool.id && t.device == body.deviceId,
         );

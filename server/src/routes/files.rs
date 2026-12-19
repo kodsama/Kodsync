@@ -161,6 +161,15 @@ pub async fn put(
     if parts[0] == "feeds" {
         check_segment(&mut tx, &pool, &parts, &data).await?;
     }
+    // A recovery's start and complete are kit-signed chain entries kept as
+    // files: the start names the recovering device, the complete lets it in.
+    if parts[0] == "recover"
+        && parts
+            .last()
+            .is_some_and(|n| n.ends_with(".start") || n.ends_with(".complete"))
+    {
+        apply_entry(&mut tx, &pool, &data).await?;
+    }
     let size = data.len() as i64;
     if pool.bytes + size > state.config.pool_bytes {
         return Err(ApiError::pool_quota(state.config.pool_bytes));
@@ -185,8 +194,9 @@ pub async fn put(
     Ok(StatusCode::CREATED)
 }
 
-/// Removes a file, or a folder with everything in it. A feed is removed only
-/// by its own device; other paths by any member.
+/// Removes a file, or a folder with everything in it. A feed is removed by
+/// its own device, or by the owner deleting the pool; other paths by any
+/// member.
 pub async fn delete(
     State(state): State<AppState>,
     auth: Auth,
@@ -194,13 +204,19 @@ pub async fn delete(
 ) -> Result<StatusCode, ApiError> {
     auth.for_pool(&pool_id)?;
     let parts = check_path(&path)?;
-    if parts[0] == "feeds" && parts.get(1).is_some_and(|d| *d != auth.device_id)
-        || auth.device_id == KIT_DEVICE && parts[0] != "clock"
-    {
+    if auth.device_id == KIT_DEVICE && parts[0] != "clock" {
         return Err(chain::not_permitted());
     }
     let mut tx = begin_write(&state, Scope::Pool(&pool_id)).await?;
     auth.recheck(&mut tx).await?;
+    // A device removes its own feed's segments; only the owner, deleting the
+    // pool, removes another's.
+    if parts[0] == "feeds" && parts.get(1).is_some_and(|d| *d != auth.device_id) {
+        let owner = fetch_pool(&mut tx, &pool_id).await?.owner_id;
+        if owner != auth.device_id {
+            return Err(chain::not_permitted());
+        }
+    }
     let prefix = format!("{path}/");
     let freed: i64 = sqlx::query_scalar(
         "SELECT CAST(COALESCE(SUM(length(data)), 0) AS BIGINT) FROM pool_files
@@ -348,6 +364,15 @@ async fn apply_entry(conn: &mut AnyConnection, pool: &PoolRow, raw: &[u8]) -> Re
             .await?;
         }
         Payload::Remove { device_id } => {
+            sqlx::query(
+                "INSERT INTO removals (pool_id, device_id, entry) VALUES ($1, $2, $3)
+                 ON CONFLICT (pool_id, device_id) DO NOTHING",
+            )
+            .bind(&pool.id)
+            .bind(&device_id)
+            .bind(raw)
+            .execute(&mut *conn)
+            .await?;
             sqlx::query(
                 "UPDATE devices SET status = 'removed', removed_on = $1
                  WHERE pool_id = $2 AND id = $3",
