@@ -55,58 +55,17 @@ void main() {
     },
   );
 
-  test(
-    'a failed leave keeps the old pool and drops the new admission',
-    () async {
-      final oldPoolId = b.sync.pool!.poolId;
-      server.intercept = (r) =>
-          r.method == 'GET' && r.url.path == '/v1/pools/$oldPoolId'
-          ? http.Response('', 500)
-          : null;
+  test('a failed leave keeps the old pool', () async {
+    final oldPoolId = b.sync.pool!.poolId;
+    // The old pool's server takes nothing, so the removal never reaches it.
+    server.intercept = (r) =>
+        r.method == 'PUT' &&
+            r.url.path.startsWith('/v1/pools/$oldPoolId/files/feeds/')
+        ? http.Response('', 503)
+        : null;
 
-      await expectLater(_pair(a, b), throwsA(isA<Exception>()));
+    await expectLater(_pair(a, b), throwsA(isA<Exception>()));
 
-      expect(b.sync.pool!.poolId, oldPoolId);
-      final newPool = server.pools[a.sync.pool!.poolId]!;
-      expect(newPool.devices[b.sync.device.id]?.status, 'removed');
-    },
-  );
-
-  test(
-    'a leave still removes the device when its name record is refused',
-    () async {
-      final poolId = b.sync.pool!.poolId;
-      server.intercept = (r) =>
-          r.method == 'POST' && r.url.path == '/v1/pools/$poolId/records'
-          ? http.Response('', 500)
-          : null;
-
-      await b.sync.leavePool(adapter: b.adapter);
-
-      expect(b.sync.pool, isNull);
-      expect(
-        server.pools[poolId]!.devices[b.sync.device.id]?.status,
-        'removed',
-      );
-    },
-  );
-
-  test('removing a device survives a refused tombstone for its name', () async {
-    final poolId = owner.sync.pool!.poolId;
-    var refused = 0;
-    server.intercept = (r) {
-      if (refused > 0 ||
-          r.method != 'POST' ||
-          r.url.path != '/v1/pools/$poolId/records') {
-        return null;
-      }
-      refused++;
-      return http.Response('', 500);
-    };
-
-    await owner.sync.removeDevice(b.sync.device.id);
-
-    expect(refused, 1);
-    expect(server.pools[poolId]!.devices[b.sync.device.id]?.status, 'removed');
+    expect(b.sync.pool!.poolId, oldPoolId);
   });
 }

@@ -738,8 +738,7 @@ extension _FolderPools on Kodsync {
       bytes: p.folderBytes,
       members: [
         for (final id in chain.members.keys.toList()..sort())
-          if (chain.members[id]!.active)
-            _folderMember(id, chain.members[id]!, owner: chain.owner),
+          _folderMember(id, chain.members[id]!, owner: chain.owner),
       ],
       recoveryAttempt: await _folderRecoveryAttempt(folder, chain),
       singleActiveDevice:

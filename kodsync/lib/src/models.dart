@@ -491,7 +491,8 @@ class PoolStatus {
   /// counts the bytes of the folder read this session.
   final int bytes;
 
-  /// Every active and invited device.
+  /// Every device the chain names: active ones, and removed ones with
+  /// [MemberView.status] `removed`.
   final List<MemberView> members;
 
   /// True when this device owns the pool, as the verified chain names it.

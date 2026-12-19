@@ -544,7 +544,7 @@ void defineScenarios(Future<Env> Function() makeEnv) {
     await a.sync.removeDevice(b.sync.device.id);
     final status = await a.sync.status();
     expect(status.rotationDue, isFalse, reason: 'the removal rotated');
-    expect(status.members, hasLength(1));
+    expect(status.members.where((m) => m.status != 'removed'), hasLength(1));
     expect(a.sync.pool!.currentEpoch, 2);
 
     final report = await a.sync.sync(a.adapter);
@@ -625,7 +625,12 @@ void defineScenarios(Future<Env> Function() makeEnv) {
     expect(c.adapter.text('notes', 'n2'), 'two');
     expect(c.adapter.text('notes', 'stale'), isNull);
     final status = await c.sync.status();
-    expect(status.members.every((m) => m.verified), isTrue);
+    expect(
+      status.members
+          .where((m) => m.status != 'removed')
+          .every((m) => m.verified),
+      isTrue,
+    );
   });
 
   test('a new recovery kit replaces the old one', () async {
@@ -702,7 +707,7 @@ void defineScenarios(Future<Env> Function() makeEnv) {
     expect(b.sync.pool, isNull);
     expect(b.adapter.rows, isEmpty);
     final status = await a.sync.status();
-    expect(status.members, hasLength(1));
+    expect(status.members.where((m) => m.status != 'removed'), hasLength(1));
     expect(status.rotationDue, isTrue);
     expect((await a.sync.sync(a.adapter)).rotated, isTrue);
   });
@@ -819,7 +824,10 @@ void defineScenarios(Future<Env> Function() makeEnv) {
       }
       await owner.sync.removeDevice(c.sync.device.id);
       final members = (await owner.sync.status()).members;
-      expect(members.map((m) => m.id), isNot(contains(c.sync.device.id)));
+      expect(
+        members.singleWhere((m) => m.id == c.sync.device.id).status,
+        'removed',
+      );
     },
   );
 
