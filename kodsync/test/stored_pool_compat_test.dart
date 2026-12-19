@@ -4,7 +4,8 @@ import 'package:test/test.dart';
 import 'support/folder_group.dart';
 
 /// A 1.1 library kept one folder or one peer flag in the pool record, not a
-/// list of routes, and kept no server records at all in a hosted pool.
+/// list of routes, and kept no server records at all in a hosted pool. A 1.0
+/// library kept no folder descriptor: the app passed the open folder.
 void main() {
   Future<(FolderGroup, Map<String, Object?>)> oneDevice() async {
     final g = await folderGroup(1);
@@ -45,6 +46,35 @@ void main() {
     await expectLater(
       reopen(g).open(),
       throwsA(isA<FolderRequiredException>()),
+    );
+  });
+
+  test('a 1.0 folder record opens with the folder the app gives, and keeps '
+      'it for later starts', () async {
+    final (g, record) = await oneDevice();
+    final route = (record['routes']! as List<Object?>).single! as Map;
+    final descriptor = route['descriptor']! as Map<String, Object?>;
+    record
+      ..remove('routes')
+      ..['mode'] = 'folder';
+    await writeStoredPoolJson(g.secrets[0], record);
+
+    final first = folderDevice(
+      'owner',
+      1,
+      secrets: g.secrets[0],
+      folder: g.folder,
+      legacyFolder: descriptor,
+    );
+    await first.open();
+    await first.sync(g.ownerAdapter);
+    expect((await first.status()).members, hasLength(1));
+
+    final later = reopen(g);
+    await later.open();
+    expect(
+      (later.pool!.routes.single as FolderPoolRoute).descriptor,
+      descriptor,
     );
   });
 

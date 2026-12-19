@@ -239,8 +239,7 @@ class _BlobPlan {
 /// down its HTTP use of this instance.
 class Kodsync {
   /// [config] names the app and the server. [secrets] keeps the device and pool
-  /// keys, and [state] keeps the verified sync state; both must survive
-  /// restarts. [httpClient] is closed by [close] only when this instance made
+  /// keys and must survive restarts. [httpClient] is closed by [close] only when this instance made
   /// it.
   ///
   /// [deviceFolder] is a folder only this device uses, where it keeps its
@@ -250,8 +249,11 @@ class Kodsync {
   /// of shared folders this device reaches before it is in any pool, such as
   /// the app's iCloud container: a new device writes its offer into each, so
   /// a member of a pool kept there finds it with no network path between the
-  /// two. [open] throws [FolderRequiredException] when the stored pool needs
-  /// storage this instance was not given.
+  /// two. [legacyFolder] is the descriptor of the shared folder of a pool
+  /// stored by 1.0.0, which kept none; it is stored with the pool on the
+  /// first start, so later starts need it no more. [open] throws
+  /// [FolderRequiredException] when the stored pool needs storage this
+  /// instance was not given.
   ///
   /// [directJoin] false keeps a new device from listening for its offer on
   /// its network addresses: an app whose pools have no peers route opens no
@@ -272,6 +274,7 @@ class Kodsync {
     this._deviceFolder,
     this._openFolder,
     this._joinFolders = const [],
+    this._legacyFolder,
     this._directJoin = true,
     DateTime Function()? clock,
     // A test listens on loopback only, where production finds the device's
@@ -310,6 +313,7 @@ class Kodsync {
   final FolderMode? _deviceFolder;
   final OpenFolder? _openFolder;
   final List<Map<String, Object?>> _joinFolders;
+  final Map<String, Object?>? _legacyFolder;
   final bool _directJoin;
   final Future<List<String>> Function()? _peerHosts;
 
@@ -462,7 +466,9 @@ class Kodsync {
       } else if (j['mode'] == 'folder') {
         routes = [
           PoolRoute.folder(
-            descriptor ?? (throw const FolderRequiredException()),
+            descriptor ??
+                _legacyFolder ??
+                (throw const FolderRequiredException()),
           ),
         ];
       } else if (j['poolId'] is String) {
@@ -552,6 +558,9 @@ class Kodsync {
           kemSeed: unb64u(pending['kemSeed']! as String),
         );
       }
+      // An older record is rewritten as routes once, so the descriptor an
+      // app gave for a 1.0 folder pool is kept.
+      if (listed == null) await _persistPool();
     }
   }
 

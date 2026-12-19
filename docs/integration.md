@@ -16,7 +16,6 @@ final sync = Kodsync(
     deviceName: deviceName,                 // 1 to 64 characters, what the person sees on the other device
   ),
   secrets: FlutterSecretStore(),
-  state: DriftSyncStateStore(db),
   deviceFolder: FolderMode(
     store: DirectoryStore('$appSupport/kodsync-device'),
     archive: DirectoryFeedArchive('$appSupport/kodsync-device'),
@@ -105,61 +104,6 @@ class FlutterSecretStore implements SecretStore {
 ```
 
 The library uses `kodsync.<app>.device`, `kodsync.<app>.pool` (a pointer naming slot `a` or `b`), the two slot bodies `kodsync.<app>.pool.a` and `kodsync.<app>.pool.b`, `kodsync.<app>.folder-bases`, `kodsync.<app>.folder-publish`, `kodsync.<app>.admission` and `kodsync.<app>.peer-port`. A slot body holds the pool keys, the route list, the protocol and the verified chain. Do not copy these keys into backups or cloud device transfers. On iOS set the keychain accessibility to `first_unlock_this_device` so keys do not migrate to a new phone.
-
-### SyncStateStore over the app database
-
-The library keeps one cursor and one revision per synced record. A sketch with drift, one common Flutter database; any store works:
-
-```dart
-class SyncRevs extends Table {
-  TextColumn get recordId => text()();
-  IntColumn get rev => integer()();
-  @override
-  Set<Column> get primaryKey => {recordId};
-}
-
-class SyncMeta extends Table {
-  IntColumn get id => integer().withDefault(const Constant(1))();
-  IntColumn get cursor => integer().withDefault(const Constant(0))();
-  @override
-  Set<Column> get primaryKey => {id};
-}
-
-class DriftSyncStateStore implements SyncStateStore {
-  DriftSyncStateStore(this.db);
-  final AppDatabase db;
-
-  @override
-  Future<int> cursor() async =>
-      (await db.select(db.syncMeta).getSingleOrNull())?.cursor ?? 0;
-
-  @override
-  Future<void> setCursor(int seq) => db.into(db.syncMeta).insertOnConflictUpdate(
-    SyncMetaCompanion(id: const Value(1), cursor: Value(seq)),
-  );
-
-  @override
-  Future<int> rev(String recordId) async =>
-      (await (db.select(db.syncRevs)..where((r) => r.recordId.equals(recordId)))
-          .getSingleOrNull())?.rev ?? 0;
-
-  @override
-  Future<void> setRevs(Map<String, int> revs) => db.batch((b) {
-    b.insertAllOnConflictUpdate(db.syncRevs, [
-      for (final e in revs.entries)
-        SyncRevsCompanion(recordId: Value(e.key), rev: Value(e.value)),
-    ]);
-  });
-
-  @override
-  Future<void> clear() async {
-    await db.delete(db.syncRevs).go();
-    await db.delete(db.syncMeta).go();
-  }
-}
-```
-
-Keep the state in the same database as the synced tables, in the same transaction scope where you can. A cursor that moved without its records is lost data; a cursor that did not move is only repeated work.
 
 ## The SyncAdapter
 
@@ -600,6 +544,8 @@ dependencies:
 
 - **Hosted pools are not carried over.** On `open()`, a stored hosted pool is forgotten. Local app data stays. The app makes a new pool with `createPool()` (the default server route) and joins each device by offer. Tell the person that the old pool is gone, and that they set sync up again. Use `directJoin: false` when the app wants no listener.
 - **Folder and peer pools open as before.** Their routes are derived from the stored pool. A 1.1 folder pool keeps the archive it had. Two things change for a folder pool: the constructor needs a `deviceFolder` now, and it needs an `openFolder` that opens the same folder. Without them, `open()` throws `FolderRequiredException`. A 1.1 peer pool already had a `deviceFolder`.
+- **1.0 folder pools.** 1.0 kept no folder descriptor: the app passed the open folder. Pass the folder's descriptor as `legacyFolder` on the first start after the upgrade; `open()` stores it with the pool. Without it, such a pool throws `FolderRequiredException`.
+- **No sync state store.** `SyncStateStore` and the constructor's `state:` are gone: the verified state lives in the replica. Drop the app's state tables in a later migration.
 - **Welcomes.** A 1.2 device accepts a 1.1 folder or peer member's welcome on the route kind that welcome uses. It refuses a 1.1 hosted welcome.
 - **API renames and removals.**
   - `PoolMode`, `createPool(mode:)`, `PoolMembership.mode`, `PoolMembership.server`: use `routes:` and `PoolMembership.routes`.
@@ -619,9 +565,9 @@ For an app that already has a sync stack, the simplest path is a fresh start: no
 Order of work, any app:
 
 1. Add the dependency as in [Depending on the package](#depending-on-the-package). Import it with a prefix where names collide: `import 'package:kodsync/kodsync.dart' as ks;`.
-2. Write `SecretStore` and `SyncStateStore` as above, with the state tables added by a database migration.
+2. Write `SecretStore` as above, and give the device a `deviceFolder`.
 3. Add change tracking: `modifiedMs`, a dirty flag or outbox, and tombstones. Test it alone before touching sync.
-4. Write the `SyncAdapter`. Test it with round trips: push, pull, conflict, delete, `wipe`. `package:kodsync/testing.dart` gives `MemoryAdapter`, `MemorySecretStore` and `MemorySyncStateStore` for the app's side, and an in-memory `FakeServer` that speaks the protocol and checks every signature: pass `server.client` as the `httpClient` of two `Kodsync` instances, with a loopback `server` URL such as `http://127.0.0.1:8080`, to test create, offer, join, recover and sync end to end without a network. Swap `MemoryAdapter` for the app's own adapter once the round trips pass.
+4. Write the `SyncAdapter`. Test it with round trips: push, pull, conflict, delete, `wipe`. `package:kodsync/testing.dart` gives `MemoryAdapter` and `MemorySecretStore` for the app's side, and an in-memory `FakeServer` that speaks the protocol and checks every signature: pass `server.client` as the `httpClient` of two `Kodsync` instances, with a loopback `server` URL such as `http://127.0.0.1:8080`, to test create, offer, join, recover and sync end to end without a network. Swap `MemoryAdapter` for the app's own adapter once the round trips pass.
 5. Put a `Kodsync` provider beside the old sync, behind a build flag. Build the screens in "Screens and the facts each must show".
 6. Add the mint route to the app's backend. Run a `kodsync` server beside the backend, with its own database and the backend's public key.
 7. Ship with the old sync turned off for new installs. On update, stop the old sync, show "Sync was rebuilt. Set it up again on this device." and offer the first-launch prompt.

@@ -79,6 +79,8 @@ app makes a new pool. Folder and peer pools from 1.1 open as before.
 - `status().recoveryKitOld` turns true a year after the kit was made. A feed pool never set it.
 - A malformed kit answer throws `SyncApiException` (`malformed_response`) in place of a raw
   `FormatException`.
+- A folder pool stored by 1.0.0 opens again (#16). 1.0.0 kept no folder descriptor; the new
+  constructor parameter `legacyFolder` gives it once, and `open()` stores it with the pool.
 - `cancelOffer` ends the wait between posts of a direct offer, so no timer outlives the offer
   (#17). A widget test that closed the offer screen failed on the pending timer.
 

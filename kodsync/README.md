@@ -29,7 +29,6 @@ final sync = Kodsync(
     deviceName: 'Pixel 9',
   ),
   secrets: mySecretStore, // over flutter_secure_storage
-  state: mySyncStateStore, // over the app database
   deviceFolder: myDeviceFolder, // this device's replica; required for every pool
 );
 await sync.open(); // makes this device's identity on first run
@@ -76,7 +75,6 @@ final sync = Kodsync(
     deviceName: 'Test device',
   ),
   secrets: MemorySecretStore(),
-  state: MemorySyncStateStore(),
   httpClient: server.client,
   deviceFolder: myTestDeviceFolder, // a FolderMode over a temp directory
 );

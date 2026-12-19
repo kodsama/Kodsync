@@ -129,9 +129,9 @@ flowchart TB
    OpenSSL comes with it: a build hook bundles a prebuilt OpenSSL 4.1.1 for the target, checked
    against its pinned SHA-256. The app installs nothing.
 
-3. **Wire it and sync.** The app supplies a `SyncAdapter` over its own database, a `SecretStore`
-   over the platform's secure storage, and a `SyncStateStore`. It also gives the `Kodsync`
-   constructor a `deviceFolder` for the device's replica, which every pool needs. An app that
+3. **Wire it and sync.** The app supplies a `SyncAdapter` over its own database and a
+   `SecretStore` over the platform's secure storage. It also gives the `Kodsync` constructor a
+   `deviceFolder` for the device's replica, which every pool needs. An app that
    offers shared folder pools adds `openFolder` and `joinFolders`. Then it calls `open()`,
    `createPool()` on the first device, `joinPool` / `addDevice` to add the others, and `sync()`.
    [docs/quickstart.md](docs/quickstart.md) walks through it on one page;
