@@ -123,10 +123,11 @@ class PoolStore implements FolderStore {
     OpenRoute? failed;
     var took = false;
     for (final r in _up.toList()) {
-      final before = r.error;
+      // This call's own failure, not one an earlier call left on the route.
+      if (!syncing) r.reset();
       final ok = await _on(r, (s) => s.writeOnce(path, bytes));
       if (ok == null) {
-        if (before == null) failed ??= r;
+        failed ??= r;
         continue;
       }
       took = true;

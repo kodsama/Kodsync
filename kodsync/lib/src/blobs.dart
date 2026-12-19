@@ -9,6 +9,7 @@ import 'cms.dart';
 import 'codec.dart';
 import 'crypto.dart';
 import 'errors.dart';
+import 'folder_store.dart' show RouteUnavailableException;
 
 /// Plaintext bytes per chunk. Every chunk is padded to this size, the last
 /// one included, so the server learns the chunk count and nothing else.
@@ -178,6 +179,7 @@ Future<Uint8List> openBlobChunk({
 /// dropped, the server failed, or it asked us to slow down.
 bool isRetryable(Object error) =>
     error is http.ClientException ||
+    error is RouteUnavailableException ||
     (error is SyncApiException &&
         (error.status >= 500 ||
             error.code == 'server_busy' ||

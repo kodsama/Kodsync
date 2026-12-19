@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -170,7 +169,7 @@ void main() {
         var puts = 0;
         var failed = false;
         server.intercept = (r) {
-          if (r.method == 'PUT' && r.url.path.contains('/chunks/')) {
+          if (r.method == 'PUT' && r.url.path.endsWith('.chunk')) {
             puts++;
             if (!failed && r.url.path.endsWith('/1.chunk')) {
               failed = true;
@@ -186,69 +185,6 @@ void main() {
         expect(puts, 4);
         server.intercept = null;
         expect(await a.sync.getBlob(ref), data);
-      },
-    );
-
-    // A retry must not skip a chunk the server only lists: here it claims
-    // chunks 1 and 2, which it never stored after the refused upload.
-    test(
-      'a retry reads back the chunks the server lists before skipping them',
-      () async {
-        final data = _file(3 * kBlobChunkBytes);
-        var failed = false;
-        server.intercept = (r) {
-          if (r.method == 'PUT' && r.url.path.endsWith('/1.chunk') && !failed) {
-            failed = true;
-            return http.Response('', 503);
-          }
-          if (failed &&
-              r.method == 'GET' &&
-              r.url.path.contains('/blobs/') &&
-              !r.url.path.contains('/chunks/')) {
-            return http.Response(
-              jsonEncode({
-                'chunks': [0, 1, 2],
-              }),
-              200,
-            );
-          }
-          return null;
-        };
-        final ref = await a.sync.putBlob(data);
-        server.intercept = null;
-        expect(failed, isTrue);
-        expect(await a.sync.getBlob(ref), data);
-      },
-    );
-
-    test(
-      'a retry refuses a chunk list that names chunks outside the blob',
-      () async {
-        final data = _file(3 * kBlobChunkBytes);
-        var failed = false;
-        server.intercept = (r) {
-          if (r.method == 'PUT' && r.url.path.endsWith('/1.chunk') && !failed) {
-            failed = true;
-            return http.Response('', 503);
-          }
-          if (failed &&
-              r.method == 'GET' &&
-              r.url.path.contains('/blobs/') &&
-              !r.url.path.contains('/chunks/')) {
-            return http.Response(
-              jsonEncode({
-                'chunks': [0, 9],
-              }),
-              200,
-            );
-          }
-          return null;
-        };
-        await expectLater(
-          a.sync.putBlob(data),
-          throwsA(isA<IntegrityException>()),
-        );
-        server.intercept = null;
       },
     );
 

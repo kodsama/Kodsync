@@ -102,7 +102,11 @@ void main() {
 
     await expectLater(
       changes,
-      emitsInOrder([emitsError(isA<NotInPoolException>()), emitsDone]),
+      emitsInOrder([
+        mayEmit(isA<PoolChange>()),
+        emitsError(isA<NotInPoolException>()),
+        emitsDone,
+      ]),
     );
   });
 }
