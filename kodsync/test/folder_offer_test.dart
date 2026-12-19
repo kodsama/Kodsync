@@ -168,9 +168,9 @@ void main() {
       final before = Map.of(folder.files);
       // The same answer again is a retry and changes nothing.
       await a.approveOffer(preview);
-      // A fresh answer to the same offer is someone else's and is refused.
+      // A fresh read finds the offer answered, and is refused.
       await expectLater(
-        a.approveOffer(await a.readOffer(offer.qrText)),
+        a.readOffer(offer.qrText),
         throwsA(isA<OfferTakenException>()),
       );
       expect(folder.files, before);

@@ -1154,6 +1154,7 @@ class Kodsync {
     List<PoolRoute> routes = const [PoolRoute.server()],
     Future<String> Function(String poolId, String origin)? entitlement,
   }) => _exclusive(() async {
+    _requireOpen();
     if (_pool != null) throw const AlreadyInPoolException();
     if (routes.isEmpty) {
       throw ArgumentError.value(routes, 'routes', 'a pool needs a route');
@@ -2026,10 +2027,16 @@ class Kodsync {
     final keys = await OfferKeys.fromSecret(config.appId, qr.secret);
     // A hello on one of the pool's routes, a shared folder or the server's
     // offer mailbox, needs no network path between the two devices.
-    final inStore =
-        (await _requireFolder.store.read(helloPath(keys.offerId)))
-            ?.isNotEmpty ??
-        false;
+    bool inStore;
+    try {
+      inStore =
+          (await _requireFolder.store.read(helloPath(keys.offerId)))
+              ?.isNotEmpty ??
+          false;
+    } on OfferExpiredException {
+      // A server mailbox that holds no such offer.
+      inStore = false;
+    }
     if (inStore) return _readFolderOffer(keys);
     final fingerprint = qr.fingerprint;
     if (fingerprint == null) {

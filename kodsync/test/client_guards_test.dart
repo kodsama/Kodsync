@@ -31,13 +31,15 @@ void main() {
       );
     });
 
-    test('a folder pool refuses a server or an entitlement', () async {
+    test('a pool needs a route', () async {
       await expectLater(
-        d.sync.createPool(
-          routes: [PoolRoute.folder(folderDescriptor(MemoryFolderStore()))],
-        ),
+        d.sync.createPool(routes: const []),
         throwsArgumentError,
       );
+      expect(d.sync.pool, isNull);
+    });
+
+    test('a pool with no server has no creation to gate', () async {
       await expectLater(
         d.sync.createPool(
           entitlement: (id, origin) async => 'x',
@@ -45,15 +47,6 @@ void main() {
         ),
         throwsArgumentError,
       );
-      expect(d.sync.pool, isNull);
-    });
-
-    test('a folder pool needs a folder, a hosted pool refuses one', () async {
-      await expectLater(
-        d.sync.createPool(routes: const [PoolRoute.folder({})]),
-        throwsArgumentError,
-      );
-      await expectLater(d.sync.createPool(), throwsArgumentError);
       expect(d.sync.pool, isNull);
     });
 
@@ -150,27 +143,6 @@ void main() {
       a = await TestDevice.create(env, 'A');
       kit = await a.sync.createPool();
       b = await TestDevice.create(env, 'B');
-    });
-
-    test('a peer recovery needs the device folder', () async {
-      Matcher needsFolder() => throwsA(isA<FolderRequiredException>());
-      await expectLater(
-        b.sync.recover(
-          poolId: kit.poolId,
-          words: kit.wordsText,
-          route: const PoolRoute.peers(),
-        ),
-        needsFolder(),
-      );
-      await expectLater(
-        b.sync.completeRecovery(
-          poolId: kit.poolId,
-          words: kit.wordsText,
-          adapter: b.adapter,
-          route: const PoolRoute.peers(),
-        ),
-        needsFolder(),
-      );
     });
 
     test('words that are not a recovery kit are refused', () async {

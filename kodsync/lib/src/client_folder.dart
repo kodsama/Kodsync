@@ -882,18 +882,10 @@ extension _FolderPools on Kodsync {
       app: config.appId,
       now: DateTime.fromMillisecondsSinceEpoch(_nowMs),
     );
-    // Another member answered already: only it may welcome the device. This
-    // device's own answer is a retry, which goes on.
-    final answer = await store.read(answerPath(keys.offerId));
-    if (answer != null) {
-      final from = await openAnswer(
-        keys: keys,
-        app: config.appId,
-        blob: answer,
-      );
-      if (from.memberId != _dev.id || from.poolId != p.keys.poolId) {
-        throw const OfferTakenException();
-      }
+    // A member answered already: only that answer may welcome the device. A
+    // retry approves the preview it already holds.
+    if (await store.read(answerPath(keys.offerId)) != null) {
+      throw const OfferTakenException();
     }
     return OfferPreview(
       hello: read.hello,
@@ -1353,6 +1345,18 @@ extension _FolderPools on Kodsync {
           if (seen.add('${c.collection}\u0000${c.id}\u0000${c.modifiedMs}')) c,
       ];
       if (batch.isEmpty) break;
+      // The library's own collections are written by the library alone: an
+      // app record there would stand in for a member, kit or route record.
+      for (final c in batch) {
+        checkRecordName(c.collection, c.id);
+        if (isReservedCollection(c.collection)) {
+          throw ArgumentError.value(
+            c.collection,
+            'collection',
+            'is reserved for the library',
+          );
+        }
+      }
       final r = await _folderPush(adapter, batch, view, remote, bases, handled);
       pushed += r.pushed;
       conflicts += r.conflicts;
