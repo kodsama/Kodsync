@@ -225,6 +225,10 @@ class _Pool {
       if (r is FolderPoolRoute) r.descriptor,
   ].firstOrNull;
 
+  /// This device's own way to some of [routes], such as its own login to a
+  /// shared folder. Kept on this device alone.
+  Map<PoolRoute, PoolRoute> standIns = const {};
+
   /// A pool a 1.1 device made in a shared folder: its archive stays the one
   /// the app gave with that folder, so nothing it verified is read again.
   bool folderArchive = false;
@@ -306,6 +310,7 @@ class _Pool {
         : folder
         ? PoolMode.folder
         : PoolMode.hosted,
+    routes: List.unmodifiable(routes),
   );
 }
 
@@ -422,6 +427,10 @@ class Kodsync {
   /// The kit above is accepted by the server but its sealed record is not
   /// yet stored. `sync` sends it, so a lost connection never costs the words.
   bool _recoveryUnsent = false;
+
+  /// The last sync took a new route list from the feeds; the routes reopen
+  /// once it ends.
+  bool _routesMoved = false;
 
   /// The kit made by [newRecoveryKit] and not yet confirmed. The old kit stays
   /// valid on the server until [confirmRecoveryKit] retires it.
@@ -560,6 +569,11 @@ class Kodsync {
       } else {
         routes = const [];
       }
+      final standIns = {
+        for (final e in (j['standIns'] as List<Object?>?) ?? const [])
+          PoolRoute.fromJson((e! as Map<String, Object?>)['route']):
+              PoolRoute.fromJson((e as Map<String, Object?>)['by']),
+      };
       final folderArchive =
           j['folderArchive'] == true ||
           (listed == null && j['mode'] == 'folder' && j['peer'] != true);
@@ -569,6 +583,7 @@ class Kodsync {
               routes,
               scoped: j['scoped'] == true,
               folderArchive: folderArchive,
+              standIns: standIns,
             )
           : null;
       final keys = PoolKeys(
@@ -605,6 +620,7 @@ class Kodsync {
             )
             ..folder = j['mode'] == 'folder'
             ..routes = routes
+            ..standIns = standIns
             ..folderArchive = folderArchive
             ..scoped = j['scoped'] == true
             ..wipePending = j['wipePending'] == true
@@ -792,6 +808,11 @@ class Kodsync {
         if (p.folder) 'mode': 'folder',
         if (p.folder) 'routes': [for (final r in p.routes) r.toJson()],
         if (p.folderArchive) 'folderArchive': true,
+        if (p.standIns.isNotEmpty)
+          'standIns': [
+            for (final e in p.standIns.entries)
+              {'route': e.key.toJson(), 'by': e.value.toJson()},
+          ],
         if (p.folder && p.scoped) 'scoped': true,
         if (p.peerEndpoints.isNotEmpty) 'peerEndpoints': p.peerEndpoints,
         if (p.wipePending) 'wipePending': true,
@@ -1384,6 +1405,52 @@ class Kodsync {
       case PoolMode.hosted:
         return _createHostedPool(server: server, entitlement: entitlement);
     }
+  });
+
+  /// Adds [route] to this feed pool. Every member learns it at its next
+  /// sync, and the new route gets the pool's files from this device's
+  /// replica now. A route the app cannot open, such as a folder without an
+  /// [OpenFolder], throws before anything is written; one that cannot be
+  /// reached throws after it is listed, and catches up on a later sync.
+  Future<void> addRoute(PoolRoute route) => _exclusive(() async {
+    final p = _requirePool;
+    if (!p.folder) {
+      throw const KodsyncException('a hosted pool has no routes to add');
+    }
+    if (p.routes.contains(route)) return;
+    final next = [...p.routes, route];
+    final folder = await _poolFolder(
+      p.keys.poolId,
+      next,
+      scoped: p.scoped,
+      folderArchive: p.folderArchive,
+      standIns: p.standIns,
+    );
+    await _writeRoutes(next);
+    p.routes = next;
+    await _persistPool();
+    _folder = folder;
+    final store = folder.store;
+    if (store is PoolStore) await store.catchUp(strict: true, self: _dev.id);
+  });
+
+  /// Drops [route] from this feed pool. Its files stay where they are; no
+  /// device syncs with it once it reads the change. A pool keeps at least one
+  /// route.
+  Future<void> removeRoute(PoolRoute route) => _exclusive(() async {
+    final p = _requirePool;
+    if (!p.routes.contains(route)) return;
+    final next = [
+      for (final r in p.routes)
+        if (r != route) r,
+    ];
+    if (next.isEmpty) {
+      throw const KodsyncException('a pool keeps at least one route');
+    }
+    await _writeRoutes(next, drop: [route]);
+    p.routes = next;
+    await _persistPool();
+    await _reopenRoutes();
   });
 
   Future<RecoveryKit> _createHostedPool({
@@ -2565,6 +2632,7 @@ class Kodsync {
     Uri? server;
     FolderMode? folder;
     var routes = const <PoolRoute>[];
+    var standIns = const <PoolRoute, PoolRoute>{};
     switch (route) {
       case ServerRoute():
         try {
@@ -2577,8 +2645,9 @@ class Kodsync {
         }
       case FolderRoute():
         // This device keeps reaching the folder the way it found the offer.
-        routes = _welcomeRoutes(welcome, reachedBy: route.descriptor);
-        folder = await _poolFolder(welcome.poolId, routes);
+        routes = _welcomeRoutes(welcome);
+        standIns = _standIns(routes, route.descriptor);
+        folder = await _poolFolder(welcome.poolId, routes, standIns: standIns);
       case PeerRoute():
         routes = _welcomeRoutes(welcome);
         folder = await _poolFolder(welcome.poolId, routes);
@@ -2604,30 +2673,30 @@ class Kodsync {
       digits: digits,
       folder: folder,
       routes: routes,
+      standIns: standIns,
     );
   }
 
   /// The routes [welcome] names. A 1.1 member's welcome names one folder or
-  /// the peer flag instead. [reachedBy] stands in for the first shared
-  /// folder: this device's own way to reach it.
-  List<PoolRoute> _welcomeRoutes(
-    Welcome welcome, {
-    Map<String, Object?>? reachedBy,
-  }) {
-    final listed = welcome.routes.isNotEmpty
-        ? welcome.routes
-        : welcome.peer
-        ? const [PoolRoute.peers()]
-        : [PoolRoute.folder(welcome.folder!)];
-    if (reachedBy == null) return listed;
-    var replaced = false;
-    return [
-      for (final r in listed)
-        if (r is FolderPoolRoute && !replaced && (replaced = true))
-          PoolRoute.folder(reachedBy)
-        else
-          r,
-    ];
+  /// the peer flag instead.
+  List<PoolRoute> _welcomeRoutes(Welcome welcome) => welcome.routes.isNotEmpty
+      ? welcome.routes
+      : welcome.peer
+      ? const [PoolRoute.peers()]
+      : [PoolRoute.folder(welcome.folder!)];
+
+  /// This device's own way to a listed folder: the joinFolders descriptor it
+  /// found the offer through, which may carry its own login. It stands in for
+  /// the pool's one folder route; with several folders listed, or the folder
+  /// named as this device reached it, nothing stands in.
+  Map<PoolRoute, PoolRoute> _standIns(
+    List<PoolRoute> listed,
+    Map<String, Object?> reachedBy,
+  ) {
+    final own = PoolRoute.folder(reachedBy);
+    final folders = listed.whereType<FolderPoolRoute>().toList();
+    if (folders.length != 1 || listed.contains(own)) return const {};
+    return {folders.single: own};
   }
 
   /// Runs the four ordered steps: activate the new session, leave the old

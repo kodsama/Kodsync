@@ -18,6 +18,7 @@ import 'feed.dart';
 import 'feed_archive.dart';
 import 'models.dart';
 import 'pool_keys.dart';
+import 'members.dart' show kRouteCollection;
 
 /// Why a device's feed is not applied at all. Its other segments and its
 /// chain entries are judged on their own.
@@ -1295,12 +1296,20 @@ class MergedRecord {
 ///
 /// A head that does not open with [keys] is left out of the value and counted
 /// in [unreadable], as hosted mode does with records it cannot read.
-Future<({List<MergedRecord> records, int unreadable})> mergeFeedRecords({
+///
+/// [routes] holds each route record by its id, with its body, or null once
+/// deleted. Concurrent heads settle on the newest write, a delete winning a
+/// tie, so every device lands on the same list without the app's resolve.
+Future<
+  ({List<MergedRecord> records, int unreadable, Map<String, Uint8List?> routes})
+>
+mergeFeedRecords({
   required PoolKeys keys,
   required FeedView view,
   required SyncAdapter adapter,
 }) async {
   final out = <MergedRecord>[];
+  final routes = <String, Uint8List?>{};
   var unreadable = 0;
   for (final entry in view.heads.entries) {
     final heads = [...entry.value]..sort((a, b) => _compare(a.id, b.id));
@@ -1318,6 +1327,19 @@ Future<({List<MergedRecord> records, int unreadable})> mergeFeedRecords({
       }
     }
     if (opened.isEmpty) continue;
+    if (opened.first.rec.collection == kRouteCollection) {
+      final newest = opened
+          .map((o) => o.rec)
+          .reduce(
+            (a, b) =>
+                b.modifiedMs > a.modifiedMs ||
+                    (b.modifiedMs == a.modifiedMs && b.deleted)
+                ? b
+                : a,
+          );
+      routes[newest.localId] = newest.deleted ? null : newest.body;
+      continue;
+    }
     // The library's own records (members, kit) never reach the app's adapter.
     if (isReservedCollection(opened.first.rec.collection)) continue;
     final ids = [for (final h in heads) h.id];
@@ -1374,5 +1396,5 @@ Future<({List<MergedRecord> records, int unreadable})> mergeFeedRecords({
       ),
     );
   }
-  return (records: out, unreadable: unreadable);
+  return (records: out, unreadable: unreadable, routes: routes);
 }

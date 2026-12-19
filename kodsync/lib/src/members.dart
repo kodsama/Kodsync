@@ -7,6 +7,10 @@ const String kMemberCollection = '_ks.member';
 const String kRecoveryCollection = '_ks.recovery';
 const String kRecoveryId = 'kit';
 
+/// The pool's routes: one record per route, the route's JSON as its body.
+/// Removing a route deletes its record.
+const String kRouteCollection = '_ks.route';
+
 String _str(Map<String, Object?> j, String k) {
   final v = j[k];
   if (v is String) return v;

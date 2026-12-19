@@ -16,6 +16,95 @@ extension _FolderPools on Kodsync {
     return open(descriptor);
   }
 
+  /// The id of [route]'s record: a hash of its canonical JSON, so every
+  /// device names the same route alike and nothing of the descriptor shows.
+  Future<String> _routeId(PoolRoute route) async => b64u(
+    (await sha512(_json(_canonical(route.toJson())! as Map<String, Object?>)))
+        .sublist(0, 16),
+  );
+
+  static Object? _canonical(Object? v) => switch (v) {
+    final Map<String, Object?> m => {
+      for (final k in m.keys.toList()..sort()) k: _canonical(m[k]),
+    },
+    final List<Object?> l => [for (final e in l) _canonical(e)],
+    _ => v,
+  };
+
+  /// Writes a record for each of [keep] and a delete for each of [drop], each
+  /// over the heads it replaces, into this device's feed.
+  Future<void> _writeRoutes(
+    List<PoolRoute> keep, {
+    List<PoolRoute> drop = const [],
+  }) async {
+    final p = _requirePool;
+    final view = await _readFolderView(_requireFolder, p.keys.poolId);
+    final entries = <FeedEntry>[];
+    for (final (route, live) in [
+      for (final r in keep) (r, true),
+      for (final r in drop) (r, false),
+    ]) {
+      final id = await _routeId(route);
+      final recordId = await p.keys.recordId(kRouteCollection, id);
+      final version = await _folderVersion(
+        p.keys,
+        kRouteCollection,
+        id,
+        live ? _json(route.toJson()) : null,
+        modifiedMs: _nowMs,
+        parents: [
+          for (final n in view.heads[recordId] ?? const <VersionNode>[]) n.id,
+        ],
+      );
+      entries.add(FeedEntry(FeedKind.record, version.encode()));
+    }
+    await _folderWriter(p.keys.poolId).append(entries);
+  }
+
+  /// Takes the route list the feeds settled on. A pool whose feeds hold no
+  /// route record yet (made by 1.1) keeps the list it has. Returns whether
+  /// the list changed, so the sync opens the new routes when it ends.
+  Future<bool> _adoptRoutes(Map<String, Uint8List?> records) async {
+    if (records.isEmpty) return false;
+    final p = _requirePool;
+    final listed = <PoolRoute>[];
+    for (final body in records.values) {
+      if (body == null) continue;
+      try {
+        listed.add(PoolRoute.fromJson(jsonDecode(utf8.decode(body))));
+      } on FormatException {
+        // A route this build cannot read is left out, as an unknown record is.
+        continue;
+      }
+    }
+    if (listed.isEmpty) return false;
+    final next = [
+      for (final r in p.routes)
+        if (listed.contains(r)) r,
+      for (final r in listed)
+        if (!p.routes.contains(r)) r,
+    ];
+    if (next.length == p.routes.length &&
+        next.every((r) => p.routes.contains(r))) {
+      return false;
+    }
+    p.routes = next;
+    await _persistPool();
+    return true;
+  }
+
+  /// Opens the routes the pool now lists, keeping the same replica.
+  Future<void> _reopenRoutes() async {
+    final p = _requirePool;
+    _folder = await _poolFolder(
+      p.keys.poolId,
+      p.routes,
+      scoped: p.scoped,
+      folderArchive: p.folderArchive,
+      standIns: p.standIns,
+    );
+  }
+
   /// One sync of a feed pool: the peers first when the pool has them, then
   /// the feed engine over the replica and its routes, then each route that
   /// missed something catches up. A route that fails is reported, not thrown.
@@ -36,6 +125,10 @@ extension _FolderPools on Kodsync {
     } finally {
       store.syncing = false;
     }
+    if (_routesMoved) {
+      _routesMoved = false;
+      await _reopenRoutes();
+    }
     final routes = store.routes;
     return report.withRoutes([
       for (final r in routes) RouteOutcome(r.route, error: r.error),
@@ -50,14 +143,16 @@ extension _FolderPools on Kodsync {
     List<PoolRoute> routes, {
     bool scoped = true,
     bool folderArchive = false,
+    Map<PoolRoute, PoolRoute> standIns = const {},
   }) async {
     final device = _deviceFolder ?? (throw const FolderRequiredException());
     final replica = scoped ? scopeToPool(device, poolId, peer: true) : device;
     var archive = replica.archive;
     final opened = <OpenRoute>[];
     for (final route in routes) {
-      if (route is FolderPoolRoute) {
-        final shared = await _openSharedFolder(route.descriptor);
+      final reach = standIns[route] ?? route;
+      if (reach is FolderPoolRoute) {
+        final shared = await _openSharedFolder(reach.descriptor);
         opened.add(OpenRoute(route, shared.store));
         if (folderArchive && opened.length == 1) {
           archive = scopeToPool(shared, poolId, peer: false).archive;
@@ -234,6 +329,13 @@ extension _FolderPools on Kodsync {
         _dev.id,
         _json(_ownRecord().toJson()),
       ),
+      for (final route in routes)
+        await _folderRecord(
+          keys,
+          kRouteCollection,
+          await _routeId(route),
+          _json(route.toJson()),
+        ),
     ]);
     _recoveryKit = kit;
     _members = {_dev.id: _ownRecord()};
@@ -1011,6 +1113,7 @@ extension _FolderPools on Kodsync {
           )
           ..folder = true
           ..routes = incoming.routes
+          ..standIns = incoming.standIns
           ..wipePending = true;
     await _persistPool();
     await _finishWipe(adapter);
@@ -1100,6 +1203,7 @@ extension _FolderPools on Kodsync {
       view: view,
       adapter: adapter,
     );
+    if (await _adoptRoutes(merged.routes)) _routesMoved = true;
     // Member records are reserved, so the merge leaves them out. They are read
     // here from the verified heads, one per chain member, so the member view and
     // the upgrade blockers hold what each device published.

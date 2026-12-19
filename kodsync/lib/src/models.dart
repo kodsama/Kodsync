@@ -37,6 +37,7 @@ class PoolMembership {
     required this.currentEpoch,
     this.isOwner = false,
     this.mode = PoolMode.hosted,
+    this.routes = const [],
   });
 
   /// 16 Crockford symbols, no dashes.
@@ -55,6 +56,9 @@ class PoolMembership {
   /// other call follows it: a device joins, syncs and serves the pool the
   /// same way whatever the mode.
   final PoolMode mode;
+
+  /// Where the pool's files live off the device. Empty for a hosted pool.
+  final List<PoolRoute> routes;
 
   /// The protocol version the pool runs.
   final int protocol;
@@ -234,6 +238,7 @@ class IncomingWelcome {
     required this.digits,
     this.folder,
     this.routes = const [],
+    this.standIns = const {},
   });
 
   /// Library internals; not part of the contract.
@@ -253,6 +258,11 @@ class IncomingWelcome {
   /// contract.
   @internal
   final List<PoolRoute> routes;
+
+  /// This device's own way to some of [routes]. Library internals; not part
+  /// of the contract.
+  @internal
+  final Map<PoolRoute, PoolRoute> standIns;
 
   /// Where the pool keeps its data.
   PoolMode get mode => welcome.folder == null

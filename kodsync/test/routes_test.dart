@@ -1,0 +1,162 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
+import 'package:kodsync/testing.dart' show MemoryAdapter;
+import 'package:test/test.dart';
+
+import 'support/admit.dart';
+import 'support/folder_group.dart';
+
+/// A shared folder whose provider can go offline, as a network share does.
+class _Share extends MemoryFolderStore {
+  bool down = false;
+
+  void _reach() {
+    if (down) throw const SocketException('the share is offline');
+  }
+
+  @override
+  Future<List<String>> list(String dir) async {
+    _reach();
+    return super.list(dir);
+  }
+
+  @override
+  Future<Uint8List?> read(String path) async {
+    _reach();
+    return super.read(path);
+  }
+
+  @override
+  Future<bool> writeOnce(String path, Uint8List bytes) async {
+    _reach();
+    return super.writeOnce(path, bytes);
+  }
+
+  @override
+  Future<void> delete(String path) async {
+    _reach();
+    return super.delete(path);
+  }
+}
+
+void main() {
+  group('a pool with more than one route', () {
+    test('a route added later gets every file, and a device that reaches '
+        'only it joins and syncs', () async {
+      final first = _Share();
+      final second = _Share();
+      final g = await folderGroup(2, folder: first);
+      g.ownerAdapter.put('notes', 'n1', 'before', modifiedMs: 1);
+      await g.syncAll();
+
+      await g.owner.addRoute(PoolRoute.folder(folderDescriptor(second)));
+      expect(
+        await second.list('feeds/${g.owner.device.id}'),
+        isNotEmpty,
+        reason: 'the new route caught up from the owner\'s replica',
+      );
+
+      final late = folderDevice('late', 30, folder: second);
+      await late.open();
+      final ad = MemoryAdapter();
+      final offer = await late.openOffer(adapter: ad);
+      final approval = await g.owner.approveOffer(
+        await g.owner.readOffer(offer.qrText),
+      );
+      final digits = await revealOffer(g.owner, approval, late, offer);
+      await g.owner.admitDevice(approval);
+      final welcome = (await late.waitForWelcome(offer))!;
+      await late.acceptWelcome(welcome, digits: digits, adapter: ad);
+      await late.sync(ad);
+      expect(ad.text('notes', 'n1'), 'before');
+      expect(late.pool!.routes, hasLength(2));
+    });
+
+    test('a member learns a route another added at its next sync', () async {
+      final first = _Share();
+      final second = _Share();
+      final g = await folderGroup(2, folder: first);
+      await g.owner.addRoute(PoolRoute.folder(folderDescriptor(second)));
+      expect(g.devices[1].pool!.routes, hasLength(1));
+      await g.devices[1].sync(g.adapters[1]);
+      expect(g.devices[1].pool!.routes, hasLength(2));
+    });
+
+    test('with one route down the devices sync through the other, and the '
+        'route catches up when it is back', () async {
+      final first = _Share();
+      final second = _Share();
+      final g = await folderGroup(2, folder: first);
+      await g.owner.addRoute(PoolRoute.folder(folderDescriptor(second)));
+      await g.syncAll();
+
+      first.down = true;
+      g.ownerAdapter.put('notes', 'n1', 'while down', modifiedMs: 2);
+      final report = await g.owner.sync(g.ownerAdapter);
+      expect(report.routes.map((r) => r.error == null), [
+        false,
+        true,
+      ], reason: 'the first route is reported down, the second reached');
+      await g.devices[1].sync(g.adapters[1]);
+      expect(g.adapters[1].text('notes', 'n1'), 'while down');
+
+      first.down = false;
+      await g.owner.sync(g.ownerAdapter);
+      final owner = g.owner.device.id;
+      expect(
+        (await first.list('feeds/$owner')).toSet(),
+        (await second.list('feeds/$owner')).toSet(),
+        reason: 'the route that was down holds what it missed',
+      );
+    });
+
+    test('with every route down a sync still commits locally and reports '
+        'each route', () async {
+      final share = _Share();
+      final g = await folderGroup(2, folder: share);
+      share.down = true;
+      g.ownerAdapter.put('notes', 'n1', 'offline', modifiedMs: 3);
+      final report = await g.owner.sync(g.ownerAdapter);
+      expect(report.pushed, 1);
+      expect(report.routes.single.error, isA<SocketException>());
+
+      share.down = false;
+      await g.owner.sync(g.ownerAdapter);
+      await g.devices[1].sync(g.adapters[1]);
+      expect(g.adapters[1].text('notes', 'n1'), 'offline');
+    });
+
+    test('a removed route is dropped by every member, and the last one '
+        'stays', () async {
+      final first = _Share();
+      final second = _Share();
+      final g = await folderGroup(2, folder: first);
+      await g.owner.addRoute(PoolRoute.folder(folderDescriptor(second)));
+      await g.devices[1].sync(g.adapters[1]);
+      await g.devices[1].removeRoute(PoolRoute.folder(folderDescriptor(first)));
+      await g.owner.sync(g.ownerAdapter);
+      expect(g.owner.pool!.routes, [
+        PoolRoute.folder(folderDescriptor(second)),
+      ]);
+      await expectLater(
+        g.owner.removeRoute(PoolRoute.folder(folderDescriptor(second))),
+        throwsA(isA<KodsyncException>()),
+      );
+    });
+
+    test(
+      'a route the app cannot open is refused before it is listed',
+      () async {
+        final g = await folderGroup(1);
+        await expectLater(
+          g.owner.addRoute(const PoolRoute.folder({'folder': 'nowhere'})),
+          throwsA(anything),
+        );
+        expect(g.owner.pool!.routes, hasLength(1));
+      },
+    );
+  });
+}
