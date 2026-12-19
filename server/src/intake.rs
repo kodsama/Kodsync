@@ -22,12 +22,10 @@ use http_body::Body as _;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::error::ApiError;
+use crate::feed::SEGMENT_MAX_BYTES;
 use crate::protocol::BLOB_SEALED_BYTES;
 use crate::ratelimit::ClientIp;
 use crate::state::AppState;
-
-/// The largest body a route takes: one blob chunk.
-const MAX_READ: usize = BLOB_SEALED_BYTES;
 
 /// The largest body every other route takes. Past it the route refuses with 413.
 pub const JSON_LIMIT: usize = 1024 * 1024;
@@ -94,9 +92,19 @@ pub async fn admit(State(state): State<AppState>, request: Request, next: Next) 
 fn read_limit(parts: &Parts) -> (usize, ApiError) {
     let segments: Vec<&str> = parts.uri.path().split('/').collect();
     let is_chunk = segments.len() == 8 && segments[4] == "blobs" && segments[6] == "chunks";
-    if parts.method == Method::PUT && is_chunk {
+    let is_file = segments.len() > 5 && segments[2] == "pools" && segments[4] == "files";
+    if parts.method == Method::PUT && is_file {
         (
-            MAX_READ,
+            SEGMENT_MAX_BYTES,
+            ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "file_too_large",
+                "A pool file is at most 8 MiB.",
+            ),
+        )
+    } else if parts.method == Method::PUT && is_chunk {
+        (
+            BLOB_SEALED_BYTES,
             ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "chunk_too_large",

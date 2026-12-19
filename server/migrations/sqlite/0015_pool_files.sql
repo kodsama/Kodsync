@@ -19,3 +19,13 @@ CREATE TABLE removals (
     entry BLOB NOT NULL,
     PRIMARY KEY (pool_id, device_id)
 ) STRICT, WITHOUT ROWID;
+
+-- A device whose recovery a kit started. It signs in only once the kit's
+-- complete lets it in: it then moves to devices, invited.
+CREATE TABLE recovering (
+    pool_id TEXT NOT NULL REFERENCES pools (id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL,
+    sign_pub BLOB NOT NULL,
+    box_pub BLOB NOT NULL,
+    PRIMARY KEY (pool_id, device_id)
+) STRICT, WITHOUT ROWID;

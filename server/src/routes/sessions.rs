@@ -470,11 +470,6 @@ pub async fn create_session(
     if status == "removed" {
         return Err(chain::device_removed(&mut tx, &body.pool_id, &body.device_id).await?);
     }
-    // A device in an open recovery is not a member until the recovery
-    // completes; until then only the kit signs in.
-    if status == "recovering" {
-        return Err(ApiError::signature_invalid());
-    }
     if status == "invited" && invite_expires_at.is_some_and(|t| t <= now) {
         return Err(ApiError::new(
             StatusCode::GONE,

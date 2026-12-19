@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sqlx::AnyConnection;
 
 use crate::auth::Auth;
-use crate::chain::{self, Entry, KIT_ACTOR, Kind, Payload};
+use crate::chain::{self, Entry, KIT_ACTOR, Payload};
 use crate::db::{Scope, begin_write};
 use crate::error::ApiError;
 use crate::events::Notice;
@@ -324,44 +324,41 @@ async fn apply_entry(conn: &mut AnyConnection, pool: &PoolRow, raw: &[u8]) -> Re
             device_id,
             sign_pub,
             box_pub,
+        } => {
+            invite(conn, pool, &device_id, &sign_pub, &box_pub, now).await?;
         }
-        | Payload::RecoverStart {
+        Payload::RecoverStart {
             device_id,
             sign_pub,
             box_pub,
         } => {
-            let status = if entry.kind == Kind::Add {
-                "invited"
-            } else {
-                "recovering"
-            };
             sqlx::query(
-                "INSERT INTO devices
-                 (pool_id, id, status, sign_pub, box_pub, platform, client, library, protocol_min,
-                  protocol_max, joined_on, joined_protocol, joined_library, last_seen_on, read_seq,
-                  invite_expires_at, removed_on)
-                 VALUES ($1, $2, $3, $4, $5, '', '', '', $6, $6, $7, $6, '', $7, 0, NULL, NULL)
-                 ON CONFLICT (pool_id, id) DO NOTHING",
+                "INSERT INTO recovering (pool_id, device_id, sign_pub, box_pub)
+                 VALUES ($1, $2, $3, $4) ON CONFLICT (pool_id, device_id) DO NOTHING",
             )
             .bind(&pool.id)
             .bind(&device_id)
-            .bind(status)
             .bind(sign_pub)
             .bind(box_pub)
-            .bind(pool.protocol)
-            .bind(crate::day(now))
             .execute(&mut *conn)
             .await?;
         }
         Payload::RecoverComplete { device_id } => {
-            sqlx::query(
-                "UPDATE devices SET status = 'invited'
-                 WHERE pool_id = $1 AND id = $2 AND status = 'recovering'",
+            let keys: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
+                "SELECT sign_pub, box_pub FROM recovering WHERE pool_id = $1 AND device_id = $2",
             )
             .bind(&pool.id)
             .bind(&device_id)
-            .execute(&mut *conn)
+            .fetch_optional(&mut *conn)
             .await?;
+            if let Some((sign_pub, box_pub)) = keys {
+                invite(conn, pool, &device_id, &sign_pub, &box_pub, now).await?;
+                sqlx::query("DELETE FROM recovering WHERE pool_id = $1 AND device_id = $2")
+                    .bind(&pool.id)
+                    .bind(&device_id)
+                    .execute(&mut *conn)
+                    .await?;
+            }
         }
         Payload::Remove { device_id } => {
             sqlx::query(
@@ -441,5 +438,34 @@ async fn apply_entry(conn: &mut AnyConnection, pool: &PoolRow, raw: &[u8]) -> Re
         }
         _ => {}
     }
+    Ok(())
+}
+
+/// Lets a device the chain admitted sign in: it is invited until its first
+/// session makes it active.
+async fn invite(
+    conn: &mut AnyConnection,
+    pool: &PoolRow,
+    device_id: &str,
+    sign_pub: &[u8],
+    box_pub: &[u8],
+    now: i64,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO devices
+         (pool_id, id, status, sign_pub, box_pub, platform, client, library, protocol_min,
+          protocol_max, joined_on, joined_protocol, joined_library, last_seen_on, read_seq,
+          invite_expires_at, removed_on)
+         VALUES ($1, $2, 'invited', $3, $4, '', '', '', $5, $5, $6, $5, '', $6, 0, NULL, NULL)
+         ON CONFLICT (pool_id, id) DO NOTHING",
+    )
+    .bind(&pool.id)
+    .bind(device_id)
+    .bind(sign_pub)
+    .bind(box_pub)
+    .bind(pool.protocol)
+    .bind(crate::day(now))
+    .execute(conn)
+    .await?;
     Ok(())
 }
