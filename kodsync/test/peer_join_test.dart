@@ -200,12 +200,18 @@ void main() {
         'B',
         sleep: (_) async {},
         clock: jumping,
+        peerHosts: const ['127.0.0.1'],
       );
       final offer = await b.sync.openOffer(adapter: b.adapter);
+      final endpoint = parseQrText(
+        offer.qrText,
+        expectedApp: 'notes',
+      ).endpoints.single;
+      final port = int.parse(endpoint.split(':').last);
       await Future<void>.delayed(const Duration(seconds: 3));
       await expectLater(
-        a.sync.readOffer(offer.qrText),
-        throwsA(isA<Exception>()),
+        Socket.connect('127.0.0.1', port),
+        throwsA(isA<SocketException>()),
       );
     });
 

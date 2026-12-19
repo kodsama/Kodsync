@@ -256,13 +256,8 @@ extension _PeerOffers on Kodsync {
       return null;
     }
     final endpoints = [
-      for (final h in hosts)
-        if (_dialable('$h:${listener.port}')) '$h:${listener.port}',
-    ].take(kQrEndpointsMax).toList();
-    if (endpoints.isEmpty) {
-      await listener.close();
-      return null;
-    }
+      for (final h in hosts.take(kQrEndpointsMax)) '$h:${listener.port}',
+    ];
     final identity = TlsIdentity.fromSeed(
       randomBytes(_random, kMlDsaSeedBytes),
     );

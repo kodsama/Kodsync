@@ -114,6 +114,56 @@ Future<List<RecordVersion>> _tombstones(FolderStore store) async {
   return out;
 }
 
+/// Shows its reader the feed files as they were at [freeze], plus its own
+/// writes, as a provider that has not yet synced another device's writes.
+class _FrozenFeeds implements FolderStore {
+  _FrozenFeeds(this._inner);
+
+  final MemoryFolderStore _inner;
+  Set<String>? _seen;
+  final Set<String> _own = {};
+
+  void freeze() => _seen = _inner.files.keys.toSet();
+  void thaw() => _seen = null;
+
+  bool _shown(String path) {
+    final seen = _seen;
+    return seen == null ||
+        !path.startsWith('feeds/') ||
+        seen.contains(path) ||
+        _own.contains(path);
+  }
+
+  @override
+  Future<List<String>> list(String dir) async {
+    final names = await _inner.list(dir);
+    return [
+      for (final n in names)
+        if (_inner.files.keys.any(
+          (p) => (p == '$dir/$n' || p.startsWith('$dir/$n/')) && _shown(p),
+        ))
+          n,
+    ];
+  }
+
+  @override
+  Future<Uint8List?> read(String path) async =>
+      _shown(path) ? _inner.read(path) : null;
+
+  @override
+  Future<bool> writeOnce(String path, Uint8List bytes) async {
+    final ok = await _inner.writeOnce(path, bytes);
+    if (ok) _own.add(path);
+    return ok;
+  }
+
+  @override
+  Future<void> delete(String path) => _inner.delete(path);
+
+  @override
+  Future<int?> modifiedMs(String path) => _inner.modifiedMs(path);
+}
+
 void main() {
   group('leaving a folder pool', () {
     test('tombstones the member record before the removal', () async {
@@ -169,6 +219,57 @@ void main() {
   });
 
   group('joining a folder pool', () {
+    test('two members that admit at once each bring their device in, and the '
+        'add that is not the head is found in the fork', () async {
+      final store = MemoryFolderStore();
+      final owner = await _createPool(_device('A', 1), store);
+      // Two ordinary members, each behind a folder view that can stop showing
+      // the other's writes. Adds by the owner do not commute.
+      Future<(Kodsync, _FrozenFeeds)> member(String name, int seed) async {
+        final lag = _FrozenFeeds(store);
+        final m = _device(name, seed, folders: [lag]);
+        await m.open();
+        final ad = MemoryAdapter();
+        final inM = await _offer(owner, m, ad);
+        await m.acceptWelcome(inM, digits: inM.digits, adapter: ad);
+        return (m, lag);
+      }
+
+      final (m1, lag1) = await member('M', 2);
+      final (m2, lag2) = await member('N', 3);
+      await m1.sync(MemoryAdapter());
+      await m2.sync(MemoryAdapter());
+
+      final j1 = _device('J', 4, folders: [store]);
+      final j2 = _device('K', 5, folders: [store]);
+      await j1.open();
+      await j2.open();
+      final ad1 = MemoryAdapter();
+      final ad2 = MemoryAdapter();
+      final o1 = await j1.openOffer(adapter: ad1);
+      final o2 = await j2.openOffer(adapter: ad2);
+      final a1 = await m1.approveOffer(await m1.readOffer(o1.qrText));
+      final a2 = await m2.approveOffer(await m2.readOffer(o2.qrText));
+      await revealOffer(m1, a1, j1, o1);
+      await revealOffer(m2, a2, j2, o2);
+
+      // Neither member sees the other's admission before it writes its own.
+      lag1.freeze();
+      lag2.freeze();
+      await m1.admitDevice(a1);
+      await m2.admitDevice(a2);
+      lag1.thaw();
+      lag2.thaw();
+
+      final w1 = (await j1.waitForWelcome(o1))!;
+      final w2 = (await j2.waitForWelcome(o2))!;
+      expect(w1.welcome.chainSeq, w2.welcome.chainSeq);
+      await j1.acceptWelcome(w1, digits: w1.digits, adapter: ad1);
+      await j2.acceptWelcome(w2, digits: w2.digits, adapter: ad2);
+      expect(j1.pool?.poolId, owner.pool?.poolId);
+      expect(j2.pool?.poolId, owner.pool?.poolId);
+    });
+
     test('leaves the folder pool the device was in first', () async {
       final fx = MemoryFolderStore();
       final fy = MemoryFolderStore();
