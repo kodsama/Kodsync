@@ -43,7 +43,8 @@ class OpenRoute {
 ///   replica keeps it either way.
 /// - Offers, clock probes and blobs live on the routes alone: they belong to
 ///   one route's pairing or clock, or are too large to copy to every device.
-///   A pool with no store route (peers only) keeps them in the replica.
+///   A pool with no store route (peers only) keeps them in the replica, and
+///   a chunk fetched from a member goes there too.
 /// - A route that fails is marked down for the rest of the sync, and the
 ///   replica carries on: a sync with every route down still commits locally.
 class PoolStore implements FolderStore {

@@ -2703,23 +2703,43 @@ extension _FolderPools on Kodsync {
     }
   }
 
-  Future<Uint8List> _folderBlobChunk(String blobId, int index) async {
-    final bytes = await _requireFolder.store.read(
-      '${_folderBlobDir(blobId)}/$index.chunk',
-    );
-    if (bytes == null) throw IntegrityException('blob chunk $index is missing');
-    return bytes;
+  /// The device's replica. A chunk fetched from a member is kept here: it
+  /// came from no route, and a pool with peers alone keeps its blobs here.
+  FolderStore get _replica => (_requireFolder.store as PoolStore).replica;
+
+  /// Chunk [index] of the blob as this device holds it: on a route, or
+  /// in its replica.
+  Future<Uint8List?> _heldBlobChunk(String blobId, int index) async {
+    final path = '${_folderBlobDir(blobId)}/$index.chunk';
+    return await _requireFolder.store.read(path) ?? await _replica.read(path);
   }
 
-  Future<Set<int>> _folderBlobChunks(String blobId) async {
-    final names = await _requireFolder.store.list(_folderBlobDir(blobId));
-    final chunk = RegExp(r'^(0|[1-9]\d*)\.chunk$');
-    return {
-      for (final n in names)
-        if (chunk.firstMatch(n) case final m?) int.parse(m.group(1)!),
-    };
+  /// Chunk [index] of [ref]. A pool with peers first fetches the chunks it
+  /// lacks from its members.
+  Future<Uint8List> _folderBlobChunk(_Pool p, BlobRef ref, int index) async {
+    final held = await _heldBlobChunk(ref.id, index);
+    if (held != null) return held;
+    if (!p.peer) throw IntegrityException('blob chunk $index is missing');
+    await _fetchPeerBlob(ref, index, dataChunks(ref.length));
+    return await _heldBlobChunk(ref.id, index) ??
+        (throw const BlobUnavailableException());
   }
 
-  Future<void> _deleteFolderBlob(String blobId) =>
-      _requireFolder.store.delete(_folderBlobDir(blobId));
+  Future<Set<int>> _folderBlobChunks(String blobId) async =>
+      _chunkIndices(await _requireFolder.store.list(_folderBlobDir(blobId)));
+
+  /// Deletes the chunks on every route and the copies in the replica.
+  Future<void> _deleteFolderBlob(String blobId) async {
+    final dir = _folderBlobDir(blobId);
+    await _requireFolder.store.delete(dir);
+    await _replica.delete(dir);
+  }
 }
+
+final RegExp _chunkName = RegExp(r'^(0|[1-9]\d*)\.chunk$');
+
+/// The chunk indices among the names of a blob's directory.
+Set<int> _chunkIndices(List<String> names) => {
+  for (final n in names)
+    if (_chunkName.firstMatch(n) case final m?) int.parse(m.group(1)!),
+};

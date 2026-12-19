@@ -469,8 +469,11 @@ device reads, because every file is sealed or signed. The routes have these limi
   within 4 MiB. For `high` it reveals only a power of two of chunks, a coarse class. Blob ids are random
   and unrelated to record ids, so the server cannot tell which record names a blob, though timing may
   suggest it.
-- **Blobs on a peers-only pool**: a pool with peers alone keeps blobs on the device only. Other members
-  cannot read them. This is a known limit.
+- **Blobs on a peers-only pool**: a member that lacks a chunk fetches it from another member over a
+  member session. The chunk travels sealed and is kept only once it opens under the reference's key at
+  its own index: a member can withhold a chunk, never plant one. Any active member can fetch any chunk
+  it names, as it holds the keys anyway. Deleting a blob frees the deleting device's copy only; each
+  member keeps its copy until its app deletes it there.
 - **Blob keys are not replaced on rotation**: a blob's key lives in its record and is random, not derived
   from the epoch key. Re-sealing the record keeps the key. See Forward secrecy for when a removed device's
   access to a blob ends.

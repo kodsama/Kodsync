@@ -276,24 +276,98 @@ extension KodsyncPeerTesting on Kodsync {
     Map<String, List<String>> remembered = const {},
     int cap = kPeerDialCap,
   }) async => _exclusive(() async {
+    final outcomes = <PeerRoundOutcome>[];
+    for (final peer in _peerTargets(round, remembered, cap: cap)) {
+      outcomes.add(
+        await _dialPeer(
+          peer.id,
+          peer.endpoints,
+          peer.relay,
+          adapter,
+          ownEndpoint,
+        ),
+      );
+    }
+    return outcomes;
+  });
+
+  /// The members to dial, at most [cap], with the endpoints to try for each:
+  /// those [round] names first, so the cap goes to devices known to be
+  /// online, then [remembered] ones, each group in device id order.
+  List<({String id, List<String> endpoints, Uint8List? relay})> _peerTargets(
+    PresenceRound round,
+    Map<String, List<String>> remembered, {
+    int cap = kPeerDialCap,
+  }) {
     final chain = _requirePool.chain;
     final seen = round.peers.keys.toList()..sort();
     final rest = [
       for (final id in remembered.keys)
         if (!seen.contains(id) && chain.isActive(id)) id,
     ]..sort();
-    final outcomes = <PeerRoundOutcome>[];
-    for (final id in [...seen, ...rest].take(cap)) {
-      final endpoints = {
-        ...?round.peers[id],
-        ...?remembered[id],
-      }.take(kPresenceEndpointsMax).toList();
-      outcomes.add(
-        await _dialPeer(id, endpoints, round.relays[id], adapter, ownEndpoint),
-      );
+    return [
+      for (final id in [...seen, ...rest].take(cap))
+        (
+          id: id,
+          endpoints: {
+            ...?round.peers[id],
+            ...?remembered[id],
+          }.take(kPresenceEndpointsMax).toList(),
+          relay: round.relays[id],
+        ),
+    ];
+  }
+
+  /// Asks the member on [session] for the chunks of [ref] in [wanted], and
+  /// keeps in the replica each that opens under the record's key at its own
+  /// index, so a member can withhold a chunk but never plant one. Each chunk
+  /// kept leaves [wanted]. Throws [PeerException] for an answer out of
+  /// protocol and [IntegrityException] for a chunk that does not open; the
+  /// chunks kept before it stay. Closes the session.
+  Future<void> fetchBlobChunks(
+    PeerSession session,
+    BlobRef ref,
+    List<int> wanted,
+  ) async {
+    final p = _requirePool;
+    final dir = _folderBlobDir(ref.id);
+    try {
+      await session.send(encodeBlobFetch(ref.id, wanted));
+      // The member's endpoint: a fetch is not a sync, so it is not kept.
+      await session.receive();
+      final asked = wanted.toSet();
+      var count = 0;
+      while (true) {
+        final frame = await session.receive();
+        if (frame.length == 5 && frame[0] == _tagBlobEnd) {
+          if (ByteData.sublistView(frame, 1).getUint32(0) != count) {
+            throw const PeerException('blob chunk count does not match');
+          }
+          return;
+        }
+        if (frame.length != 5 + kBlobSealedBytes || frame[0] != _tagBlobChunk) {
+          throw const PeerException('unknown blob frame');
+        }
+        final index = ByteData.sublistView(frame, 1, 5).getUint32(0);
+        if (!asked.remove(index)) {
+          throw const PeerException('blob chunk not asked for');
+        }
+        final sealed = Uint8List.sublistView(frame, 5);
+        await openBlobChunk(
+          ref: ref,
+          app: p.keys.app,
+          poolId: p.keys.poolId,
+          index: index,
+          sealed: sealed,
+        );
+        await _replica.writeOnce('$dir/$index.chunk', sealed);
+        wanted.remove(index);
+        count++;
+      }
+    } finally {
+      await session.close();
     }
-    return outcomes;
-  });
+  }
 
   /// Serves one inbound connection: the TLS handshake as the listener, then one
   /// exchange. The session closes either way, and a failure is thrown.

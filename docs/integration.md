@@ -154,7 +154,7 @@ final bytes = await sync.getBlob(file);
 - `deleteBlob(ref)` frees the bytes. Delete a blob only when no record still names it.
 - Use `Sensitivity.high` for a file whose size would give it away. A high blob holds up to twice the bytes, as padding chunks.
 - A blob counts toward the pool quota, and a chunk costs 4 MiB whatever the file's real size. A failed upload deletes its own chunks. To cover a crash mid-upload, keep the id `onStart` hands you until the record naming the blob is saved; on the next start, free leftovers with `deleteBlobId(id)`.
-- Chunks go to every store route that is up (server and shared folders) and are read from the first route that has them. A pool with peers alone keeps its blobs on the device only, so other members cannot read them. Give such a pool a server or folder route for files.
+- Chunks go to every store route that is up (server and shared folders) and are read from the first route that has them. A pool with peers alone keeps its blobs on the devices: `getBlob` fetches a chunk this device lacks from a member that is online, checks it, and keeps it for later reads. When no member that holds it answers, it throws `BlobUnavailableException`. `deleteBlob` frees this device's copy only, so call it on each device, for example after a sync applied the delete of the record that named the blob.
 
 The `FakeServer` in `package:kodsync/testing.dart` stores chunks, checks their size, and answers `507 quota_exceeded` past 256 MiB a pool.
 
@@ -328,6 +328,7 @@ A start is contested only when another device's write lands on the route between
 | --- | --- |
 | `InvalidCodeException` | "That QR is not valid. Scan again, or make a new one on the other device." With `code == 'other_app'`: "That code is for another app." With `unsupported_version`: "That code is from another version. Update the app on both devices." |
 | `DeviceUnreachableException` from `readOffer` or `addDevice` | "Cannot reach the new device. Put both devices on the same network and try again." |
+| `BlobUnavailableException` from `getBlob` | "This file is on another device. Open the app on that device, then try again." |
 | `DigitsMismatchException` from `acceptWelcome` | "The digits do not match. Cancel and start again on both devices. If you did not scan it yourself, someone else may have answered." |
 | `WrongRecoveryWordsException` (an `InvalidCodeException`) from `recover` or `completeRecovery` | "These words are not this pool's recovery kit." |
 | `KodsyncException` with `code == 'recovery_waiting'` | "This recovery is not open yet. Come back at `completesAt`, or later." A peers-only recovery also waits for a member's countersign. Retry `completeRecovery` later; nothing is lost. |
@@ -469,7 +470,7 @@ A peer pool recovers with its kit like any other, through `route: PoolRoute.peer
 - **Reachability.** Peers dial the addresses in the presence. Two devices on one network reach each other directly. Across the internet they reach each other directly only where the address is reachable (port forwarding or a VPN). Otherwise they use the server's relay, which needs the server to run with `KODSYNC_PEERS=true`. A hole punch then upgrades a relayed session to a direct one when both NATs allow it. A symmetric NAT stays on the relay. Without a relay, a device behind a NAT with no forwarding is not reached from outside its network.
 - **The server learns some things.** It learns that some devices are online at some addresses, at what times, and how often they post. It learns nothing about records, members or keys.
 - **Pairing needs both screens.** The QR code carries the offer secret, the fingerprint of the new device's key and its addresses. Show it only to the member who will approve, and check the six digits as for any join.
-- **Blobs stay on the devices.** Chunks go to store routes only. A pool with peers alone keeps its blobs on the device only, so other members cannot read them.
+- **Files need their holder online.** A pool with peers alone keeps its blobs on the devices. A member reads a blob it lacks only while a device that holds it is online, and then keeps a copy. Each device frees its own copy with `deleteBlob`.
 
 ## Entitlement gate
 

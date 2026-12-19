@@ -46,8 +46,10 @@ app makes a new pool. Folder and peer pools from 1.1 open as before.
   sync still commits on the device. A write that no route takes throws outside a sync.
 - `RouteUnavailableException` lets an app's `FolderStore` report an unreachable store.
   `FolderLimitException` is exported.
-- Blobs are written to every route that is up and read from the first that has them. A pool with
-  peers alone keeps blobs on the device, because other members cannot read them.
+- Blobs are written to every route that is up and read from the first that has them. In a pool with
+  peers alone, `getBlob` fetches a chunk this device lacks from a member and keeps it once it opens.
+  `BlobUnavailableException` reports that no member holding it answered. `deleteBlob` frees this
+  device's copy.
 - `directJoin` (default true) controls the listener. `directJoin: false` opens none.
 - A device that joined a shared folder keeps its own login for that folder as a stand-in route.
 - `openOffer` sends the hello to the server, to each `joinFolders` folder and, unless

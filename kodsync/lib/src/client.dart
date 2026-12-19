@@ -1003,28 +1003,53 @@ class Kodsync {
     SyncAdapter adapter,
     String ownEndpoint,
   ) async {
+    try {
+      final report = await _withPeer(
+        deviceId,
+        endpoints,
+        relay,
+        (session, {dialed, relayed = false}) => _exchangeOn(
+          session,
+          adapter,
+          endpoint: ownEndpoint,
+          dialed: dialed,
+          relayed: relayed,
+        ),
+      );
+      return PeerRoundOutcome(deviceId, report: report);
+    } on Object catch (e) {
+      return PeerRoundOutcome(deviceId, error: e);
+    }
+  }
+
+  /// Runs [run] on a session with [deviceId]: on each direct endpoint in
+  /// turn, then on the relay when [relay] names one, until a run completes.
+  /// Throws the last failure when none does.
+  Future<T> _withPeer<T>(
+    String deviceId,
+    List<String> endpoints,
+    Uint8List? relay,
+    Future<T> Function(PeerSession session, {String? dialed, bool relayed}) run,
+  ) async {
     Object error = const PeerException('no endpoint to dial');
     for (final endpoint in endpoints) {
       try {
         final (host, port) = _splitEndpoint(endpoint);
-        final report = await _exchangeOn(
+        return await run(
           await openPeerSession(
             await dialPeer(host, port, timeout: kPeerDirectTimeout),
             initiator: true,
             expectPeer: deviceId,
           ),
-          adapter,
-          endpoint: ownEndpoint,
           dialed: endpoint,
         );
-        return PeerRoundOutcome(deviceId, report: report);
       } on Object catch (e) {
         error = e;
       }
     }
     if (relay != null) {
       try {
-        final report = await _exchangeOn(
+        return await run(
           await openPeerSession(
             await dialRelay(
               _requirePool.server,
@@ -1034,16 +1059,13 @@ class Kodsync {
             initiator: true,
             expectPeer: deviceId,
           ),
-          adapter,
-          endpoint: ownEndpoint,
           relayed: true,
         );
-        return PeerRoundOutcome(deviceId, report: report);
       } on Object catch (e) {
         error = e;
       }
     }
-    return PeerRoundOutcome(deviceId, error: error);
+    throw error;
   }
 
   /// Runs one exchange on [session], which it closes. Both sides first send
@@ -2380,7 +2402,7 @@ class Kodsync {
     final hash = BlobHash();
     final chunks = dataChunks(ref.length);
     for (var i = 0; i < chunks; i++) {
-      final sealed = await _folderBlobChunk(ref.id, i);
+      final sealed = await _folderBlobChunk(p, ref, i);
       final plain = await openBlobChunk(
         ref: ref,
         app: p.keys.app,
@@ -2397,7 +2419,9 @@ class Kodsync {
     }
   }
 
-  /// Deletes the blob's chunks from the server and frees their bytes.
+  /// Deletes the blob's chunks from the pool's routes and this device's
+  /// replica, and frees their bytes. In a pool with peers alone, another
+  /// member's copy stays until that device deletes it too.
   Future<void> deleteBlob(BlobRef ref) => deleteBlobId(ref.id);
 
   /// Deletes a blob's chunks by id alone: for an upload that never finished,

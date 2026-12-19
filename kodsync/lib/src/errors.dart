@@ -128,6 +128,17 @@ class IntegrityException extends KodsyncException {
   const IntegrityException(super.message);
 }
 
+/// A pool with peers holds a file on other devices alone, and no member that
+/// has it answered. Nothing is wrong with the file: read it again when a
+/// device that holds it is online.
+class BlobUnavailableException extends KodsyncException {
+  const BlobUnavailableException()
+    : super(
+        'This file is on another device that cannot be reached now. Try again when that device is online.',
+        code: 'blob_unavailable',
+      );
+}
+
 /// The digits the person confirmed are not the ones the welcome shows, so the
 /// welcome may come from someone who answered the QR first.
 class DigitsMismatchException extends KodsyncException {

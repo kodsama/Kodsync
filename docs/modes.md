@@ -200,7 +200,7 @@ constructor as `deviceFolder`. Every pool needs it. Without it, `open` throws
   after the archive has verified it. A route can withhold a segment from a device. It cannot plant
   one.
 - Offers, clock probes and blobs are not kept on the replica, except for a pool with no store route
-  (see Peers route).
+  (see Peers route) and for blob chunks fetched from a member (see Blobs per route).
 
 ## Read and write rules
 
@@ -371,7 +371,8 @@ members hold the data, and a sync with a member moves only what the other side l
 A pool with the peers route alone needs no store. It is made, paired and synced between devices
 that can reach each other. The server, when one is reachable, helps them find each other. The
 server sees only rendezvous presences and its clock, and, with the relay on, the sealed bytes of
-relayed sessions. It holds no pool, chain, record or blob for a peers-only pool.
+relayed sessions. It holds no pool, chain, record or blob for a peers-only pool. Blobs move between
+members on demand (see Blobs per route).
 
 Each round finds members two ways: the rendezvous and the endpoints the device remembers. None is
 required, and the failure of one does not fail the round. There is no local-network or multicast
@@ -521,12 +522,17 @@ reference (see [protocol.md](protocol.md#blobs-files-too-large-for-a-record)).
   route that is up. A read takes it from the first route that has it.
 - A chunk name is written once. A name that already holds other bytes fails the put. A read fails on a
   missing chunk or a chunk that does not open.
-- Delete removes the blob's chunks from each route that is up.
+- Delete removes the blob's chunks from each route that is up, and the copies in this device's
+  replica.
 - The record that names a blob is written after its chunks, so a reader never finds a reference
   without its chunks.
-- **Peers-only limit.** A pool with the peers route and no store route keeps its blobs on the device
-  that stored them. Other members cannot read them. Add a store route when a blob must reach every
-  member.
+- **Peers route.** A pool with the peers route and no store route keeps its blobs in the replica of the
+  device that stored them. A member that reads a chunk it holds on no route and not in its replica
+  fetches it from the other members, as a sync dials them, at most 16 chunks a session. A chunk is
+  kept in its replica only once it opens under the reference's key at its own index, so a member can
+  withhold a chunk but never plant one. When no member that holds it answers, the read throws
+  `BlobUnavailableException`. Delete frees this device's copy only: each member frees its own when its
+  app deletes the blob there. The frames are in [protocol.md](protocol.md#peer-sessions).
 
 ## Pairing over each route
 

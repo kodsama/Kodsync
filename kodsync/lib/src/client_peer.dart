@@ -1119,6 +1119,45 @@ const List<String> _snapshotRoots = ['feeds', 'recover'];
 /// wraps. A peer endpoint is text, so no endpoint frame is this single byte.
 const int _tagWrapsFetch = 0x00;
 
+/// The first byte of a member's blob fetch, sent in place of its endpoint. An
+/// endpoint is `host:port` text, so it never starts with this byte.
+const int _tagBlobFetch = 0x01;
+const int _tagBlobChunk = 0x01;
+const int _tagBlobEnd = 0x02;
+
+/// Most chunks one blob fetch asks for: 64 MiB, so serving one holds the
+/// member's own sync for seconds, not minutes.
+const int kPeerBlobChunksMax = 16;
+
+/// A blob fetch: `0x01 || u32be(n) || n * u32be(index) || blob id`.
+Uint8List encodeBlobFetch(String blobId, List<int> indices) => cat([
+  [_tagBlobFetch],
+  u32(indices.length),
+  for (final i in indices) u32(i),
+  utf8.encode(blobId),
+]);
+
+/// The blob id and chunk indices of a fetch. Throws [PeerException] for a
+/// fetch out of bounds; the id is checked where it names a path.
+({String blobId, Set<int> indices}) decodeBlobFetch(Uint8List frame) {
+  final data = ByteData.sublistView(frame);
+  final n = frame.length >= 5 ? data.getUint32(1) : 0;
+  if (n == 0 || n > kPeerBlobChunksMax || frame.length < 5 + 4 * n) {
+    throw const PeerException('blob fetch out of bounds');
+  }
+  final indices = {for (var k = 0; k < n; k++) data.getUint32(5 + 4 * k)};
+  if (indices.any((i) => i >= kBlobMaxChunks)) {
+    throw const PeerException('blob fetch names a chunk past the cap');
+  }
+  return (
+    blobId: utf8.decode(
+      Uint8List.sublistView(frame, 5 + 4 * n),
+      allowMalformed: true,
+    ),
+    indices: indices,
+  );
+}
+
 /// Every file under [dir], found by listing: a path with no children is a file.
 Future<List<String>> _filesUnder(FolderStore store, String dir) async {
   final out = <String>[];
@@ -1174,6 +1213,14 @@ extension _PeerRecovery on Kodsync {
   }) async {
     await session.send(Uint8List.fromList(utf8.encode(endpoint)));
     final first = await session.receive();
+    if (first.isNotEmpty && first[0] == _tagBlobFetch) {
+      try {
+        await _serveBlobChunks(session, decodeBlobFetch(first));
+      } finally {
+        await session.close();
+      }
+      return;
+    }
     if (first.length == 1 && first[0] == _tagWrapsFetch) {
       try {
         await _sendFiles(session, _requireFolder.store, const [
@@ -1192,6 +1239,70 @@ extension _PeerRecovery on Kodsync {
       received: first,
     );
   }
+
+  /// Member: sends the chunks of a fetch that this device holds, each as
+  /// `0x01 || u32be(index) || sealed chunk`, then `0x02 || u32be(count)`. The
+  /// chunks stay sealed: the fetching member opens them with the key its
+  /// record carries.
+  Future<void> _serveBlobChunks(
+    PeerSession session,
+    ({String blobId, Set<int> indices}) fetch,
+  ) async {
+    var sent = 0;
+    for (final index in fetch.indices) {
+      final sealed = await _heldBlobChunk(fetch.blobId, index);
+      if (sealed == null) continue;
+      await session.send(
+        cat([
+          [_tagBlobChunk],
+          u32(index),
+          sealed,
+        ]),
+      );
+      sent++;
+    }
+    await session.send(
+      cat([
+        [_tagBlobEnd],
+        u32(sent),
+      ]),
+    );
+  }
+
+  /// Fetches from the pool's members the chunks of [ref] from [from] on that
+  /// this device lacks, at most [kPeerBlobChunksMax] of them. Members are
+  /// dialed as a sync dials them, until the chunks are in. A member that
+  /// fails, or sends a chunk that does not open, is left for the next.
+  Future<void> _fetchPeerBlob(BlobRef ref, int from, int count) =>
+      _exclusive(() async {
+        final dir = _folderBlobDir(ref.id);
+        final held = _chunkIndices([
+          ...await _requireFolder.store.list(dir),
+          ...await _replica.list(dir),
+        ]);
+        final wanted = [
+          for (var i = from; i < count; i++)
+            if (!held.contains(i)) i,
+        ].take(kPeerBlobChunksMax).toList();
+        final server = _peerServer;
+        final round = await exchangePresences([
+          ...?server?.endpoints,
+        ], relay: server?.relayToken);
+        for (final peer in _peerTargets(round, _requirePool.peerEndpoints)) {
+          if (wanted.isEmpty) return;
+          try {
+            await _withPeer(
+              peer.id,
+              peer.endpoints,
+              peer.relay,
+              (session, {dialed, relayed = false}) =>
+                  fetchBlobChunks(session, ref, wanted),
+            );
+          } on Object {
+            // This member is out of reach or misbehaved; the next may serve.
+          }
+        }
+      });
 
   /// Joiner: dials each endpoint in turn, proves the kit, and takes the
   /// member's snapshot into [folder]. With [push], it then sends the recover

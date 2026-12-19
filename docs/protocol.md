@@ -1100,6 +1100,12 @@ a chain, and the CertificateVerify signature proves its holder.
 - Wraps sessions. Once its complete is admitted, the recovered device dials a member as itself, with
   its device key. Members admit it as they admit any active member. It sends the one-byte request
   `0x00` in place of an endpoint, and the member answers with its `wraps/` files.
+- Blob sessions. A member that lacks blob chunks dials another member as itself, as for a sync, and
+  sends a blob fetch in place of its endpoint: `0x01 || u32be(n) || n * u32be(index) || blob id`, with
+  `n` from 1 to 16 and each index below 1024. The member answers each chunk it holds with
+  `0x01 || u32be(index) || sealed chunk`, then `0x02 || u32be(count)`, and closes the session. The
+  fetching member opens each chunk with the key its reference carries before it keeps it. A fetch out
+  of bounds, or an id that is not a blob id, closes the session.
 - Offer sessions. The new device presents a fresh self-signed ML-DSA-87 certificate, and the SHA-384
   of its raw key is the QR's `f`. The member pins that key and presents no client certificate.
   CNSA 2.0's TLS profile forbids authentication by a pre-shared key alone, so the offer secret
