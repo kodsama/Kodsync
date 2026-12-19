@@ -1153,36 +1153,48 @@ class Kodsync {
     if (store is PoolStore) await store.catchUp(strict: true, self: _dev.id);
   });
 
-  /// Makes the pool known to a server added as a route: the genesis entry
-  /// says who may write, and the feeds this device then relays name every
-  /// member since. A server that knows the pool already is left as it is.
+  /// Makes the pool known to a server added as a route. The chain entries
+  /// show the server that this device is a member and who else may write.
+  /// A server that knows the pool already is left as it is.
   Future<void> _registerOn(Uri origin, _Pool p) async {
-    final genesis = await _genesisEntry();
+    final entries = await _chainEntries();
     try {
       await _apiFor(origin).createFeedPool(
         poolId: p.keys.poolId,
         app: config.appId,
         protocol: p.protocol,
         device: _deviceIn(_descriptor),
-        chain: genesis,
+        chain: entries.first,
+        entries: entries.sublist(1),
       );
     } on SyncApiException catch (e) {
       if (e.code != 'pool_exists') rethrow;
     }
   }
 
-  /// The pool's genesis entry, from the first segment of its creator's feed.
-  Future<Uint8List> _genesisEntry() async {
+  /// Every chain entry the pool's feeds carry, by seq, genesis first. A
+  /// server takes the pool only from a device the entries admit, so it is
+  /// sent them all; it applies each by the chain's rules and skips the rest.
+  Future<List<Uint8List>> _chainEntries() async {
     final store = _requireFolder.store;
+    final byHash = <String, ChainEntry>{};
     for (final device in await store.list('feeds')) {
-      final raw = await store.read('feeds/$device/0.seg');
-      if (raw == null) continue;
-      for (final e in Segment.parse(raw).entries) {
-        if (e.kind != FeedKind.chain) continue;
-        if (ChainEntry.parse(e.bytes).kind == ChainKind.genesis) return e.bytes;
+      for (final name in await store.list('feeds/$device')) {
+        if (!name.endsWith('.seg')) continue;
+        final raw = await store.read('feeds/$device/$name');
+        if (raw == null) continue;
+        for (final e in Segment.parse(raw).entries) {
+          if (e.kind != FeedKind.chain) continue;
+          byHash[b64u(await sha512(e.bytes))] = ChainEntry.parse(e.bytes);
+        }
       }
     }
-    throw const IntegrityException('the pool holds no genesis entry');
+    final entries = byHash.values.toList()
+      ..sort((a, b) => a.seq.compareTo(b.seq));
+    if (entries.isEmpty || entries.first.kind != ChainKind.genesis) {
+      throw const IntegrityException('the pool holds no genesis entry');
+    }
+    return [for (final e in entries) e.raw];
   }
 
   /// Drops [route] from this feed pool. Its files stay where they are; no
@@ -1692,9 +1704,9 @@ class Kodsync {
           final blob = await _routeWelcome(offer, offer.route!);
           if (blob != null) return await _openWelcome(offer, blob, digits);
         }
-      } on SyncApiException catch (e) {
-        if (e.code == 'offer_gone') return null;
-        rethrow;
+      } on OfferExpiredException {
+        // The server ended the offer on its own clock before this device's.
+        return null;
       }
       await _sleep(_pollEvery);
     }
@@ -2014,14 +2026,10 @@ class Kodsync {
     return _readPeerOffer(keys, qr.endpoints, fingerprint, p.server);
   }
 
-  /// Whether this pool can take the device that sent [hello]. A folder pool
-  /// has no server, so [server] is null there.
-  Compatibility _offerCompatibility(Hello hello, _Pool p, {Uri? server}) {
+  /// Whether this pool can take the device that sent [hello].
+  Compatibility _offerCompatibility(Hello hello, _Pool p) {
     if (hello.app != config.appId) return Compatibility.appMismatch;
     if (hello.poolId == p.keys.poolId) return Compatibility.alreadyMember;
-    if (server != null && originOf(server) != originOf(p.server)) {
-      return Compatibility.differentServer;
-    }
     if (p.protocol > hello.device.protocolMax) {
       return Compatibility.deviceTooOld;
     }

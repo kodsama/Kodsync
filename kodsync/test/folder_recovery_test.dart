@@ -545,6 +545,37 @@ void main() {
     );
   });
 
+  group('a veto that replaces the kit', () {
+    test('stops the recovery and holds new words that only the owner may '
+        'make', () async {
+      final clock = TestClock();
+      final g = await folderGroup(
+        2,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+      final r = folderDevice('recovering', 9, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        route: PoolRoute.folder(_folderOf(g)),
+      );
+      await g.devices[1].sync(g.adapters[1]);
+      await expectLater(
+        g.devices[1].vetoRecoveryAndReplaceKit(r.device.id),
+        throwsA(isA<KodsyncException>()),
+      );
+
+      await g.owner.sync(g.adapters[0]);
+      final fresh = await g.owner.vetoRecoveryAndReplaceKit(r.device.id);
+      await g.owner.confirmRecoveryKit();
+      expect(fresh.wordsText, isNot(g.wordsText));
+      expect(await g.owner.checkRecoveryWords(fresh.wordsText), isTrue);
+      expect(await g.owner.checkRecoveryWords(g.wordsText), isFalse);
+    });
+  });
+
   group('a recovery kit made after a rotation', () {
     test('is refused when a wrap for its recipient already exists', () async {
       final store = _RefusingFolder('wraps/2/');

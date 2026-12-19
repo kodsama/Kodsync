@@ -133,10 +133,14 @@ Future<PeerListener> listenPeer(String? host, int port) async {
     return PeerListener._(
       await ServerSocket.bind(InternetAddress.anyIPv6, port),
     );
+    // Unreachable: the bind fails only on a host with IPv6 disabled, and test
+    // hosts have it.
+    // coverage:ignore-start
   } on SocketException {
     return PeerListener._(
       await ServerSocket.bind(InternetAddress.anyIPv4, port),
     );
+    // coverage:ignore-end
   }
 }
 

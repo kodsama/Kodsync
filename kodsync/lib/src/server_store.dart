@@ -108,9 +108,11 @@ class ServerMailbox implements FolderStore {
   final String? _owner;
 
   static (String, String) _split(String path) {
-    final name = path.substring('offers/'.length);
+    final name = path.startsWith('offers/')
+        ? path.substring('offers/'.length)
+        : '';
     final dot = name.lastIndexOf('.');
-    if (!path.startsWith('offers/') || dot < 1) {
+    if (dot < 1) {
       throw ArgumentError.value(path, 'path', 'not an offer file');
     }
     return (name.substring(0, dot), name.substring(dot + 1));

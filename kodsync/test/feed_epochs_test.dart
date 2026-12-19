@@ -1625,5 +1625,40 @@ void main() {
       );
       expect(view.chain.isActive(_dave), isFalse);
     });
+
+    test('loose garbage does not disturb a clock-based contest', () async {
+      final dave = _sign(4);
+      await p.chain.add(
+        kind: ChainKind.recoverStart,
+        actor: kKitActor,
+        signer: p.kitSign,
+        payload: ChainPayload.recoverStart(
+          deviceId: _dave,
+          signPub: dave.publicKey,
+          boxPub: (_box(14)).publicKey,
+        ),
+      );
+      final ownerSeg = await _segment(_owner, p.owner, 0, ChainHead.zeroHash, [
+        for (final raw in p.chain.raw) _chainEntry(raw),
+      ]);
+      final asked = <String>[];
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [ownerSeg],
+        loose: [
+          Uint8List.fromList([9, 9]),
+        ],
+        archive: MemoryFeedArchive(),
+        recoveryElapsed: (_) async => false,
+        recoveryContested: (hash, device) async {
+          asked.add(device);
+          return false;
+        },
+      );
+      expect(asked, [_dave]);
+      expect(view.chain.isActive(_dave), isFalse);
+    });
   });
 }

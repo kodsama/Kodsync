@@ -10,6 +10,7 @@ import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/errors.dart';
 import 'package:kodsync/src/feed.dart';
 import 'package:kodsync/src/feed_state.dart';
+import 'package:kodsync/src/members.dart' show kRouteCollection;
 import 'package:kodsync/src/pool_keys.dart';
 import 'package:kodsync/src/wrap.dart';
 import 'package:test/test.dart';
@@ -1720,6 +1721,81 @@ void main() {
       );
       expect(merged.records.single.modifiedMs, 7);
     });
+
+    Future<Map<String, Uint8List?>> routesOf(
+      ({String? body, int at}) owner,
+      ({String? body, int at}) bob,
+    ) async {
+      Future<FeedEntry> head(
+        PoolKeys keys,
+        String who,
+        ({String? body, int at}) v,
+      ) async => FeedEntry(
+        FeedKind.record,
+        (await sealRecordVersion(
+          keys: keys,
+          writerHead: ChainHead(0, ChainHead.zeroHash),
+          collection: kRouteCollection,
+          localId: 'r',
+          body: v.body == null ? null : Uint8List.fromList(utf8Bytes(v.body!)),
+          modifiedMs: v.at,
+          schema: 1,
+          writerDeviceId: who,
+          parents: const [],
+          random: _rnd,
+        )).encode(),
+      );
+      final ownerSeg = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 2,
+        prev: await sha512(w.ownerSeg1),
+        entries: [await head(w.keys, _owner, owner)],
+      );
+      final bobSeg = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [await head(w.keys, _bob, bob)],
+      );
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [w.ownerSeg0, w.ownerSeg1, ownerSeg, bobSeg],
+        archive: MemoryFeedArchive(),
+      );
+      return (await mergeFeedRecords(
+        keys: w.keys,
+        view: view,
+        adapter: _Adapter((l, r) => const KeepLocal()),
+      )).routes;
+    }
+
+    test('concurrent route heads settle on the newest write', () async {
+      final routes = await routesOf((body: 'old', at: 5), (body: 'new', at: 9));
+      expect(utf8.decode(routes['r']!), 'new');
+      final swapped = await routesOf(
+        (body: 'new', at: 9),
+        (body: 'old', at: 5),
+      );
+      expect(utf8.decode(swapped['r']!), 'new');
+    });
+
+    test(
+      'a delete wins a tie between route heads, from either writer',
+      () async {
+        for (final (owner, bob) in [
+          ((body: null, at: 7), (body: 'live', at: 7)),
+          ((body: 'live', at: 7), (body: null, at: 7)),
+        ]) {
+          final routes = await routesOf(owner, bob);
+          expect(routes.containsKey('r'), isTrue);
+          expect(routes['r'], isNull);
+        }
+      },
+    );
 
     test(
       'a head that does not open is counted and the rest still folds',

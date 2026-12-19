@@ -413,34 +413,6 @@ class MemberView {
   final bool isOwner;
 }
 
-/// A record whose writer named a chain head this device does not hold: the
-/// writer and this device were shown different histories. The record is not
-/// applied. Its seal is the pool's, so the writer head is not forged by the
-/// server; a fork is reported, never repaired.
-class ForkEvidence {
-  const ForkEvidence({
-    required this.recordId,
-    required this.writerDeviceId,
-    required this.writerSeq,
-    required this.writerHash,
-    required this.ourHash,
-  });
-
-  /// The record's id as the server stores it.
-  final String recordId;
-
-  /// The device that sealed the record.
-  final String writerDeviceId;
-
-  /// The writer's head at the time it wrote: its chain sequence and hash.
-  final int writerSeq;
-  final Uint8List writerHash;
-
-  /// The hash this device holds at [writerSeq], or null when its chain stops
-  /// before that sequence even after a fetch.
-  final Uint8List? ourHash;
-}
-
 class PoolStatus {
   const PoolStatus({
     required this.poolId,
@@ -459,7 +431,6 @@ class PoolStatus {
     required this.recoveryKitOld,
     required this.recoveryKitSpent,
     this.serverWarnings = const [],
-    this.forks = const [],
   });
 
   /// The pool id.
@@ -520,9 +491,6 @@ class PoolStatus {
   /// Server counters that disagree with what this device verified, as in
   /// [SyncReport.serverWarnings].
   final List<String> serverWarnings;
-
-  /// Every fork this device has recorded and not cleared, one per record.
-  final List<ForkEvidence> forks;
 
   /// True when the recovery kit was set more than one year ago. Apps should
   /// ask the person to make a fresh kit with [Kodsync.newRecoveryKit].
@@ -603,7 +571,6 @@ class SyncReport {
     this.recoveryAttempt,
     this.writesHeld = false,
     this.serverWarnings = const [],
-    this.forks = const [],
     this.peers = const [],
     this.routes = const [],
   });
@@ -651,10 +618,6 @@ class SyncReport {
   /// is lying or ahead of the records this device can open.
   final List<String> serverWarnings;
 
-  /// Records this sync found written on a chain this device does not hold.
-  /// They are not applied; see [ForkEvidence].
-  final List<ForkEvidence> forks;
-
   /// Each other device's peer exchange in this sync, in device id order. Empty
   /// unless the pool is a peer pool.
   final List<PeerRoundOutcome> peers;
@@ -686,7 +649,6 @@ class SyncReport {
         recoveryAttempt: recoveryAttempt,
         writesHeld: writesHeld,
         serverWarnings: serverWarnings,
-        forks: forks,
         peers: p,
         routes: r,
       );

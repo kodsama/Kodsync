@@ -56,10 +56,7 @@ T _answer<T>(String route, int status, T Function() read) {
   try {
     return read();
   } on Object catch (error) {
-    if (error is TypeError ||
-        error is FormatException ||
-        error is RangeError ||
-        error is ArgumentError) {
+    if (error is TypeError || error is FormatException) {
       throw SyncApiException(
         status,
         'malformed_response',
@@ -262,7 +259,6 @@ class SyncApi {
     Json? body,
     Uint8List? raw,
     Map<String, String>? query,
-    int? protocol,
     int maxBytes = kMaxAnswerBytes,
   }) async {
     // A redirect would carry the bearer token to wherever it points.
@@ -270,7 +266,6 @@ class SyncApi {
       ..followRedirects = false;
     request.headers['Accept'] = 'application/json';
     if (token != null) request.headers['Authorization'] = 'Bearer $token';
-    if (protocol != null) request.headers['Kodsync-Protocol'] = '$protocol';
     if (body != null) {
       request.headers['Content-Type'] = 'application/json';
       request.body = jsonEncode(body);
@@ -342,17 +337,9 @@ class SyncApi {
     String? token,
     Json? body,
     Map<String, String>? query,
-    int? protocol,
   }) async {
     final response = _check(
-      await _exchange(
-        method,
-        path,
-        token: token,
-        body: body,
-        query: query,
-        protocol: protocol,
-      ),
+      await _exchange(method, path, token: token, body: body, query: query),
     );
     return (status: response.statusCode, body: _parseBytes(response.bodyBytes));
   }
@@ -473,6 +460,7 @@ class SyncApi {
     required int protocol,
     required DeviceIn device,
     required Uint8List chain,
+    List<Uint8List> entries = const [],
     String? entitlement,
   }) async {
     final r = await _send(
@@ -484,6 +472,7 @@ class SyncApi {
         'protocol': protocol,
         'device': device.toJson(),
         'chain': b64u(chain),
+        if (entries.isNotEmpty) 'entries': [for (final e in entries) b64u(e)],
         'entitlement': ?entitlement,
       },
     );
@@ -566,7 +555,11 @@ class SyncApi {
   /// status 404 when the server holds none.
   Future<Uint8List> getKit(Uint8List kitId) async {
     final r = await _send('GET', '/v1/kits/${b64u(kitId)}');
-    return unb64u(r.body['package']! as String);
+    return _answer(
+      'GET /v1/kits/{kitId}',
+      r.status,
+      () => unb64u(r.body['package']! as String),
+    );
   }
 
   /// One sealed file of an offer: `hello`, `answer`, `reveal` or `welcome`,

@@ -16,11 +16,13 @@ Zero-knowledge, post-quantum sync between a person's devices, for any app that w
 settings or data without a server that can read them.
 
 A device joins a **pool** by showing a QR code that a device already in the pool scans. Both
-screens then show six digits, and only once the person confirms on both that they match do the
-pool's keys travel, sealed, from one device to the other. Every pool has a two-word **keyword**, the same on
-every member, so a person can see which pool a device is in before it joins or moves. The joining
-device never asks how the pool syncs: the mode is chosen once, when the pool is made, and the
-library takes the route that pool uses.
+screens then show six digits. Only after the person confirms on both that the digits match do the
+pool's keys travel, sealed, to the new device. Every pool has a two-word **keyword**, the same on
+every member, so a person can see which pool a device is in before it joins.
+
+A pool syncs over one or more **routes**: a Kodsync server, a shared folder, or the devices
+themselves. Every device keeps a full replica of the pool and syncs it with each route it can
+reach. A pool can mix routes. The joining device needs no route choice.
 
 ## What it supports
 
@@ -31,14 +33,13 @@ library takes the route that pool uses.
 | Server | `kodsync-server`, Rust (axum) over SQLite or Postgres, with a Docker image and an nginx TLS proxy |
 | Data | Records (rows per collection, with conflict resolution), blobs up to 4 GiB in 4 MiB chunks, and encrypted backups |
 
-A pool keeps its sealed data in one of three places, chosen once when it is created. Every device
-that joins later follows it:
+A pool uses any mix of three routes:
 
-| Mode | Where the data lives | What a server sees |
+| Route | Where the sealed data goes | What a server sees |
 | --- | --- | --- |
-| Hosted | A Kodsync server | Public keys, sealed records and the metadata in [security.md](docs/security.md#who-can-do-what) |
-| Folder | A folder the person owns: WebDAV or a local or synced directory | No server at all; the storage provider sees sealed files |
-| Peer | Only on the devices, synced directly between them | Nothing of the pool. A server, when reachable, only helps devices find and reach each other (rendezvous and relay) |
+| Server | A Kodsync server, as a blind file store | Sealed files, public keys and the file paths in [security.md](docs/security.md#who-can-do-what) |
+| Folder | A folder the person owns: WebDAV or a local or synced directory | No server at all; the storage provider sees signed, sealed files |
+| Peers | Only the devices, synced directly between them | Nothing of the pool. A server, when reachable, only helps devices find and reach each other (rendezvous and relay) |
 
 Peer devices sync over TLS 1.3 by direct dial, by a hole punch through NAT, or through a relay
 that sees only TLS. Members remember each other's last addresses, so two members that know each
@@ -49,28 +50,31 @@ rendezvous or an address it remembers. [modes.md](docs/modes.md) has the details
 
 ## How it works
 
-Every device seals what the app gives it before it leaves the device. Where the sealed data goes
-depends on the pool's mode:
+Every device seals what the app gives it before it leaves the device. The device writes the
+sealed data to its replica, then to every route that is up:
 
 ```mermaid
 flowchart LR
   subgraph device[Each device]
     app[App database] -->|SyncAdapter| ks[Kodsync]
-    ks -->|"seal: AES-256-GCM under the pool's epoch key"| sealed[Sealed records and blobs]
+    ks -->|"seal: AES-256-GCM under the pool's epoch key"| replica[(Replica in the device folder)]
   end
-  sealed -->|hosted| server[(Kodsync server<br/>sealed records, public keys)]
-  sealed -->|folder| folder[(WebDAV or synced folder<br/>signed feed segments)]
-  sealed -->|peer| peers[Other devices<br/>TLS 1.3, direct, punched or relayed]
+  replica <-->|server route| server[(Kodsync server<br/>sealed files, public keys)]
+  replica <-->|folder route| folder[(WebDAV or synced folder<br/>signed feed segments)]
+  replica <-->|peers route| peers[Other devices<br/>TLS 1.3, direct, punched or relayed]
 ```
 
-Adding a device needs no account and no mode choice. The new device shows a QR code, offers
-itself on every route it has, and the member's pool takes the one it uses. The pool's keys move
+A route that is down is skipped for the sync. The sync still commits on the device. The next
+sync that reaches the route brings it up to date.
+
+Adding a device needs no account and no route choice. The new device shows a QR code and offers
+itself on every route it has. The member's pool answers on the route it uses. The pool's keys move
 only after the person has compared six digits on both screens:
 
 ```mermaid
 sequenceDiagram
   participant N as New device
-  participant R as Route (server, folder or direct)
+  participant R as Route (server mailbox, folder or direct)
   participant M as Member
   N->>N: Show QR: 256-bit secret, own addresses, server
   M->>N: Scan QR
@@ -82,7 +86,7 @@ sequenceDiagram
   R->>M: Reveal
   Note over N,M: Both screens show 6 digits from the secret, answer and nonce
   M->>M: Person confirms, member signs the add into the chain
-  M->>R: Welcome: epoch keys sealed to the new device
+  M->>R: Welcome: epoch keys and the pool's routes, sealed to the new device
   R->>N: Welcome
   N->>N: Person confirms, device checks the chain, keeps the pool
 ```
@@ -95,12 +99,13 @@ flowchart TB
   chain["Membership chain<br/>genesis, add, remove, rotate, recovery<br/>each entry signed with ML-DSA-87"] --> epochs
   epochs["Epoch keys, 512-bit<br/>wrapped to each member with ML-KEM-1024<br/>plus a secret it already holds"] --> data
   data["Records, blobs, backups<br/>AES-256-GCM"]
-  kit["Recovery kit words"] -.->|"opens the kit wrap after a delay any member can veto"| epochs
+  kit["Recovery kit words"] -.->|"opens the kit wrap after 72 hours on a route's clock; a member can veto"| epochs
 ```
 
 ## How to start
 
-1. **Run a server** (hosted and peer pools; a folder pool needs none). For development:
+1. **Run a server** for any pool that uses the server route. A folder-only or peers-only pool
+   needs none. For development:
 
    ```sh
    tool/dev-server.sh     # http://127.0.0.1:8080, open pool creation, scratch database
@@ -118,17 +123,17 @@ flowchart TB
        git:
          url: https://github.com/kodsama/Kodsync.git
          path: kodsync
-         ref: v1.1.1
+         ref: v1.2.0
    ```
 
    OpenSSL comes with it: a build hook bundles a prebuilt OpenSSL 4.1.1 for the target, checked
    against its pinned SHA-256. The app installs nothing.
 
-3. **Wire it and sync.** The app supplies a `SyncAdapter` over its own database and a
-   `SecretStore` over the platform's secure storage, then calls `open()`, `createPool(mode: ...)`
-   on the first device, `joinPool` / `addDevice` to add the others, and `sync()`. An app that
-   offers folder or peer pools also gives the `Kodsync` constructor their storage
-   (`deviceFolder`, `openFolder`), so any device can join any pool.
+3. **Wire it and sync.** The app supplies a `SyncAdapter` over its own database, a `SecretStore`
+   over the platform's secure storage, and a `SyncStateStore`. It also gives the `Kodsync`
+   constructor a `deviceFolder` for the device's replica, which every pool needs. An app that
+   offers shared folder pools adds `openFolder` and `joinFolders`. Then it calls `open()`,
+   `createPool()` on the first device, `joinPool` / `addDevice` to add the others, and `sync()`.
    [docs/quickstart.md](docs/quickstart.md) walks through it on one page;
    [docs/integration.md](docs/integration.md) is the full guide, with the screens and the error
    messages to show.
@@ -153,13 +158,16 @@ its own. The full inventory is in [security.md](docs/security.md#cryptographic-i
 ## How it is secured
 
 - **The server never holds a key.** Each pool has epoch keys that exist only on its devices. The
-  server stores sealed records and public keys, and cannot read data, names or the keyword.
+  server stores sealed files and public keys, and cannot read data, names or the keyword.
+- **A route can withhold data, never forge it.** Every file is signed or sealed. A route that
+  hides or drops a file cannot change what the devices read. Devices detect a route that hides
+  their own writes.
 - **Stored data rests on symmetric keys.** Records are sealed under 512-bit epoch secrets, and
   every wrap of an epoch key also needs a secret the recipient already holds, so recorded data
   stays sealed even if a quantum computer breaks every public-key scheme.
 - **Membership is a signed chain.** Every add, removal, rotation, ownership change and recovery is
-  an ML-DSA-87-signed entry that each device verifies. The server cannot add a device, forge a
-  removal or roll the chain back unseen.
+  an ML-DSA-87-signed entry that each device verifies. No route can add a device, forge a removal
+  or roll the chain back unseen.
 - **Adding a device is checked by the person.** The QR carries a 256-bit secret the server never
   sees. Both screens show six digits derived from it, the member's answer and a nonce the new
   device committed to. The member sends the pool's keys only after the person confirms they match,
@@ -167,8 +175,9 @@ its own. The full inventory is in [security.md](docs/security.md#cryptographic-i
   member that answered. Someone who relays or races the code produces other digits and receives
   nothing, and cannot slip a pool of their own onto the new device.
 - **Removal rotates keys.** Removing a device rotates the pool's epoch key, so it cannot read
-  anything written afterwards.
-- **Recovery** uses a printed kit of words. A recovery waits out a delay that any member can veto.
+  anything written afterwards. A removed device that asks a server gets the signed removal entry.
+- **Recovery** uses a printed kit of words. A recovery waits 72 hours on a route's clock. A member
+  can veto it. With no member left, the route's clock decides a contested start.
 - **Limits and hardening on the server:** per-address and per-site rate limits, body and request
   budgets, header and request timeouts, an optional entitlement gate on pool creation, and graceful
   shutdown.
@@ -182,8 +191,8 @@ The threat model, what each actor can and cannot do, and the known limits are in
 | | |
 | --- | --- |
 | [docs/quickstart.md](docs/quickstart.md) | One server, one package, two devices |
-| [docs/integration.md](docs/integration.md) | Wiring an app: adapter, screens, errors, backups |
-| [docs/modes.md](docs/modes.md) | Hosted, folder and peer pools |
+| [docs/integration.md](docs/integration.md) | Wiring an app: adapter, storage, screens, errors, backups, migration from 1.1 |
+| [docs/modes.md](docs/modes.md) | Routes: replica, server, folder and peers, pairing and recovery over each |
 | [docs/security.md](docs/security.md) | Threat model, controls, cryptographic inventory |
 | [docs/protocol.md](docs/protocol.md) | Every byte and route, versioning rules |
 | [server/README.md](server/README.md) | Running the server |
@@ -193,7 +202,7 @@ The threat model, what each actor can and cannot do, and the known limits are in
 
 ## Versions
 
-- Package `kodsync` 1.1 and server `kodsync-server` 1.1, protocol 2, API `/v1/`. Each pool records
+- Package `kodsync` 1.2 and server `kodsync-server` 1.2, protocol 2, API `/v1/`. Each pool records
   the protocol it is on; each device reports the range it supports. See
   [Versioning rules](docs/protocol.md#versioning-rules).
 - Each release is a `v*` tag. Its GitHub release carries the server image, an SBOM and SHA-512

@@ -471,16 +471,19 @@ class FakeServer {
       g.kitBoxPub!,
       'active',
     );
+    for (final e in (body['entries'] as List<Object?>?) ?? const []) {
+      await _apply(pool, unb64u(e! as String));
+    }
+    // Only a device the chain admits registers the pool, as on the server.
     final registrant = device['id']! as String;
-    pool.devices.putIfAbsent(
-      registrant,
-      () => FakeDevice(
-        registrant,
-        unb64u(device['signPub']! as String),
-        unb64u(device['boxPub']! as String),
-        'active',
-      ),
-    );
+    final known = pool.devices[registrant];
+    if (known == null ||
+        !(known.status == 'invited' || known.status == 'active') ||
+        b64u(known.signPub) != device['signPub'] ||
+        b64u(known.boxPub) != device['boxPub']) {
+      return _err(403, 'device_not_member');
+    }
+    known.status = 'active';
     pools[poolId] = pool;
     return _json(201, {'session': _issue(poolId, registrant)});
   }
@@ -531,7 +534,22 @@ class FakeServer {
     final actor = entry.actor == kKitActor
         ? pool.devices[kKitDevice]
         : pool.devices[entry.actor];
-    if (actor == null || actor.status == 'removed') return;
+    if (actor == null ||
+        !(actor.status == 'active' || actor.status == 'invited')) {
+      return;
+    }
+    // The chain's authority rules: the kit only recovers, and only the owner
+    // transfers, replaces the kit or removes another device.
+    final kit = entry.actor == kKitActor;
+    final recovering =
+        entry.kind == ChainKind.recoverStart ||
+        entry.kind == ChainKind.recoverComplete;
+    if (kit && !recovering) return;
+    final ownerOnly =
+        entry.kind == ChainKind.owner ||
+        entry.kind == ChainKind.kit ||
+        (entry.kind == ChainKind.remove && body.deviceId != entry.actor);
+    if (ownerOnly && entry.actor != pool.owner) return;
     if (!await entry.verify(
       app: pool.app,
       poolId: pool.id,

@@ -29,6 +29,18 @@ class _DropsOnce extends MemoryFolderStore {
   }
 }
 
+/// A folder that drops the first write of chunk 1 and lists a chunk the blob
+/// does not have.
+class _ListsStrayChunk extends _DropsOnce {
+  _ListsStrayChunk() : super(1);
+
+  @override
+  Future<List<String>> list(String dir) async => [
+    ...await super.list(dir),
+    if (dir.startsWith('blobs/')) '99.chunk',
+  ];
+}
+
 void main() {
   group('blobs in a folder pool', () {
     test(
@@ -110,6 +122,22 @@ void main() {
       final ref = await g.owner.putBlob(data);
       expect(store.dropped, isTrue);
       expect(await g.devices[1].getBlob(ref), data);
+    });
+
+    test('a folder that lists a chunk outside the blob fails the resumed '
+        'upload', () async {
+      final store = _ListsStrayChunk();
+      final g = await folderGroup(1, folder: store);
+      await expectLater(
+        g.owner.putBlob(_bytes(2 * kBlobChunkBytes + 5)),
+        throwsA(
+          isA<IntegrityException>().having(
+            (e) => e.message,
+            'message',
+            contains('outside the blob'),
+          ),
+        ),
+      );
     });
 
     test(

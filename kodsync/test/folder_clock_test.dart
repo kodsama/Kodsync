@@ -75,5 +75,19 @@ void main() {
         expect(await clock(hash), isTrue);
       },
     );
+
+    test('a completion file that is not a chain entry is not an end', () async {
+      final tmp = Directory.systemTemp.createTempSync('kodsync-clock-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final root = '${tmp.path}/kodsync-notes-pool';
+      final store = DirectoryStore(root);
+      await publishRecoverStart(store, _entry);
+      final hash = await sha512(_entry);
+      await File('$root/${recoverStartPath(hash)}')
+          .setLastModified(DateTime.now().subtract(const Duration(hours: 2)));
+      await store.writeOnce('recover/junk.complete', Uint8List.fromList([1]));
+      await store.writeOnce('feeds/other/0.seg', Uint8List.fromList([1]));
+      expect(await folderWritesAfterStart(store)(hash, 'dev'), isTrue);
+    });
   });
 }

@@ -23,10 +23,10 @@ It listens on `http://127.0.0.1:8080` with pool creation open and a scratch data
 From a release, without building: each tag's GitHub release carries `kodsync-server-<tag>.tar.gz`.
 
 ```sh
-gunzip -c kodsync-server-v1.1.0.tar.gz | docker load
+gunzip -c kodsync-server-v1.2.0.tar.gz | docker load
 docker run -p 127.0.0.1:8080:8080 -v kodsync-data:/data \
   -e KODSYNC_PUBLIC_ORIGIN=https://sync.example.com \
-  kodsync:v1.1.0
+  kodsync:v1.2.0
 ```
 
 The image serves plain HTTP on port 8080. Put a TLS proxy in front of it, as the compose file does, or reach it only from the same host. The command publishes the port on loopback only. Pool creation answers `403 pool_creation_closed` until `KODSYNC_ENTITLEMENT_KEYS` is set, and then answers `403 entitlement_required` to a request without a valid token.
@@ -45,14 +45,14 @@ dependencies:
     git:
       url: https://github.com/kodsama/Kodsync.git
       path: kodsync
-      ref: v1.1.0
+      ref: v1.2.0
 ```
 
 `pubspec.lock` pins the commit. To upgrade, change `ref` to a newer tag and read `CHANGELOG.md`.
 
 The package bundles OpenSSL 4.1.1 into the app through its build hook; nothing to install ([integration.md](integration.md#openssl-and-trust-anchors)).
 
-Wire a `Kodsync` once at start up, as [integration.md](integration.md#wiring) shows, with `server` set to the origin of the server from step 1.
+Wire a `Kodsync` once at start up, as [integration.md](integration.md#wiring) shows. Give it `server` set to the origin of the server from step 1, and a `deviceFolder` for this device's replica. Every pool needs one.
 
 ## 3. Create a pool
 
@@ -64,10 +64,19 @@ final kit = await sync.createPool();
 // Show kit.words once. Every device you add shows the same two-word keyword.
 ```
 
-`createPool()` makes a hosted pool. `createPool(mode: PoolMode.peer)` or `createPool(mode:
-PoolMode.folder, folder: descriptor)` keep the data on the devices or in a shared folder instead,
-with the storage the `Kodsync` constructor was given ([integration.md](integration.md#storage-for-every-mode)).
-The mode is chosen here, once.
+`createPool()` uses the server route. To add a shared folder or the devices themselves, pass the routes:
+
+```dart
+final kit = await sync.createPool(
+  routes: [
+    const PoolRoute.server(),
+    PoolRoute.folder(folderDescriptor), // needs openFolder in the constructor
+    const PoolRoute.peers(),
+  ],
+);
+```
+
+A pool can use any mix of routes, and the list can change later with `addRoute` and `removeRoute` ([integration.md](integration.md#routes)). A pool keeps at least one route.
 
 ## 4. Add a second device
 
@@ -82,7 +91,7 @@ final membership = await sync.joinPool(
 );
 ```
 
-The new device never says which kind of pool it joins: the same call joins a hosted, folder or peer pool, and `membership.mode` says which it was. Its offer goes out on every route it has, the server and its own network addresses, so a peer pool's member on the same network adds it even with the server down.
+The new device does not choose a route. Its offer goes out on every route it has: the server, the folders it joined, and its own network addresses. A peers route on the same network adds it even with the server down.
 
 It returns the new membership, or null when the person said the digits differ, the offer expired or `cancelled` returned true. Any error cancels the offer and is rethrown. `DigitsMismatchException` means the digits differed, so the device did not join.
 
@@ -97,14 +106,14 @@ final joined = await sync.addDevice(
 );
 ```
 
-It returns true once the new device is a member, and false when the person said the digits differ or the offer was cancelled or expired. `OfferExpiredException`, `OfferTakenException` and `AlreadyInPoolException` pass through for the app to show.
+It returns true once the new device is a member and its first segment is on a store route. It returns false when the person said the digits differ or the offer was cancelled or expired. `OfferExpiredException`, `OfferTakenException` and `AlreadyInPoolException` pass through for the app to show.
 
 Both devices show the same six digits, and the person confirms on each that they match. The member sends the pool's keys only after its confirmation, and the new device accepts them only after its own. The step-by-step calls behind these two, for apps that show the keyword or need more control, are in [integration.md](integration.md). Most apps need only `joinPool` and `addDevice`.
 
 ## 5. Sync
 
 ```dart
-await sync.sync(adapter); // push local changes, then pull remote ones
+await sync.sync(adapter); // push local changes to every route, then pull remote ones
 ```
 
-Run it when the app starts, after local writes, and when the app returns to the foreground. [integration.md](integration.md#when-to-run-sync) covers the rest, including the screens the person must see.
+Run it when the app starts, after local writes, and when the app returns to the foreground. A route that fails is skipped for that sync and listed in `SyncReport.routes`. [integration.md](integration.md#when-to-run-sync) covers the rest, including the screens the person must see.

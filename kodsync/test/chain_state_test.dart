@@ -296,6 +296,37 @@ void main() {
       expect(after.isActive(bob.id), isFalse);
     });
 
+    test('an owner transfer makes another active member the owner', () async {
+      await chain.add(
+        ChainKind.add,
+        alice.id,
+        ChainPayload.add(
+          deviceId: bob.id,
+          signPub: bob.signPub,
+          boxPub: bob.boxPub,
+        ),
+        alice.sign,
+      );
+      final state = await chain.replay();
+      final byBob = await chain.build(
+        ChainKind.owner,
+        bob.id,
+        ChainPayload.owner(deviceId: bob.id),
+        bob.sign,
+      );
+      await _expectRefused(() => state.extend(byBob));
+      final after = await state.extend(
+        await chain.build(
+          ChainKind.owner,
+          alice.id,
+          ChainPayload.owner(deviceId: bob.id),
+          alice.sign,
+        ),
+      );
+      expect(after.owner, bob.id);
+      expect(state.owner, alice.id);
+    });
+
     test('a device may leave on its own', () async {
       await chain.add(
         ChainKind.add,

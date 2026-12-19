@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -72,6 +73,36 @@ void main() {
         caseSensitive: false,
       ).allMatches(heads.single).map((m) => m.group(1)).toList();
       expect(lengths, ['2']);
+    });
+  });
+
+  group('an event stream', () {
+    test('delivers each event as it arrives, before the body ends', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      final firstSeen = Completer<void>();
+      server.listen((socket) async {
+        await _readHead(socket);
+        socket.add(
+          utf8.encode(
+            'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n'
+            'Transfer-Encoding: chunked\r\n\r\n9\r\ndata: a\n\n\r\n',
+          ),
+        );
+        await socket.flush();
+        await firstSeen.future;
+        socket.add(utf8.encode('9\r\ndata: b\n\n\r\n0\r\n\r\n'));
+        await socket.close();
+      });
+      final response = await ProfileHttpClient().send(
+        http.Request('GET', Uri.parse('http://127.0.0.1:${server.port}/e')),
+      );
+      final events = <String>[];
+      await for (final text in response.stream.transform(utf8.decoder)) {
+        events.add(text);
+        if (events.length == 1) firstSeen.complete();
+      }
+      expect(events, ['data: a\n\n', 'data: b\n\n']);
     });
   });
 

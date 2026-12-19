@@ -395,7 +395,7 @@ extension _FolderPools on Kodsync {
       await ChainState.replay(
         app: config.appId,
         poolId: poolId,
-        entries: [(raw: genesis, receivedAt: null)],
+        entries: [(raw: genesis, receivedAt: _nowSec)],
         recoveryMinWait: kRecoveryMinWait,
       ),
     )..routes = routes;
@@ -522,11 +522,16 @@ extension _FolderPools on Kodsync {
         (head.seq < held.seq || !view.hasEntry(held.seq, held.hash))) {
       return false;
     }
+    // The feeds carry no time, so the kit's age counts from the first read
+    // that showed this device the kit.
+    final sameKit =
+        view.kitId != null && constantTimeEquals(p.chain.kitId, view.kitId!);
     p.chain = ChainState.fromVerifiedView(
       view,
       app: config.appId,
       poolId: p.keys.poolId,
       recoveryMinWait: kRecoveryMinWait,
+      kitReceivedAt: sameKit ? p.chain.kitReceivedAt : _nowSec,
     );
     return true;
   }

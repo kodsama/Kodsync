@@ -4,6 +4,99 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Tags `v*` start the release
 workflow, which publishes the server image, its SBOM and checksums, signed with ML-DSA-87.
 
+## 1.2.0 - 2026-12-19
+
+Pools sync over routes: a server, a shared folder, or the devices. Protocol 2, API `/v1/`. Hosted
+pools are not carried over: a 1.1 device forgets its hosted pools when it opens with 1.2, and the
+app makes a new pool. Folder and peer pools from 1.1 open as before.
+
+### Breaking
+
+- `PoolMode` is removed. Every pool is a feed pool with routes. `createPool(routes:)` replaces
+  `createPool(mode:, folder:)`, and `createPool()` uses the server route.
+- Hosted pools are not carried over. An open forgets a stored hosted pool.
+- `deviceFolder` is required for every pool. Without it, a pool throws `FolderRequiredException`.
+- `recover` and `completeRecovery` take `route:` in place of `server:`, `folder:` and `peer:`.
+- `PoolMembership` drops `server` and `mode` and gains `routes`. `IncomingWelcome` drops `server`
+  and `mode`, and its `routes` is public. `OfferPreview` drops `offerServer` and `folder`.
+- `PoolStatus` and `ServerMeta` drop `notices`. `PoolStatus` drops `limits`.
+- Hosted records, the server chain, wraps, epochs and epoch acks, the blobs API, the hosted
+  recovery routes and the event stream (SSE) are removed. `Kodsync.changes()` polls the routes.
+- Offer routes such as `/v1/offers/{id}/welcome` are replaced by the offer mailbox.
+- The app cannot write records in `_ks.*` collections. Such a write throws `ArgumentError`.
+- `SyncStateStore`, `MemorySyncStateStore` and the constructor's `state:` are removed. Feed pools
+  keep their state in the replica.
+- `ForkEvidence`, `SyncReport.forks` and `PoolStatus.forks` are removed. A chain fork is reported as
+  a `fork` refusal.
+- `UnknownDeviceException` and `UnknownRecoveryKeyException` are removed. Nothing threw them.
+
+### Package
+
+- `PoolRoute.server([origin])`, `PoolRoute.folder(descriptor)` and `PoolRoute.peers()`. Each has
+  `toJson` and `fromJson`.
+- `addRoute` and `removeRoute` change a pool's routes. A pool keeps at least one route.
+- The route list is kept in the feeds as `_ks.route` records and in the welcome.
+- Every device keeps a replica of each pool in its `deviceFolder`, under `pools/<pool id>/`.
+- Writes go to the replica and to every route that is up. Reads come from the first route that
+  has the file, then the replica.
+- Each sync brings a route up to date. A route that lacks a writer's segments gets them. A
+  compacted feed is not brought back.
+- A route that fails is skipped for the rest of the sync and listed in `SyncReport.routes`. The
+  sync still commits on the device. A write that no route takes throws outside a sync.
+- `RouteUnavailableException` lets an app's `FolderStore` report an unreachable store.
+  `FolderLimitException` is exported.
+- Blobs are written to every route that is up and read from the first that has them. A pool with
+  peers alone keeps blobs on the device, because other members cannot read them.
+- `directJoin` (default true) controls the listener. `directJoin: false` opens none.
+- A device that joined a shared folder keeps its own login for that folder as a stand-in route.
+- `openOffer` sends the hello to the server, to each `joinFolders` folder and, unless
+  `directJoin` is false, to the device's own addresses.
+- A welcome may arrive on any offer route. A 1.1 folder or peer welcome is still accepted on its
+  route kind. A 1.1 hosted welcome is refused.
+- `acceptWelcome` syncs the pool once, so the app has its data when the join returns.
+- A joiner accepts epoch keys that run without a gap up to the current epoch.
+- `leavePool` fails, and keeps the pool, when the removal reaches no route. A server that already
+  refuses the device after its removal counts as done.
+- `PoolStatus.members` lists every device the chain names. A removed device has status `removed`.
+- `SyncReport.rotated` is true when the sync rotated the keys.
+- A pool whose routes include peers dials its members as 1.1 peer pools did.
+- `createPool` rejects an empty `routes` list. An entitlement needs a server route.
+
+### Fixed
+
+- A folder pool whose members are all gone can be recovered. Any member segment used to contest
+  every start.
+- `waitForJoin` and `addDevice` return true only after the new device's own first segment is on a
+  store route.
+- `readOffer` on an answered offer throws `OfferTakenException`.
+- A code that names a server the pool does not use, with no direct address, throws
+  `InvalidCodeException`.
+- Transfer of ownership and a veto show at once, on `isOwner` and in the kit refusal.
+- Error messages say "pool" where they said "folder pool".
+- `waitForWelcome` returns null when the server ended the offer, as documented. It threw
+  `OfferExpiredException`.
+- `status().recoveryKitOld` turns true a year after the kit was made. A feed pool never set it.
+- A malformed kit answer throws `SyncApiException` (`malformed_response`) in place of a raw
+  `FormatException`.
+
+### Server
+
+- The server is a blind file store. `POST /v1/feed-pools` registers a pool with its genesis entry.
+  Files are read and written under `/v1/pools/{id}/files`. Each write is write-once.
+- The server checks who may write. A segment goes only into the feed of the device that signed it.
+- The server applies a chain entry only by the chain's rules: only the owner transfers ownership,
+  replaces the kit or removes another device, and the kit only recovers.
+- `POST /v1/feed-pools` takes the chain entries after genesis in `entries`. The registering device
+  must be a member by them, or the server answers `403 device_not_member`.
+- A removed device's session gets `410 device_removed` with the signed removal entry.
+- The offer mailbox at `/v1/offers/{offerId}` replaces the hosted offer routes. Every file in it is
+  sealed under the QR secret and is write-once.
+- The recovery kit signs in as the reserved device `kodsyncRecoveryKitAAAA`. `GET /v1/kits/{kitId}`
+  serves the kit package.
+- Hosted endpoints, the server chain and the event stream are removed.
+- New migrations add pool files and offer files, for SQLite and Postgres.
+- Package and server 1.2.0.
+
 ## 1.1.1 - 2026-12-19
 
 Protocol 2, API `/v1/`. No API change.

@@ -3,6 +3,10 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/api.dart';
+import 'package:kodsync/src/chain.dart';
+import 'package:kodsync/src/crypto.dart' show kKemPubBytes, kSignPubBytes;
+import 'package:kodsync/src/feed.dart';
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 import 'package:kodsync/testing.dart'
     show FakeServer, MemoryAdapter, MemorySecretStore;
@@ -208,6 +212,65 @@ void main() {
         isNotEmpty,
         reason: "the phone's feed reached the folder through the bridge",
       );
+    });
+
+    test('a member that did not create the pool registers it on a server, '
+        'and a stranger holding the genesis entry cannot', () async {
+      final fake = FakeServer();
+      final share = _Share();
+      final g = await folderGroup(2, folder: share);
+      final member = folderDevice(
+        'member1',
+        2,
+        secrets: g.secrets[1],
+        folder: share,
+        httpClient: fake.client,
+      );
+      await member.open();
+      expect(member.pool!.isOwner, isFalse);
+      await member.addRoute(const PoolRoute.server());
+      final server = fake.pools[normalizePoolId(g.poolId)]!;
+      expect(server.devices[member.device.id]!.status, 'active');
+      expect(server.devices[g.owner.device.id]!.status, 'invited');
+
+      // A stranger who read the genesis entry off a route is not admitted.
+      final ownerId = g.owner.device.id;
+      final seg = Segment.parse((await share.read('feeds/$ownerId/0.seg'))!);
+      final genesis = seg.entries.firstWhere(
+        (e) =>
+            e.kind == FeedKind.chain &&
+            ChainEntry.parse(e.bytes).kind == ChainKind.genesis,
+      );
+      final stranger = FakeServer();
+      await expectLater(
+        SyncApi(
+          Uri.parse('https://sync.test'),
+          client: stranger.client,
+        ).createFeedPool(
+          poolId: normalizePoolId(g.poolId)!,
+          app: folderTestApp,
+          protocol: kProtocolVersion,
+          device: DeviceIn(
+            id: 'strangerAAAAAAAAAAAAAA',
+            signPub: Uint8List(kSignPubBytes),
+            boxPub: Uint8List(kKemPubBytes),
+            platform: 'test',
+            client: 'x/1',
+            library: kLibraryVersion,
+            protocolMin: kProtocolVersion,
+            protocolMax: kProtocolVersion,
+          ),
+          chain: genesis.bytes,
+        ),
+        throwsA(
+          isA<SyncApiException>().having(
+            (e) => e.code,
+            'code',
+            'device_not_member',
+          ),
+        ),
+      );
+      expect(stranger.pools, isEmpty);
     });
 
     test(

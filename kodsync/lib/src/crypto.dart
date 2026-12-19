@@ -535,9 +535,13 @@ final class OpenSslRandom implements Random {
       // Rejecting the top sliver keeps every residue equally likely.
       final limit = _span - _span % max;
       while (true) {
+        // Unreachable: OpenSSL's seeded DRBG fails only when the platform
+        // entropy source is gone, which a test cannot simulate.
+        // coverage:ignore-start
         if (lib.randBytes(buf, 4) != 1) {
           throw OpenSslFailure('RAND_bytes: ${lib.drainErrors()}');
         }
+        // coverage:ignore-end
         final b = buf.asTypedList(4);
         final v = (b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3];
         if (v < limit) return v % max;
@@ -554,9 +558,13 @@ final class OpenSslRandom implements Random {
     final n = SecureArena(lib);
     try {
       final buf = n.room(length);
+      // Unreachable: OpenSSL's seeded DRBG fails only when the platform
+      // entropy source is gone, which a test cannot simulate.
+      // coverage:ignore-start
       if (lib.randBytes(buf, length) != 1) {
         throw OpenSslFailure('RAND_bytes: ${lib.drainErrors()}');
       }
+      // coverage:ignore-end
       return Uint8List.fromList(buf.asTypedList(length));
     } finally {
       n.close();

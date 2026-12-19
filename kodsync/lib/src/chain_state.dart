@@ -147,6 +147,7 @@ class ChainState implements ChainFacts {
     required String app,
     required String poolId,
     Duration recoveryMinWait = kRecoveryMinWait,
+    int? kitReceivedAt,
   }) {
     final head = view.head;
     if (head == null) throw StateError('a chain view without a head');
@@ -189,6 +190,7 @@ class ChainState implements ChainFacts {
             ),
       kitSpent: view.kitSpent,
       deleted: view.deleted,
+      kitReceivedAt: kitReceivedAt,
     );
   }
 
