@@ -1083,10 +1083,13 @@ extension _FolderPools on Kodsync {
       if (cancelled?.call() ?? false) return false;
       if (DateTime.now().isAfter(deadline)) return false;
       final view = await _readFolderView(folder, p.keys.poolId);
-      // Admitted, and the device's own first segment is there: it took the
-      // welcome and wrote its member record.
+      // Admitted, and the device's own first segment is on a route: it took
+      // the welcome and wrote its member record. A pool of peers alone hears
+      // from the device only at a later exchange, so admission is enough.
+      final store = folder.store;
+      final viaPeers = store is! PoolStore || store.routes.isEmpty;
       if (view.chain.isActive(preview.deviceId) &&
-          view.seen.containsKey(preview.deviceId)) {
+          (viaPeers || view.seen.containsKey(preview.deviceId))) {
         return true;
       }
       await _sleep(_pollEvery);
@@ -2188,6 +2191,8 @@ extension _FolderPools on Kodsync {
         ),
       ),
     ]);
+    // Read back, so this device refuses the spent kit from now on.
+    await _readFolderView(_requireFolder, p.keys.poolId);
   }
 
   /// Owner: makes the pending kit live. Its wraps for every epoch the pool

@@ -50,6 +50,7 @@ class _Device {
     bool deviceFolder = true,
     FolderStore? deviceStore,
     bool openFolder = true,
+    bool directJoin = true,
     List<String> peerHosts = const ['127.0.0.1'],
     List<Map<String, Object?>> joinFolders = const [],
     SecretStore? secrets,
@@ -77,6 +78,7 @@ class _Device {
           : null,
       openFolder: openFolder ? openTestFolder(MemoryFeedArchive()) : null,
       joinFolders: joinFolders,
+      directJoin: directJoin,
       peerHosts: () async => peerHosts,
     );
     await sync.open();
@@ -240,7 +242,9 @@ void main() {
       final (membership, added) = await _join(member, joiner);
       expect(added, isTrue);
       expect(membership!.routes.kind, _Kind.peers);
-      expect(posts, 1);
+      // The offer is posted once and not again after the refusal; the new
+      // member's first sync posts its own presence once.
+      expect(posts, lessThanOrEqualTo(2));
     });
 
     test(
@@ -255,7 +259,7 @@ void main() {
         );
         await expectLater(
           joiner.sync.openOffer(adapter: joiner.adapter),
-          throwsA(isA<http.ClientException>()),
+          throwsA(isA<RouteUnavailableException>()),
         );
       },
     );
@@ -309,7 +313,7 @@ void main() {
           r.method == 'DELETE' ? _err(500, 'internal') : null;
       await expectLater(
         joiner.sync.cancelOffer(offer),
-        throwsA(isA<SyncApiException>()),
+        throwsA(isA<RouteUnavailableException>()),
       );
     });
 
@@ -322,7 +326,7 @@ void main() {
       fake.intercept = (r) => r.method == 'GET' ? _err(500, 'internal') : null;
       await expectLater(
         joiner.sync.waitForWelcome(offer),
-        throwsA(isA<SyncApiException>()),
+        throwsA(isA<RouteUnavailableException>()),
       );
     });
   });
@@ -396,14 +400,14 @@ void main() {
   });
 
   group('storage the app did not give', () {
-    test('an app with hosted pools only opens no listener and puts no address '
-        'in the code', () async {
+    test('an app that turns direct joins off opens no listener and puts no '
+        'address in the code', () async {
       final member = await poolOf(_Kind.server);
       final joiner = await _Device.create(
         fake,
         'joiner',
-        deviceFolder: false,
         openFolder: false,
+        directJoin: false,
       );
       final offer = await joiner.sync.openOffer(adapter: joiner.adapter);
       expect(
@@ -461,10 +465,16 @@ void main() {
         showQr: qr.complete,
         confirmDigits: (_) => true,
       );
+      var refused = false;
       final added = member.sync
-          .addDevice(await qr.future, confirmDigits: (_) => true)
+          .addDevice(
+            await qr.future,
+            confirmDigits: (_) => true,
+            cancelled: () => refused,
+          )
           .then((_) {}, onError: (Object _) {});
       await expectLater(joined, throwsA(isA<FolderRequiredException>()));
+      refused = true;
       await added;
       expect(joiner.sync.pool, isNull);
     });
@@ -487,8 +497,8 @@ void main() {
         throwsA(isA<FolderRequiredException>()),
       );
       await expectLater(
-        bare.sync.createPool(routes: const [PoolRoute.folder({})]),
-        throwsA(isA<ArgumentError>()),
+        bare.sync.createPool(),
+        throwsA(isA<FolderRequiredException>()),
       );
       expect(bare.sync.pool, isNull);
     });

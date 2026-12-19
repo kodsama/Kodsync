@@ -637,7 +637,9 @@ void main() {
       'a member refuses the kit key at the handshake once the kit is spent',
       () async {
         final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-        final kit = await a.sync.createPool();
+        final kit = await a.sync.createPool(
+          routes: const [PoolRoute.server(), PoolRoute.peers()],
+        );
         final b = await TestDevice.create(env, 'B', sleep: (_) async {});
         await b.sync.recover(poolId: kit.poolId, words: kit.wordsText);
         await a.sync.vetoRecovery(b.sync.device.id);

@@ -268,17 +268,20 @@ class Kodsync {
   /// restarts. [httpClient] is closed by [close] only when this instance made
   /// it.
   ///
-  /// The pool's mode decides which storage it needs, so a device that may
-  /// create or join any kind of pool gets all three up front; a device never
-  /// picks a mode when it joins. [deviceFolder] is a folder only this device
-  /// uses, where a peer pool keeps its copy: without it this device cannot be
-  /// in a peer pool. [openFolder] opens a shared folder from its descriptor:
-  /// without it this device cannot be in a folder pool. [joinFolders] are
-  /// descriptors of shared folders this device reaches before it is in any
-  /// pool, such as the app's iCloud container: a new device writes its offer
-  /// into each, so a member of a pool kept there finds it with no network
-  /// path between the two. [open] throws [FolderRequiredException] when the
-  /// stored pool needs storage this instance was not given.
+  /// [deviceFolder] is a folder only this device uses, where it keeps its
+  /// replica of every pool it is in: no pool works without it. [openFolder]
+  /// opens a shared folder from its descriptor: without it this device cannot
+  /// be in a pool that lists a shared folder. [joinFolders] are descriptors
+  /// of shared folders this device reaches before it is in any pool, such as
+  /// the app's iCloud container: a new device writes its offer into each, so
+  /// a member of a pool kept there finds it with no network path between the
+  /// two. [open] throws [FolderRequiredException] when the stored pool needs
+  /// storage this instance was not given.
+  ///
+  /// [directJoin] false keeps a new device from listening for its offer on
+  /// its network addresses: an app whose pools have no peers route opens no
+  /// port and raises no local network prompt, and its QR code names no
+  /// address.
   ///
   /// [clock] is the time source and [sleep] the pause between retries.
   /// [random] and [peerHosts] are for tests only: production draws from the
@@ -295,6 +298,7 @@ class Kodsync {
     this._deviceFolder,
     this._openFolder,
     this._joinFolders = const [],
+    this._directJoin = true,
     DateTime Function()? clock,
     // A test listens on loopback only, where production finds the device's
     // network addresses and listens on all of them.
@@ -333,6 +337,7 @@ class Kodsync {
   final FolderMode? _deviceFolder;
   final OpenFolder? _openFolder;
   final List<Map<String, Object?>> _joinFolders;
+  final bool _directJoin;
   final Future<List<String>> Function()? _peerHosts;
 
   /// Keys a rotation made but may not have finished installing. A crash
@@ -1504,11 +1509,10 @@ class Kodsync {
   /// know which kind of pool it will join, so the offer goes out on every
   /// route this device has, and the member's pool takes the one it uses:
   ///
-  /// - posted on [server], the app's server by default, for a hosted pool;
+  /// - posted on [server]'s offer mailbox, the app's server by default;
   /// - served on a listener at this device's network addresses, which the QR
-  ///   names, for a folder or peer pool whose member reaches this device.
-  ///   Only when the constructor got a deviceFolder or an openFolder: an app
-  ///   with hosted pools alone opens no port;
+  ///   names, for a member that reaches this device directly, unless the
+  ///   constructor's directJoin is false;
   /// - written into each of the constructor's joinFolders, for a folder pool
   ///   kept there.
   ///
@@ -1554,10 +1558,7 @@ class Kodsync {
               onError: (Object e, StackTrace st) => (e, st),
             );
         final mailbox = MemoryFolderStore();
-        // Only a device that can hold a peer or folder pool listens: a
-        // hosted-only app opens no port and raises no local network prompt.
-        final direct = _deviceFolder != null || _openFolder != null;
-        final peer = direct
+        final peer = _directJoin
             ? await _startPeerOffer(keys, helloBlob, mailbox, srv)
             : null;
         if (peer != null) routes.add(PeerRoute(mailbox));

@@ -320,8 +320,9 @@ void main() {
 
       expect(fake.pools, isEmpty);
       expect(fake.offers, isEmpty);
-      expect(fake.presenceSizes.keys, [b64u(keys.peerTopic)]);
-      final sizes = fake.presenceSizes.values.single;
+      // The offer's blob, and the new member's own presence from its first
+      // sync: sealed blobs under topics the server cannot link to the pool.
+      final sizes = fake.presenceSizes[b64u(keys.peerTopic)]!;
       expect(sizes, hasLength(1));
       expect(sizes.single, lessThanOrEqualTo(1024));
     });
