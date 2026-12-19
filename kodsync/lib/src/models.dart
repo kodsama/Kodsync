@@ -447,10 +447,8 @@ class PoolStatus {
     required this.protocol,
     required this.currentEpoch,
     required this.rotationDue,
-    required this.notices,
     required this.recordCount,
     required this.bytes,
-    required this.limits,
     required this.members,
     required this.recoveryAttempt,
     required this.singleActiveDevice,
@@ -485,9 +483,6 @@ class PoolStatus {
   /// a device that will never write.
   final List<String> silentMembers;
 
-  /// What the server asks the app to tell the person, such as an upgrade.
-  final List<SyncNotice> notices;
-
   /// The number of records in the pool. A folder pool counts the records in
   /// the last folder read.
   final int recordCount;
@@ -495,10 +490,6 @@ class PoolStatus {
   /// The sealed bytes the pool stores, for a quota display. A folder pool
   /// counts the bytes of the folder read this session.
   final int bytes;
-
-  /// The server's pool limits. Null for a folder pool, which has no server to
-  /// set them: its read caps are on the folder's limits instead.
-  final PoolLimits? limits;
 
   /// Every active and invited device.
   final List<MemberView> members;

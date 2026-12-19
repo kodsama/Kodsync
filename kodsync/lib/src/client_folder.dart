@@ -670,10 +670,8 @@ extension _FolderPools on Kodsync {
         protocol: p.protocol,
         currentEpoch: p.keys.currentEpoch,
         rotationDue: false,
-        notices: const [],
         recordCount: 0,
         bytes: 0,
-        limits: null,
         members: const [],
         recoveryAttempt: null,
         singleActiveDevice: false,
@@ -695,10 +693,8 @@ extension _FolderPools on Kodsync {
       protocol: p.protocol,
       currentEpoch: min(chain.epoch, p.keys.currentEpoch),
       rotationDue: chain.rotationDue,
-      notices: const [],
       recordCount: view.heads.length,
       bytes: p.folderBytes,
-      limits: null,
       members: [
         for (final id in chain.members.keys.toList()..sort())
           _folderMember(id, chain.members[id]!, owner: chain.owner),

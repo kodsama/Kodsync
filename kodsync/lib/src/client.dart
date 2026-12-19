@@ -2486,15 +2486,11 @@ class Kodsync {
   /// have changed: call [sync] on it. Events carry no content, so an app that
   /// ignores their kind loses nothing, and the stream never needs keys.
   ///
-  /// Holds one server-sent event connection. It reconnects with jittered
-  /// backoff and emits [PoolChangeKind.resync] on every connection, because
-  /// changes made while it was down reach this device only through [sync]. After
-  /// 3 attempts in a row that the server or the network
-  /// refuses, it emits a resync every [pollEvery] instead, and keeps retrying the
-  /// stream on that schedule. A device removed from the pool ends the stream with
-  /// [DeviceRemovedException], as [sync] does.
+  /// Reads the pool's routes every [pollEvery] and reports what changed: a
+  /// membership change or new records. It starts with a resync. A deleted
+  /// pool ends the stream with [NotInPoolException].
   ///
-  /// Cancelling the subscription closes the connection at once.
+  /// Cancelling the subscription stops the polling at once.
   Stream<PoolChange> changes({
     Duration pollEvery = const Duration(seconds: 30),
   }) {

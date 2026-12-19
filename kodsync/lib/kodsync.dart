@@ -1,6 +1,6 @@
 export 'src/adapter.dart';
 export 'src/blobs.dart' show BlobRef, kBlobChunkBytes, kBlobMaxChunks;
-export 'src/api.dart' show PoolLimits, RecoveryAttempt, SyncNotice;
+export 'src/api.dart' show RecoveryAttempt;
 export 'src/backup.dart';
 export 'src/client.dart' show Kodsync, PeerServer;
 export 'src/codes.dart' show OfferCode, formatPoolId, normalizePoolId;
