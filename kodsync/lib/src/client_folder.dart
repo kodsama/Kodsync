@@ -150,6 +150,7 @@ extension _FolderPools on Kodsync {
     bool scoped = true,
     bool folderArchive = false,
     Map<PoolRoute, PoolRoute> standIns = const {},
+    SignKey? kit,
   }) async {
     final device = _deviceFolder ?? (throw const FolderRequiredException());
     final replica = scoped ? scopeToPool(device, poolId, peer: true) : device;
@@ -166,7 +167,16 @@ extension _FolderPools on Kodsync {
               _apiFor(origin),
               poolId,
               () async =>
-                  (await _openSessionAs(origin, poolId, _dev)).session.token,
+                  (kit == null
+                          ? await _openSessionAs(origin, poolId, _dev)
+                          : await _openSessionFor(
+                              origin,
+                              poolId,
+                              kKitDevice,
+                              kit,
+                            ))
+                      .session
+                      .token,
             ),
           ),
         );

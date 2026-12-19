@@ -923,23 +923,32 @@ class Kodsync {
     Uri server,
     String poolId,
     _DeviceKeys keys,
+  ) => _openSessionFor(server, poolId, keys.id, keys.sign);
+
+  /// A session on [server] for [id] in pool [poolId], signed with [sign]: a
+  /// device's own key, or a recovery kit's as [kKitDevice].
+  Future<SessionGrant> _openSessionFor(
+    Uri server,
+    String poolId,
+    String id,
+    SignKey sign,
   ) async {
     final api = _apiFor(server);
     final ch = await api.challenge();
     final signature = await wireSign(
-      keys.sign,
+      sign,
       challengeMessage(
         purpose: 'session',
         app: config.appId,
         challenge: ch.challenge,
         poolId: poolId,
-        deviceId: keys.id,
+        deviceId: id,
       ),
     );
     return _mapProtocol(
       api.createSession(
         poolId: poolId,
-        deviceId: keys.id,
+        deviceId: id,
         challenge: ch.challenge,
         signature: signature,
         client: config.client,
@@ -1513,283 +1522,92 @@ class Kodsync {
     return _confirmFolderRecoveryKit(pending);
   });
 
-  /// Opens a recovery of the pool the kit belongs to. Nothing is wiped and no
-  /// session is issued: the device waits until [completeRecovery] succeeds
-  /// after the server's wait, and any member may veto the attempt meanwhile.
+  /// Opens a recovery of the pool the kit belongs to, through [route], where
+  /// the pool's files live: its server (the app's by default), a shared
+  /// folder, or its peers. Nothing is wiped and no member key is used: the
+  /// device waits until [completeRecovery] succeeds after the wait, which a
+  /// route's clock measures, and any member may veto the attempt meanwhile.
   Future<RecoveryAttempt> recover({
     required String poolId,
     required String words,
-    Uri? server,
-    Map<String, Object?>? folder,
-    bool peer = false,
+    PoolRoute route = const PoolRoute.server(),
   }) async => _exclusive(() async {
     if (_pool != null) throw const AlreadyInPoolException();
     final id = normalizePoolId(poolId);
     if (id == null) throw const InvalidCodeException('Not a pool id.');
-    if (peer) {
-      final device = await _poolFolder(id, const [PoolRoute.peers()]);
-      final srv = server ?? config.server;
-      checkServer(srv);
-      return _startPeerRecovery(
-        device,
-        srv,
-        id,
-        await _peerKit(words, id, srv),
-      );
+    switch (_resolveRoute(route)) {
+      case PeersPoolRoute():
+        final device = await _poolFolder(id, const [PoolRoute.peers()]);
+        return _startPeerRecovery(
+          device,
+          config.server,
+          id,
+          await _peerKit(words, id, config.server),
+        );
+      case final FolderPoolRoute folder:
+        final shared = await _poolFolder(id, [folder]);
+        return _startFolderRecovery(
+          shared,
+          id,
+          await _folderKit(await _readFolderView(shared, id), words),
+        );
+      case final ServerPoolRoute server:
+        final kit = await _hostedKit(_apiFor(server.origin!), words);
+        final store = await _poolFolder(id, [server], kit: kit.sign);
+        return _startFolderRecovery(
+          store,
+          id,
+          await _folderKit(await _readFolderView(store, id), words),
+        );
     }
-    if (folder != null) {
-      final shared = await _poolFolder(id, [PoolRoute.folder(folder)]);
-      return _startFolderRecovery(
-        shared,
-        id,
-        await _folderKit(await _readFolderView(shared, id), words),
-      );
-    }
-    final srv = server ?? config.server;
-    checkServer(srv);
-    final api = _apiFor(srv);
-    final kit = await _hostedKit(api, words);
-    final head = await api.chainHead(id);
-    final chain = await buildChainEntry(
-      app: config.appId,
-      poolId: id,
-      seq: head.nextSeq,
-      prev: head.nextPrev,
-      kind: ChainKind.recoverStart,
-      actor: kKitActor,
-      payload: ChainPayload.recoverStart(
-        deviceId: _dev.id,
-        signPub: _dev.identity.signPub,
-        boxPub: _dev.identity.boxPub,
-      ),
-      signer: kit.sign,
-      random: _random,
-    );
-    return _mapProtocol(
-      api.recover(id, device: _deviceIn(_descriptor), chain: chain),
-    );
   });
 
-  /// Completes this device's open recovery once the server's wait has passed,
-  /// then joins the pool. Wipes this device's app data and sync state first,
-  /// like joining by offer. [recover] must have opened the attempt.
+  /// Completes this device's open recovery once the wait has passed, then
+  /// joins the pool through the same [route] as [recover]. Wipes this
+  /// device's app data and sync state first, like joining by offer.
   Future<PoolMembership> completeRecovery({
     required String poolId,
     required String words,
     required SyncAdapter adapter,
-    Uri? server,
-    Map<String, Object?>? folder,
-    bool peer = false,
+    PoolRoute route = const PoolRoute.server(),
   }) => _exclusive(() async {
     if (_pool != null) throw const AlreadyInPoolException();
     final id = normalizePoolId(poolId);
     if (id == null) throw const InvalidCodeException('Not a pool id.');
-    if (peer) {
-      final device = await _poolFolder(id, const [PoolRoute.peers()]);
-      final srv = server ?? config.server;
-      checkServer(srv);
-      return _completePeerRecovery(
-        id,
-        await _peerKit(words, id, srv),
-        adapter,
-        device,
-        srv,
-      );
-    }
-    if (folder != null) {
-      final shared = await _poolFolder(id, [PoolRoute.folder(folder)]);
-      return _completeFolderRecovery(
-        id,
-        await _folderKit(await _readFolderView(shared, id), words),
-        adapter,
-        shared,
-        routes: [PoolRoute.folder(folder)],
-      );
-    }
-    final srv = server ?? config.server;
-    checkServer(srv);
-    final api = _apiFor(srv);
-    final kit = await _hostedKit(api, words);
-    final root = kit.sign.seed;
-    final box = kit.box;
-    final wrapKey = kit.wrapKey;
-    // The server admits this device and spends the kit in one step, so its
-    // reply is stored before the chain is read. A failed read then resumes
-    // here; the kit is spent and the completion cannot be sent again.
-    var admission = await _storedAdmission(id);
-    late final Session session;
-    if (admission != null) {
-      session = (await _openSessionAs(srv, id, _dev)).session;
-    } else {
-      final head = await api.chainHead(id);
-      final chain = await buildChainEntry(
-        app: config.appId,
-        poolId: id,
-        seq: head.nextSeq,
-        prev: head.nextPrev,
-        kind: ChainKind.recoverComplete,
-        actor: kKitActor,
-        payload: ChainPayload.recoverComplete(deviceId: _dev.id),
-        signer: kit.sign,
-        random: _random,
-      );
-      try {
-        final result = await _mapProtocol(
-          api.recoverComplete(id, chain: chain),
+    switch (_resolveRoute(route)) {
+      case PeersPoolRoute():
+        final device = await _poolFolder(id, const [PoolRoute.peers()]);
+        return _completePeerRecovery(
+          id,
+          await _peerKit(words, id, config.server),
+          adapter,
+          device,
+          config.server,
         );
-        admission = (
-          app: result.pool.app,
-          protocol: result.pool.protocol,
-          wraps: result.wraps,
+      case final FolderPoolRoute folder:
+        final shared = await _poolFolder(id, [folder]);
+        return _completeFolderRecovery(
+          id,
+          await _folderKit(await _readFolderView(shared, id), words),
+          adapter,
+          shared,
+          routes: [folder],
         );
-        await _storeAdmission(id, admission);
-        session = result.session;
-      } on SyncApiException catch (e) {
-        // The completion landed earlier and its reply was lost. The entry is in
-        // the chain, so it is not sent again: this device signs in as itself, now
-        // active, and reads the kit's wraps the server keeps for it.
-        if (e.code != 'no_recovery' && e.code != 'chain_conflict') rethrow;
-        session = (await _openSessionAs(srv, id, _dev)).session;
-        final info = await api.poolInfo(id, session.token);
-        final wraps = await api.wraps(id, session.token, after: 0);
-        admission = (app: info.app, protocol: info.protocol, wraps: wraps);
-        await _storeAdmission(id, admission);
-      }
-    }
-    if (admission.app != config.appId) {
-      throw const InvalidCodeException('The pool belongs to another app.');
-    }
-    // The session recover returned reads the chain from genesis. The chain
-    // verifies the recover-start under the kit it holds, so a kit the chain
-    // does not hold cannot pass; here the chain must admit this device.
-    final verified = await _readChain(
-      api,
-      session.token,
-      ChainState.empty(
-        app: config.appId,
-        poolId: id,
-        recoveryMinWait: kRecoveryMinWait,
-      ),
-    );
-    // The package the server gave must be the chain's kit, not another one the
-    // same words open.
-    if (!constantTimeEquals(kit.package, verified.kitPackage)) {
-      throw const IntegrityException(
-        'the kit package is not the one the chain names',
-      );
-    }
-    final own = verified.devices[_dev.id];
-    if (own == null ||
-        !own.active ||
-        !_descriptor.sameKeys(own.signPub, own.boxPub)) {
-      throw const IntegrityException(
-        'the pool chain does not admit this device',
-      );
-    }
-    final held = <int, Uint8List>{};
-    final auths = <int, Uint8List>{};
-    Uint8List? naming;
-    final sorted = [...admission.wraps]..sort((a, b) => a.epoch - b.epoch);
-    for (final w in sorted) {
-      var k = await unwrapEpochKey(
-        app: config.appId,
-        poolId: id,
-        recipient: kRecoveryRecipient,
-        box: box,
-        chain: wrapKey,
-        epoch: w.epoch,
-        blob: w.blob,
-      );
-      if (k.epoch == 1) {
-        final expected = await recoveryEpochAuth(
-          kitKey: root,
-          app: config.appId,
-          poolId: id,
-          firstKey: k.key,
+      case final ServerPoolRoute server:
+        final kit = await _hostedKit(_apiFor(server.origin!), words);
+        final store = await _poolFolder(id, [server], kit: kit.sign);
+        final membership = await _completeFolderRecovery(
+          id,
+          await _folderKit(await _readFolderView(store, id), words),
+          adapter,
+          store,
+          routes: [server],
         );
-        if (!constantTimeEquals(expected, k.auth)) {
-          throw const IntegrityException(
-            'the recovery kit does not vouch for this pool key',
-          );
-        }
-        k = EpochKey(
-          epoch: 1,
-          key: k.key,
-          auth: Uint8List(kAuthBytes),
-          naming: k.naming,
-        );
-      }
-      await acceptEpoch(
-        app: config.appId,
-        poolId: id,
-        held: held,
-        wrap: k,
-        binding: verified.epochs[k.epoch],
-      );
-      auths[k.epoch] = k.auth;
-      naming = _commonNaming(naming, k.naming);
+        // In, this device signs in as itself, no longer as the kit.
+        await _reopenRoutes();
+        return membership;
     }
-    if (naming == null || !held.containsKey(verified.currentEpoch)) {
-      throw const IntegrityException('recovery wraps are incomplete');
-    }
-    final keys = PoolKeys(
-      app: config.appId,
-      poolId: id,
-      naming: naming,
-      epochs: held,
-      auths: auths,
-    );
-    _members = {};
-    _recoveryKit = null;
-    _recoveryUnsent = false;
-    // The words just used are spent. A replacement is drawn now, for the app
-    // to show through [pendingRecoveryKit] and make live with
-    // [confirmRecoveryKit].
-    _dropPendingEntropy();
-    _pendingKit = _drawKit();
-    _pool = _Pool(keys, srv, admission.protocol, await keys.keyword(), verified)
-      ..wipePending = true;
-    _token = session.token;
-    _tokenExpiresAt = session.expiresAt;
-    await _persistPool();
-    await _secrets.delete(_admissionKey);
-    await _finishWipe(adapter);
-    await _writeOwnMember();
-    return _requirePool.membershipOf(_dev.id);
   });
-
-  /// Keeps the completion's reply until the pool is stored, so a crash after
-  /// the server spent the kit can resume from it.
-  Future<void> _storeAdmission(
-    String poolId,
-    ({String app, int protocol, List<EpochBlob> wraps}) admission,
-  ) => _secrets.write(
-    _admissionKey,
-    _json({
-      'poolId': poolId,
-      'app': admission.app,
-      'protocol': admission.protocol,
-      'wraps': [for (final w in admission.wraps) w.toJson()],
-    }),
-  );
-
-  /// The stored reply to a recovery's completion for [poolId], or null.
-  Future<({String app, int protocol, List<EpochBlob> wraps})?> _storedAdmission(
-    String poolId,
-  ) async {
-    final raw = await _secrets.read(_admissionKey);
-    if (raw == null) return null;
-    final j = _unjson(raw);
-    if (j['poolId'] != poolId) return null;
-    return (
-      app: j['app']! as String,
-      protocol: j['protocol']! as int,
-      wraps: [
-        for (final w in j['wraps']! as List<Object?>)
-          EpochBlob.fromJson(w! as Map<String, Object?>),
-      ],
-    );
-  }
 
   /// Whether [words] name this pool's current kit. The chain holds the kit id,
   /// so the words are checked against it here, with no server round trip.
