@@ -11,6 +11,7 @@ pub mod docs;
 pub mod entitlement;
 pub mod error;
 pub mod events;
+pub mod feed;
 pub mod intake;
 pub mod json;
 pub mod maintenance;
@@ -30,6 +31,13 @@ pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Unix time in milliseconds: the store clock a pool's files carry.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// The UTC day of a unix time, `YYYY-MM-DD`. Activity is kept as days, never times.

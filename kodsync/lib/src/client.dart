@@ -43,6 +43,7 @@ import 'tls/tls_session.dart';
 import 'pool_keys.dart';
 import 'pool_scope.dart';
 import 'pool_store.dart';
+import 'server_store.dart';
 import 'rendezvous.dart';
 import 'wrap.dart';
 
@@ -1417,6 +1418,7 @@ class Kodsync {
     if (!p.folder) {
       throw const KodsyncException('a hosted pool has no routes to add');
     }
+    route = _resolveRoute(route);
     if (p.routes.contains(route)) return;
     final next = [...p.routes, route];
     final folder = await _poolFolder(
@@ -1426,6 +1428,8 @@ class Kodsync {
       folderArchive: p.folderArchive,
       standIns: p.standIns,
     );
+    if (route case ServerPoolRoute(:final origin?))
+      await _registerOn(origin, p);
     await _writeRoutes(next);
     p.routes = next;
     await _persistPool();
@@ -1434,11 +1438,44 @@ class Kodsync {
     if (store is PoolStore) await store.catchUp(strict: true, self: _dev.id);
   });
 
+  /// Makes the pool known to a server added as a route: the genesis entry
+  /// says who may write, and the feeds this device then relays name every
+  /// member since. A server that knows the pool already is left as it is.
+  Future<void> _registerOn(Uri origin, _Pool p) async {
+    final genesis = await _genesisEntry();
+    try {
+      await _apiFor(origin).createFeedPool(
+        poolId: p.keys.poolId,
+        app: config.appId,
+        protocol: p.protocol,
+        device: _deviceIn(_descriptor),
+        chain: genesis,
+      );
+    } on SyncApiException catch (e) {
+      if (e.code != 'pool_exists') rethrow;
+    }
+  }
+
+  /// The pool's genesis entry, from the first segment of its creator's feed.
+  Future<Uint8List> _genesisEntry() async {
+    final store = _requireFolder.store;
+    for (final device in await store.list('feeds')) {
+      final raw = await store.read('feeds/$device/0.seg');
+      if (raw == null) continue;
+      for (final e in Segment.parse(raw).entries) {
+        if (e.kind != FeedKind.chain) continue;
+        if (ChainEntry.parse(e.bytes).kind == ChainKind.genesis) return e.bytes;
+      }
+    }
+    throw const IntegrityException('the pool holds no genesis entry');
+  }
+
   /// Drops [route] from this feed pool. Its files stay where they are; no
   /// device syncs with it once it reads the change. A pool keeps at least one
   /// route.
   Future<void> removeRoute(PoolRoute route) => _exclusive(() async {
     final p = _requirePool;
+    route = _resolveRoute(route);
     if (!p.routes.contains(route)) return;
     final next = [
       for (final r in p.routes)

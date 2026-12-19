@@ -248,6 +248,144 @@ pub async fn create_pool(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FeedPoolBody {
+    pool_id: String,
+    app: String,
+    protocol: i64,
+    device: DeviceIn,
+    entitlement: Option<String>,
+    /// The genesis entry, signed by the creator's device key. Its payload names
+    /// the recovery kit, whose key may later sign recovery entries.
+    chain: String,
+}
+
+/// Registers a feed pool: the server then takes its files from members. The
+/// pool's data, wraps and feeds arrive through the files routes; this call
+/// only records who may write, from the genesis entry. A member other than
+/// the creator registers a pool that adds this server as a route later: it
+/// is let in to relay the feeds, which then name every member.
+pub async fn create_feed_pool(
+    State(state): State<AppState>,
+    _gate: Admit<CreatePool>,
+    _day: Admit<CreatePoolDay>,
+    Body(body): Body<FeedPoolBody>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if state.config.entitlement_keys.is_empty() && !state.config.open_pool_creation {
+        return Err(ApiError::pool_creation_closed());
+    }
+    check_pool_id("poolId", &body.pool_id)?;
+    check_app("app", &body.app)?;
+    if !(i64::from(PROTOCOL_MIN)..=i64::from(PROTOCOL_MAX)).contains(&body.protocol) {
+        return Err(ApiError::protocol_unsupported(
+            u16::try_from(body.protocol).unwrap_or(0),
+        ));
+    }
+    let protocol = body.protocol as u16;
+    let device = body.device.validate("device")?;
+    if !(device.protocol_min..=device.protocol_max).contains(&protocol) {
+        return Err(ApiError::invalid(
+            "device.protocolMin",
+            "The device's protocol range must include the pool's protocol.",
+        ));
+    }
+    let now = crate::now();
+    crate::entitlement::check(
+        &state.config.entitlement_keys,
+        body.entitlement.as_deref(),
+        &body.app,
+        &body.pool_id,
+        state.config.public_origin.as_deref().unwrap_or_default(),
+        now,
+    )?;
+    if state.config.max_pools > 0 {
+        state
+            .gauges
+            .pools
+            .admit(&state.db, state.config.max_pools)
+            .await?;
+    }
+    ensure_pool_free(&mut *state.db.acquire().await?, &body.pool_id).await?;
+    // The genesis entry names its creator and is signed by it, so the key it
+    // carries is the one its signature must verify with.
+    let raw = crate::wire::decode_b64u("chain", &body.chain)?;
+    let (genesis_device, genesis_key) =
+        match chain::Entry::parse(&raw).map(|e| Payload::parse(e.kind, &e.payload)) {
+            Ok(Ok(Payload::Genesis {
+                device_id,
+                sign_pub,
+                ..
+            })) => (device_id, sign_pub),
+            _ => return Err(chain::invalid_entry("The entry is not a genesis entry.")),
+        };
+    let checked = chain::check(
+        &state.db,
+        &body.pool_id,
+        &body.chain,
+        Kind::Genesis,
+        Actor::Genesis {
+            app: &body.app,
+            device_id: &genesis_device,
+            sign_pub: &genesis_key,
+        },
+    )
+    .await?;
+    let (creator, kit_sign, kit_box) =
+        match Payload::parse(checked.entry().kind, &checked.entry().payload)
+            .map_err(chain::invalid_entry)?
+        {
+            Payload::Genesis {
+                device_id,
+                sign_pub,
+                box_pub,
+                kit_sign_pub,
+                kit_box_pub,
+                ..
+            } => (
+                crate::wire::Device {
+                    id: device_id,
+                    sign_pub,
+                    box_pub,
+                    platform: String::new(),
+                    client: String::new(),
+                    library: String::new(),
+                    protocol_min: protocol,
+                    protocol_max: protocol,
+                },
+                kit_sign_pub,
+                kit_box_pub,
+            ),
+            _ => return Err(chain::payload_mismatch()),
+        };
+    let today = crate::day(now);
+    let mut tx = begin_write(&state, Scope::Server).await?;
+    ensure_pool_free(&mut tx, &body.pool_id).await?;
+    sqlx::query(
+        "INSERT INTO pools (id, app, owner_id, protocol, recovery_sign_pub, recovery_box_pub,
+                            created_on, last_write_on, last_session_on)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(&body.pool_id)
+    .bind(&body.app)
+    .bind(&device.id)
+    .bind(i64::from(protocol))
+    .bind(kit_sign)
+    .bind(kit_box)
+    .bind(&today)
+    .bind(&today)
+    .bind(&today)
+    .execute(&mut *tx)
+    .await?;
+    if creator.id != device.id {
+        put_device(&mut tx, &body.pool_id, &creator, "invited", protocol, None, now).await?;
+    }
+    put_device(&mut tx, &body.pool_id, &device, "active", protocol, None, now).await?;
+    let session = issue_session(&mut tx, &body.pool_id, &device.id, now).await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(json!({ "session": session }))))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionBody {
     pool_id: String,
     device_id: String,

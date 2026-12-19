@@ -978,6 +978,103 @@ class SyncApi {
     );
   }
 
+  /// Registers a feed pool from its genesis entry. The pool's files follow
+  /// through [putFile]. Returns the creator's session.
+  Future<Session> createFeedPool({
+    required String poolId,
+    required String app,
+    required int protocol,
+    required DeviceIn device,
+    required Uint8List chain,
+    String? entitlement,
+  }) async {
+    final r = await _send(
+      'POST',
+      '/v1/feed-pools',
+      body: {
+        'poolId': poolId,
+        'app': app,
+        'protocol': protocol,
+        'device': device.toJson(),
+        'chain': b64u(chain),
+        'entitlement': ?entitlement,
+      },
+    );
+    return _answer(
+      'POST /v1/feed-pools',
+      r.status,
+      () => Session.fromJson(r.body['session']! as Json),
+    );
+  }
+
+  /// The names one level below [dir] in a feed pool's files.
+  Future<List<String>> listFiles(
+    String poolId,
+    String dir,
+    String token,
+  ) async {
+    final r = await _send(
+      'GET',
+      '/v1/pools/$poolId/files',
+      token: token,
+      query: {'dir': dir},
+    );
+    return _answer(
+      'GET /v1/pools/{poolId}/files',
+      r.status,
+      () => [for (final n in r.body['names']! as List<Object?>) n! as String],
+    );
+  }
+
+  /// A feed pool file and the server's write time, or null when absent.
+  Future<({Uint8List bytes, int writtenMs})?> getFile(
+    String poolId,
+    String path,
+    String token,
+  ) async {
+    final response = await _exchange(
+      'GET',
+      '/v1/pools/$poolId/files/$path',
+      token: token,
+    );
+    if (response.statusCode == 404) return null;
+    _check(response);
+    final written = int.tryParse(
+      response.headers['x-kodsync-written-ms'] ?? '',
+    );
+    if (written == null) {
+      throw const SyncApiException(
+        200,
+        'malformed_answer',
+        'the file came without its write time',
+      );
+    }
+    return (bytes: response.bodyBytes, writtenMs: written);
+  }
+
+  /// Writes a feed pool file once: false when the path holds one already.
+  Future<bool> putFile(
+    String poolId,
+    String path,
+    Uint8List bytes,
+    String token,
+  ) async {
+    final response = await _exchange(
+      'PUT',
+      '/v1/pools/$poolId/files/$path',
+      token: token,
+      raw: bytes,
+    );
+    if (response.statusCode == 409) return false;
+    _check(response);
+    return true;
+  }
+
+  /// Removes a feed pool file, or a folder with everything in it.
+  Future<void> deleteFile(String poolId, String path, String token) async {
+    await _send('DELETE', '/v1/pools/$poolId/files/$path', token: token);
+  }
+
   /// [proof] signs purpose `delete-pool` with the caller's own device id.
   Future<void> deletePool(String poolId, String token, Proof proof) async {
     await _send(

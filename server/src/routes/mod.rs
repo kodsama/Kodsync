@@ -5,6 +5,7 @@
 pub mod admin;
 pub mod blobs;
 pub mod events;
+pub mod files;
 pub mod kits;
 pub mod offers;
 pub mod pools;
@@ -158,6 +159,12 @@ fn api_routes(peers: bool) -> Router<AppState> {
         .route("/v1/meta", get(meta))
         .route("/v1/challenges", post(sessions::challenge))
         .route("/v1/pools", post(sessions::create_pool))
+        .route("/v1/feed-pools", post(sessions::create_feed_pool))
+        .route("/v1/pools/{poolId}/files", get(files::list))
+        .route(
+            "/v1/pools/{poolId}/files/{*path}",
+            get(files::get).put(files::put).delete(files::delete),
+        )
         .route("/v1/sessions", post(sessions::create_session))
         .route("/v1/pools/{poolId}", get(pools::get).delete(pools::delete))
         .route(

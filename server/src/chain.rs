@@ -493,6 +493,13 @@ pub struct Checked {
     key: Vec<u8>,
 }
 
+impl Checked {
+    /// The entry that passed the check.
+    pub fn entry(&self) -> &Entry {
+        &self.entry
+    }
+}
+
 enum Signer {
     Device(String),
     Kit,

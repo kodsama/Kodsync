@@ -16,6 +16,12 @@ extension _FolderPools on Kodsync {
     return open(descriptor);
   }
 
+  /// [route] with the app's server filled in where it names none.
+  PoolRoute _resolveRoute(PoolRoute route) =>
+      route is ServerPoolRoute && route.origin == null
+      ? PoolRoute.server(config.server)
+      : route;
+
   /// The id of [route]'s record: a hash of its canonical JSON, so every
   /// device names the same route alike and nothing of the descriptor shows.
   Future<String> _routeId(PoolRoute route) async => b64u(
@@ -151,7 +157,20 @@ extension _FolderPools on Kodsync {
     final opened = <OpenRoute>[];
     for (final route in routes) {
       final reach = standIns[route] ?? route;
-      if (reach is FolderPoolRoute) {
+      if (reach is ServerPoolRoute) {
+        final origin = reach.origin ?? config.server;
+        opened.add(
+          OpenRoute(
+            route,
+            ServerStore(
+              _apiFor(origin),
+              poolId,
+              () async =>
+                  (await _openSessionAs(origin, poolId, _dev)).session.token,
+            ),
+          ),
+        );
+      } else if (reach is FolderPoolRoute) {
         final shared = await _openSharedFolder(reach.descriptor);
         opened.add(OpenRoute(route, shared.store));
         if (folderArchive && opened.length == 1) {
@@ -236,7 +255,11 @@ extension _FolderPools on Kodsync {
   /// record in this device's first segment. The wrap is written before any
   /// segment names the chain, so a reader never sees a pool without its wrap.
   /// A folder pool. A peer pool is one too, in a device-local folder.
-  Future<RecoveryKit> _createFolderPool(List<PoolRoute> routes) async {
+  Future<RecoveryKit> _createFolderPool(
+    List<PoolRoute> routes, {
+    Future<String> Function(String poolId, String origin)? entitlement,
+  }) async {
+    routes = [for (final r in routes) _resolveRoute(r)];
     final poolId = newPoolId(_random);
     final folder = await _poolFolder(poolId, routes);
     _folder = folder;
@@ -279,6 +302,19 @@ extension _FolderPools on Kodsync {
       signer: _dev.sign,
       random: _random,
     );
+    // A server takes files only for a pool it knows, from the genesis entry
+    // that names who may write.
+    for (final r in routes.whereType<ServerPoolRoute>()) {
+      final origin = r.origin!;
+      await _apiFor(origin).createFeedPool(
+        poolId: poolId,
+        app: config.appId,
+        protocol: kProtocolVersion,
+        device: _deviceIn(_descriptor),
+        chain: genesis,
+        entitlement: await entitlement?.call(poolId, origin.origin),
+      );
+    }
     final kitWrap = recovery.wraps.single;
     if (!await folder.store.writeOnce(
       wrapPath(kitWrap.epoch, null, kRecoveryRecipient),
