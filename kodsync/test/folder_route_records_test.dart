@@ -57,7 +57,7 @@ void main() {
       archive: scopeToPool(
         FolderMode(store: MemoryFolderStore(), archive: archive),
         keys.poolId,
-        peer: true,
+        replica: true,
       ).archive,
       folder: g.folder,
       signer: SignKey.fromSeed(unb64u(device['signSeed']! as String)),

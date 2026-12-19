@@ -372,13 +372,13 @@ class Welcome {
   final int chainSeq;
   final Uint8List chainHash;
 
-  /// Where a folder pool's sealed data lives and the credentials to reach it.
-  /// Null for a hosted pool. Only the sealed welcome carries it, so the
+  /// Where a 1.1 folder pool's sealed data lives and the credentials to reach
+  /// it; a 1.2 welcome lists [routes] instead. Only the sealed welcome carries it, so the
   /// storage provider never sees it.
   final Map<String, Object?>? folder;
 
-  /// A peer pool: [folder] is then empty, and the new device keeps the pool in
-  /// its own device folder, filled by the member over the offer session.
+  /// A 1.1 peer pool: [folder] is then empty, and the new device keeps the pool
+  /// in its own device folder, filled by the member over the offer session.
   final bool peer;
 
   /// Where the pool's files live off the device: the new device opens each

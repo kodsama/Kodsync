@@ -29,6 +29,7 @@ app makes a new pool. Folder and peer pools from 1.1 open as before.
 - `ForkEvidence`, `SyncReport.forks` and `PoolStatus.forks` are removed. A chain fork is reported as
   a `fork` refusal.
 - `UnknownDeviceException` and `UnknownRecoveryKeyException` are removed. Nothing threw them.
+- `MemberView.joinedOn` and `lastSeenOn` are removed. Feed pools keep no such dates.
 
 ### Package
 

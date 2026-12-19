@@ -6,7 +6,7 @@ import 'config.dart';
 import 'members.dart' show isValidDeviceId;
 
 /// What a chain reader knows about the chain an entry would extend. The
-/// hosted chain (linear) and the folder chain (fork-aware) each implement it
+/// linear chain and the feed chain (fork-aware) each implement it
 /// from their own state, so one set of rules judges both.
 abstract interface class ChainFacts {
   /// The owner. Readers with no owner yet pass no facts at all.

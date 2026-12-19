@@ -154,9 +154,9 @@ class OfferCode {
   /// Compare it with `SyncConfig.server` to tell a code for another server.
   final Uri? server;
 
-  /// True when the code names addresses of the new device, which a member of
-  /// a folder or peer pool dials. A code without them reaches only a hosted
-  /// pool, or a folder pool kept in a folder the new device wrote to.
+  /// True when the code names addresses of the new device, which a member
+  /// dials directly. A code without them reaches only a pool with a server
+  /// route, or a folder route the new device wrote to.
   final bool direct;
 }
 

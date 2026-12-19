@@ -137,9 +137,9 @@ class ChainState implements ChainFacts {
     epochs: const {},
   );
 
-  /// The chain a folder read verified, as the pool's stored chain. A folder pool
-  /// keeps the view itself rather than a replay through [extend]: the folder
-  /// accepts entries the hosted rules refuse, such as a recovery completed by a
+  /// The chain a folder read verified, as the pool's stored chain. A pool
+  /// keeps the view itself rather than a replay through [extend]: the feed
+  /// chain accepts entries the linear rules refuse, such as a recovery completed by a
   /// member's countersign, and a replay that stops there would stall the stored
   /// chain for good. [view] must have a head.
   factory ChainState.fromVerifiedView(
@@ -280,7 +280,7 @@ class ChainState implements ChainFacts {
   final bool kitSpent;
 
   /// True from a delete entry on. The pool is gone: no entry extends it, and
-  /// readers wipe local data as they do after a hosted delete.
+  /// readers wipe local data.
   @override
   final bool deleted;
 
@@ -578,11 +578,11 @@ class ChainState implements ChainFacts {
             'a recovery completes before its wait has passed',
           );
         }
-        // A countersign would be a second way to finish early, which hosted
-        // pools do not offer.
+        // A countersign would be a second way to finish early, which the linear
+        // chain does not offer.
         if (body.attester!.isNotEmpty || body.attestSig!.isNotEmpty) {
           throw const IntegrityException(
-            'a hosted recovery completes on the wait, not on a countersign',
+            'this chain completes a recovery on the wait, not on a countersign',
           );
         }
         devs[recovering.deviceId] = ChainDevice(

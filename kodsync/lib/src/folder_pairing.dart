@@ -6,8 +6,8 @@ import 'errors.dart';
 import 'folder_store.dart';
 import 'offers.dart';
 
-/// Pairing through a folder. It is the hosted offer (`offers.dart`) with the
-/// folder as transport: the new device writes its sealed hello, the member
+/// Pairing through a folder. It is the offer of `offers.dart` with a store
+/// route as transport: the new device writes its sealed hello, the member
 /// writes its sealed answer, the new device writes its sealed nonce, and only
 /// after the person confirmed the digits does the member write the sealed
 /// welcome. The secret stays in the QR code.
@@ -16,8 +16,8 @@ String answerPath(String offerId) => 'offers/$offerId.answer';
 String revealPath(String offerId) => 'offers/$offerId.reveal';
 String welcomePath(String offerId) => 'offers/$offerId.welcome';
 
-/// How long an offer stays open. A hosted offer expires on the server; a
-/// folder has no server, so each reader enforces this on the hello's own time.
+/// How long an offer stays open. A folder has no server to expire an offer, so
+/// each reader enforces this on the hello's own time.
 const Duration kInviteWindow = Duration(minutes: 15);
 
 /// How far ahead of this device's clock a hello may be stamped: the clocks of
@@ -123,7 +123,7 @@ Future<({Hello hello, Uint8List blob})> readFolderHello({
   return (hello: hello, blob: blob);
 }
 
-/// Removes the offer's files. A folder pool's members and the storage
+/// Removes the offer's files. A pool's members and the storage
 /// provider see the removal, as they see every file; the offer id is the only
 /// name it needs.
 Future<void> deleteFolderOffer({

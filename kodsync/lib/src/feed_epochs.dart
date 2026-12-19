@@ -11,8 +11,8 @@ import 'folder_store.dart';
 import 'pool_keys.dart';
 import 'wrap.dart';
 
-/// Epoch wraps for folder and peer pools, and the kit's keys. Hosted mode keeps
-/// wraps on the server; here they are files beside the feeds, written once.
+/// Epoch wraps, and the kit's keys. They are files beside the feeds, written
+/// once.
 /// A rotate entry in the chain names each epoch and commits to `SHA-512(auth)`,
 /// so a wrap that the chain does not vouch for is refused.
 
@@ -129,7 +129,7 @@ class EpochRotation {
 /// Makes the next epoch over [keys], wrapped for every active member of
 /// [chain] and for the kit. [chain] must already hold any removal the rotation
 /// answers, so the removed device gets no wrap. The caller's rotate entry must
-/// follow [chain]'s head: `auth` binds to that head, as in hosted pools.
+/// follow [chain]'s head: `auth` binds to that head.
 Future<EpochRotation> rotateEpoch({
   required String app,
   required String poolId,

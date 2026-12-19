@@ -25,7 +25,7 @@ bool presenceEndpointFits(String endpoint) =>
 Uint8List _offerAad(Uint8List topic) =>
     cat([versioned('peer-offer\n'), lp(topic)]);
 
-/// The rendezvous topic a peer pool's members post under for recovery, derived
+/// The rendezvous topic the members of a pool with peers post under for recovery, derived
 /// from the kit id. The genesis and every kit-change entry carry the kit id, so
 /// members derive the topic from their chain, and a kit holder derives the same
 /// topic from the words. The server cannot link it to the pool id or the naming

@@ -231,7 +231,7 @@ class WebDavStore implements FolderStore {
   }
 
   /// The server's `getlastmodified`, which the server stamps when it stores
-  /// the file. Its clock is the one the recovery wait trusts in folder pools.
+  /// the file. Its clock is the one the recovery wait trusts on a folder route.
   @override
   Future<int?> modifiedMs(String path) async {
     checkFolderPath(path);

@@ -113,7 +113,7 @@ enum Compatibility {
 @internal
 sealed class OfferRoute {}
 
-/// The offer posted on a server, which a hosted pool's member answers.
+/// The offer posted on a server, which a member answers.
 @internal
 final class ServerRoute extends OfferRoute {
   ServerRoute(this.server, this.mailbox);
@@ -235,8 +235,7 @@ class IncomingWelcome {
   @internal
   final Welcome welcome;
 
-  /// The folder the pool lives in, as this device reaches it. Null for a
-  /// hosted pool. Library internals; not part of the contract.
+  /// The folder the pool lives in, as this device reaches it. Library internals; not part of the contract.
   @internal
   final FolderMode? folder;
 
@@ -356,8 +355,6 @@ class MemberView {
     required this.protocolMin,
     required this.protocolMax,
     required this.status,
-    required this.joinedOn,
-    required this.lastSeenOn,
     required this.joinedProtocol,
     required this.joinedLibrary,
     required this.verified,
@@ -386,16 +383,8 @@ class MemberView {
   /// The newest protocol the device reads.
   final int protocolMax;
 
-  /// `active` or `invited`.
+  /// `active`, `invited` or `removed`.
   final String status;
-
-  /// The day the device joined, as `YYYY-MM-DD` in UTC. Null for a folder or
-  /// peer pool, which keep no such date.
-  final String? joinedOn;
-
-  /// The last day the device synced with the server, as `YYYY-MM-DD` in UTC.
-  /// Null for a folder or peer pool.
-  final String? lastSeenOn;
 
   /// The protocol the pool ran when the device joined; null when unknown.
   final int? joinedProtocol;
@@ -446,20 +435,19 @@ class PoolStatus {
   /// names, does it on its next sync.
   final bool rotationDue;
 
-  /// Folder pools only: refusals from the last folder read this session.
+  /// Refusals from the last feed read this session.
   final List<FolderRefusal> refusals;
 
-  /// Folder pools only: active members with no accepted segment in the last
-  /// folder read this session. Compaction skips them, so the owner may remove
+  /// Active members with no accepted segment in the last feed read this
+  /// session. Compaction skips them, so the owner may remove
   /// a device that will never write.
   final List<String> silentMembers;
 
-  /// The number of records in the pool. A folder pool counts the records in
-  /// the last folder read.
+  /// The number of records in the pool. Counted from the last feed read.
   final int recordCount;
 
-  /// The sealed bytes the pool stores, for a quota display. A folder pool
-  /// counts the bytes of the folder read this session.
+  /// The sealed bytes the pool stores, for a quota display. Counted from the feed read
+  /// this session.
   final int bytes;
 
   /// Every device the chain names: active ones, and removed ones with
@@ -619,7 +607,7 @@ class SyncReport {
   final List<String> serverWarnings;
 
   /// Each other device's peer exchange in this sync, in device id order. Empty
-  /// unless the pool is a peer pool.
+  /// unless the pool has a peers route.
   final List<PeerRoundOutcome> peers;
 
   /// Each store route of the pool in this sync: whether it was reached. A
@@ -820,7 +808,7 @@ bool _sameJson(Object? a, Object? b) => switch ((a, b)) {
   _ => a == b,
 };
 
-/// The storage a folder or peer pool uses on this device. [store] is the
+/// The storage a pool uses on this device. [store] is the
 /// folder; [archive] is this device's durable record of what it has verified,
 /// which is what refuses a rolled-back folder after a restart.
 class FolderMode {

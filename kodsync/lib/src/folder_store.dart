@@ -95,7 +95,7 @@ const int kMaxListingBytes = 16 * 1024 * 1024;
 /// listing is capped by entries.
 const int kMaxListingEntries = 100000;
 
-/// The read caps a folder pool applies to each sync. Injected through
+/// The read caps a folder route applies to each sync. Injected through
 /// [FolderMode] so tests can reach a cap with small numbers.
 class FolderLimits {
   const FolderLimits({

@@ -253,9 +253,8 @@ abstract final class ChainPayload {
   static Uint8List remove({required String deviceId}) => lpStr(deviceId);
 
   /// A recover-complete names the recovered device. It carries a member's
-  /// countersign in a folder or peer pool, where no server reads the chain (see
-  /// [chainRecoverAttestMessage]); the hosted form is the device alone, and a
-  /// hosted recovery completes on the wait.
+  /// countersign (see [chainRecoverAttestMessage]); the linear chain in
+  /// `chain_state.dart` refuses one and completes on the wait alone.
   static Uint8List recoverComplete({
     required String deviceId,
     String attester = '',
@@ -294,7 +293,7 @@ abstract final class ChainPayload {
 
   /// A rekey payload carries the new keys, the first feed segment the new key
   /// signs, and the new key's signature over [chainRekeyMessage] for this
-  /// position. Hosted pools have no feed and write 0.
+  /// position.
   static Future<Uint8List> rekey({
     required String app,
     required String poolId,

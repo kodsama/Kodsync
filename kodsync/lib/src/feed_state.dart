@@ -161,8 +161,8 @@ class ChainView {
   final FeedMember? pendingRecovery;
 
   /// The hash of the recover-start entry that opened [pendingRecovery]. A
-  /// member countersigns this hash, and in a folder pool the provider's clock
-  /// times it too.
+  /// member countersigns this hash, and a route's store clock times it
+  /// too.
   final Uint8List? pendingRecoveryStart;
 
   /// The hash of the entry the chain follows at each seq, so a welcome that
@@ -242,8 +242,8 @@ class _ChainState implements ChainFacts {
   @override
   bool kitSpent = false;
 
-  /// Whether a rotation is due, by the rules hosted mode applies in
-  /// `chain_state.dart`: a removal or rekey that leaves another member active
+  /// Whether a rotation is due, by the rules `chain_state.dart`
+  /// applies: a removal or rekey that leaves another member active
   /// makes it due, and a rotate clears it.
   @override
   bool rotationDue = false;
@@ -658,7 +658,7 @@ Future<_ChainState?> _apply(
       final attester = body.attester!;
       if (attester.isEmpty) {
         // Without a countersign, only an outside clock completes a start, and
-        // a pool with none (a peer pool) has no such way. The provider sets the
+        // a pool with none (peers alone) has no such way. The store sets the
         // file times, so its clock alone may complete a start only while no
         // active member has written past it.
         if (contestedStarts.contains(b64u(start))) return null;
@@ -666,8 +666,8 @@ Future<_ChainState?> _apply(
           return null;
         }
       } else {
-        // A folder pool keeps the wait on its provider clock on top of the
-        // countersign, which does not shorten it. A peer pool has no clock, so
+        // A pool with a store route keeps the wait on its clock on top of the
+        // countersign, which does not shorten it. Peers alone have no clock, so
         // the member's countersign, given only after its own wait, is the wait.
         if (recoveryElapsed != null && !await recoveryElapsed(start)) {
           return null;
@@ -1147,8 +1147,8 @@ typedef RecoveryContested = Future<bool> Function(
 );
 
 /// Whether a recovery opened by the recover-start entry with hash [startHash]
-/// has waited long enough on a clock outside the chain. A folder pool passes
-/// one (`docs/modes.md`, "Recovery in folder mode"); a peer pool passes none,
+/// has waited long enough on a clock outside the chain. A pool with a store route
+/// passes one (`docs/modes.md`, "Recovery clocks"); peers alone pass none,
 /// so a recovery completes only with a member's countersign.
 typedef RecoveryElapsed = Future<bool> Function(Uint8List startHash);
 
@@ -1327,7 +1327,7 @@ class MergedRecord {
 /// edit ends a conflict.
 ///
 /// A head that does not open with [keys] is left out of the value and counted
-/// in [unreadable], as hosted mode does with records it cannot read.
+/// in [unreadable].
 ///
 /// [routes] holds each route record by its id, with its body, or null once
 /// deleted. Concurrent heads settle on the newest write, a delete winning a

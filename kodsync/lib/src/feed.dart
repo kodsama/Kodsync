@@ -11,7 +11,7 @@ import 'envelope.dart';
 import 'errors.dart';
 import 'pool_keys.dart';
 
-/// Signed device feeds, the data model of folder and peer pools. Layout and
+/// Signed device feeds, the data model of every pool. Layout and
 /// rules: `docs/modes.md`.
 const String kFeedMagic = 'KSFD';
 const int kFeedVersion = kProtocolVersion;
@@ -291,7 +291,7 @@ Future<Uint8List> buildSegment({
 }
 
 /// The sealed record version an entry carries: the record sealed under the
-/// pool's current epoch, as hosted mode seals it, plus the versions it
+/// pool's current epoch, plus the versions it
 /// replaces. A tombstone is a version with a null [body].
 Future<RecordVersion> sealRecordVersion({
   required PoolKeys keys,

@@ -59,7 +59,7 @@ class SyncConfig {
 
   /// The app's default server: `https`, or `http` on a loopback host, with no
   /// path. Folder-only and peer-only apps have no server, but must still pass
-  /// a valid URL here; it is never contacted unless a hosted call runs.
+  /// a valid URL here; it is never contacted unless a pool uses a server route.
   final Uri server;
 
   /// The app and its version as the server logs them, 1 to 64 printable ASCII

@@ -3,9 +3,9 @@ part of 'client.dart';
 /// Reads of the folder for a welcome whose admission entry is not visible yet.
 const int _welcomeReads = 5;
 
-/// The folder path of [Kodsync]: a pool whose sealed records, membership chain
-/// and epoch wraps live in a folder as signed device feeds (`docs/modes.md`).
-/// Hosted operations stay in client.dart and never reach this file.
+/// The folder path of [Kodsync]: every pool, whose sealed records, membership
+/// chain and epoch wraps live in its replica and routes as signed device feeds
+/// (`docs/modes.md`).
 extension _FolderPools on Kodsync {
   FolderMode get _requireFolder =>
       _folder ?? (throw StateError('the folder of this pool is not open'));
@@ -200,7 +200,9 @@ extension _FolderPools on Kodsync {
     SignKey? kit,
   }) async {
     final device = _deviceFolder ?? (throw const FolderRequiredException());
-    final replica = scoped ? scopeToPool(device, poolId, peer: true) : device;
+    final replica = scoped
+        ? scopeToPool(device, poolId, replica: true)
+        : device;
     var archive = replica.archive;
     final opened = <OpenRoute>[];
     for (final route in routes) {
@@ -231,7 +233,7 @@ extension _FolderPools on Kodsync {
         }
         opened.add(OpenRoute(route, shared.store));
         if (folderArchive && opened.length == 1) {
-          archive = scopeToPool(shared, poolId, peer: false).archive;
+          archive = scopeToPool(shared, poolId, replica: false).archive;
         }
       }
     }
@@ -310,11 +312,10 @@ extension _FolderPools on Kodsync {
     return FeedEntry(FeedKind.record, version.encode());
   }
 
-  /// Makes a folder pool with this device as its first member: the kit's
+  /// Makes a pool with this device as its first member: the kit's
   /// epoch-1 wrap first, then the genesis entry, the member record and the kit
   /// record in this device's first segment. The wrap is written before any
   /// segment names the chain, so a reader never sees a pool without its wrap.
-  /// A folder pool. A peer pool is one too, in a device-local folder.
   Future<RecoveryKit> _createFolderPool(
     List<PoolRoute> routes, {
     Future<String> Function(String poolId, String origin)? entitlement,
@@ -543,7 +544,7 @@ extension _FolderPools on Kodsync {
     String poolId, {
     bool peer = false,
   }) async {
-    // A peer pool has no provider clock: its recovery completes only with a
+    // A pool with peers alone has no store clock: its recovery completes only with a
     // member's countersign.
     final store = folder.store;
     final asPeer = store is PoolStore
@@ -677,8 +678,7 @@ extension _FolderPools on Kodsync {
     bool folderRead = true,
   }) async {
     // Every refusal only drops that feed. A rollback of this device's own feed
-    // is the folder showing less than it verified, so it throws as the hosted
-    // server's rollback does. Another device's rollback is only reported: a
+    // is the folder showing less than it verified, so it throws. Another device's rollback is only reported: a
     // removed device's newest segment, deleted by anyone, must not lock the pool.
     if (view.refused[_dev.id] == FeedRefusal.rollback) {
       throw IntegrityException(
@@ -711,8 +711,8 @@ extension _FolderPools on Kodsync {
     return result;
   }
 
-  /// A folder pool's status, from the folder read this call makes. The server
-  /// fields have no folder source: notices and server warnings stay empty, and
+  /// A pool's status, from the feed read this call makes. The server fields
+  /// have no feed source: server warnings stay empty, and
   /// the device details the chain does not carry are blank or zero.
   Future<PoolStatus> _folderStatus() async {
     final p = _requirePool;
@@ -779,8 +779,6 @@ extension _FolderPools on Kodsync {
       protocolMin: record?.protocolMin ?? 0,
       protocolMax: record?.protocolMax ?? 0,
       status: m.active ? 'active' : 'removed',
-      joinedOn: null,
-      lastSeenOn: null,
       joinedProtocol: null,
       joinedLibrary: null,
       verified: m.active,
@@ -812,8 +810,7 @@ extension _FolderPools on Kodsync {
     );
   }
 
-  /// Folder pools have no server to push events, so the folder is polled every
-  /// [pollEvery]. The first read only sets the baseline; later reads report a
+  /// Changes are polled from the routes every [pollEvery]. The first read only sets the baseline; later reads report a
   /// membership or record change that differs from the last read.
   Stream<PoolChange> _folderChanges(Duration pollEvery) {
     late final StreamController<PoolChange> out;
@@ -1021,7 +1018,7 @@ extension _FolderPools on Kodsync {
       invitedAtMs: _nowMs,
       chainSeq: head.nextSeq,
       chainHash: await sha512(entry),
-      // A peer pool sends no descriptor: the new device keeps the pool in its
+      // A pool with peers alone sends no descriptor: the new device keeps the pool in its
       // own device folder.
       folder: p.folderDescriptor ?? const {},
       peer: p.peer,
@@ -1065,7 +1062,7 @@ extension _FolderPools on Kodsync {
   }
 
   /// Member: the digits once the new device has revealed its nonce. The
-  /// person has one deadline, as the server's offer expiry gives a hosted one.
+  /// person has one deadline, as the server's offer expiry gives one.
   Future<String> _confirmFolderDigits(OfferApproval approval) async {
     final folder = _requireFolder;
     final preview = approval.preview;
@@ -1248,8 +1245,7 @@ extension _FolderPools on Kodsync {
 
   /// Folder sync: reads and verifies the feeds, then pushes this device's
   /// pending changes and applies the remote changes it has not seen. A record
-  /// edited here and changed in the folder goes through the app's resolve, as
-  /// hosted sync does.
+  /// edited here and changed in the folder goes through the app's resolve.
   Future<SyncReport> _syncFolder(SyncAdapter adapter) async {
     final p = _requirePool;
     if (p.wipePending) await _finishWipe(adapter);
@@ -1266,7 +1262,7 @@ extension _FolderPools on Kodsync {
       );
     }
     // The pool is gone: the keys go and the app decides what to do with its
-    // data, as for a removed hosted device.
+    // data.
     if (await _folderTombstoned(folder, p)) {
       await _forget();
       throw const DeviceRemovedException();
@@ -1334,7 +1330,7 @@ extension _FolderPools on Kodsync {
           jsonDecode(utf8.decode(o.body)) as Map<String, Object?>,
         );
       } on Object {
-        // A record that does not open or parse names nobody, as in hosted mode.
+        // A record that does not open or parse names nobody.
         continue;
       }
     }
@@ -1348,8 +1344,7 @@ extension _FolderPools on Kodsync {
     final handled = <String>{};
     var pushed = 0;
     var conflicts = 0;
-    // Held from the moment the folder chain says a rotation is due, as hosted
-    // mode holds: until the rotate entry lands, a record sealed now would sit
+    // Held from the moment the folder chain says a rotation is due, until the rotate entry lands, a record sealed now would sit
     // under a key a removed device may still hold. Local edits wait in the
     // adapter.
     final holding = view.chain.rotationDue;
@@ -2027,7 +2022,7 @@ extension _FolderPools on Kodsync {
   /// Member: countersigns the open recovery once this device has waited the
   /// recovery wait on its own clock from its first sight of the start. The
   /// first sight is kept in the secret store, so a restart does not restart
-  /// the wait (`docs/modes.md`, "Recovery in folder mode").
+  /// the wait (`docs/modes.md`, "Recovery clocks").
   Future<void> _countersignFolder(FeedView view) async {
     final p = _requirePool;
     final start = view.chain.pendingRecoveryStart;
@@ -2345,9 +2340,9 @@ extension _FolderPools on Kodsync {
     await _persistPool();
   }
 
-  /// Completes a recovery of this device. A folder pool completes once the
-  /// recovery wait has passed on the provider's clock, with a member countersign
-  /// when the folder holds one. A peer pool completes only with a member's
+  /// Completes a recovery of this device. A pool with a store route completes once the
+  /// recovery wait has passed on the route's clock, with a member countersign
+  /// when the folder holds one. Peers alone complete only with a member's
   /// countersign, which a member gives after its own wait. The device then opens
   /// the kit's wraps from the first epoch the folder still holds.
   Future<PoolMembership> _completeFolderRecovery(
@@ -2372,7 +2367,7 @@ extension _FolderPools on Kodsync {
   }
 
   /// Writes this device's recover-complete into [folder] once the wait and, for
-  /// a peer pool, a member's countersign allow it. The entry is the kit's, and
+  /// peers alone, a member's countersign allow it. The entry is the kit's, and
   /// the chain decides whether it admits the device.
   Future<void> _writeRecoveryComplete(
     String poolId,
@@ -2450,7 +2445,7 @@ extension _FolderPools on Kodsync {
   }
 
   /// Opens the kit's wraps from the folder once the chain admits this device,
-  /// and makes the folder pool this device's.
+  /// and makes the pool this device's.
   Future<PoolMembership> _openRecoveredFolder(
     String poolId,
     _KitKeyRecord kit,
@@ -2514,8 +2509,7 @@ extension _FolderPools on Kodsync {
     _members = {};
     _recoveryKit = null;
     _recoveryUnsent = false;
-    // The words just used are spent. A replacement is drawn now, as in the
-    // hosted completion.
+    // The words just used are spent. A replacement is drawn now.
     _dropPendingEntropy();
     _pendingKit = _drawKit();
     _pool =
@@ -2603,7 +2597,7 @@ extension _FolderPools on Kodsync {
     await _persistPool();
   }
 
-  /// Deletes the folder pool. The owner's delete entry goes in one segment,
+  /// Deletes the pool. The owner's delete entry goes in one segment,
   /// which stays as the tombstone: a device that reads it wipes. Every other
   /// file of the folder is removed, so a folder with the tombstone alone still
   /// reads as deleted, and a fully emptied folder is refused as such.
@@ -2648,7 +2642,7 @@ extension _FolderPools on Kodsync {
   }
 
   /// Hands the owner role to another active member through an owner chain
-  /// entry in this device's feed. The chain rules are the hosted ones; the
+  /// entry in this device's feed. The chain rules are the shared ones in chain_rules.dart; the
   /// checks here only give the caller the reason before anything is written.
   Future<void> _transferFolderOwner(String deviceId) async {
     final p = _requirePool;

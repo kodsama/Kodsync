@@ -345,7 +345,7 @@ The keyword is the person's check that the right device joined the right pool. I
 
 ### 8. Devices (Settings)
 
-`status()` returns the pool with its members. Per member show `name` (null means unverified), `platform`, `client`, `library`, last seen (`lastSeenOn`), joined (`joinedOn`), a badge for `isThisDevice`, and `isOwner`. Removed members have `status` `removed`: list them as removed, not active. `verified == false` means the verified chain does not list this device as active with these keys: show it as "unknown device", and offer Remove, never trust it. Removing calls `removeDevice(id)`; tell the person that the key changes at the next sync.
+`status()` returns the pool with its members. Per member show `name` (null means unverified), `platform`, `client`, `library`, a badge for `isThisDevice`, and `isOwner`. Removed members have `status` `removed`: list them as removed, not active. `verified == false` means the verified chain does not list this device as active with these keys: show it as "unknown device", and offer Remove, never trust it. Removing calls `removeDevice(id)`; tell the person that the key changes at the next sync.
 
 Also show `recordCount` and `bytes`, and `serverWarnings` when it is not empty.
 

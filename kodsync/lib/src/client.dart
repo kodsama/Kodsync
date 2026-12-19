@@ -150,7 +150,7 @@ class _DeviceKeys {
 class _Pool {
   _Pool(this.keys, this.server, this.protocol, this.keyword, this.chain);
 
-  /// Where a feed pool's files live off this device. Empty for a hosted pool.
+  /// Where a pool's files live off this device.
   List<PoolRoute> routes = const [];
 
   /// A pool whose members sync with each other directly.
@@ -170,7 +170,7 @@ class _Pool {
   /// the app gave with that folder, so nothing it verified is read again.
   bool folderArchive = false;
 
-  /// The archive, and a peer pool's device folder, are kept apart by pool
+  /// The archive, and the replica in the device folder, are kept apart by pool
   /// (`pool_scope.dart`). False only for a pool a 1.0 device made or joined,
   /// whose files sit unscoped and stay where they are.
   bool scoped = true;
@@ -179,10 +179,10 @@ class _Pool {
   /// session reports none until its first read.
   List<FolderRefusal> folderRefusals = const [];
 
-  /// Folder pools only: silent members from the last folder read this session.
+  /// Silent members from the last folder read this session.
   List<String> folderSilentMembers = const [];
 
-  /// Folder pools only: bytes the last folder read took from the folder.
+  /// Bytes the last folder read took from the folder.
   int folderBytes = 0;
 
   final PoolKeys keys;
@@ -190,7 +190,7 @@ class _Pool {
   int protocol;
   final String keyword;
 
-  /// Peer pools only: where each other member was last reached or said it
+  /// Pools with peers only: where each other member was last reached or said it
   /// serves, newest first, by device id. Learned from pairing and from every
   /// completed session, and dialed in each round, so members find each other
   /// with no server.
@@ -206,7 +206,7 @@ class _Pool {
   /// When this device last read the pool to its end, in epoch milliseconds.
   int? lastFullSyncMs;
 
-  /// The folder pool's feed seq at its newest snapshot, so compaction counts
+  /// The pool's feed seq at its newest snapshot, so compaction counts
   /// the segments written since.
   int folderSnapshotSeq = 0;
 
@@ -304,7 +304,7 @@ class Kodsync {
 
   _DeviceKeys? _device;
 
-  /// The storage of this device's folder or peer pool. Null for hosted pools.
+  /// The storage of the open pool on this device: its replica and archive.
   FolderMode? _folder;
 
   final FolderMode? _deviceFolder;
@@ -1424,7 +1424,7 @@ class Kodsync {
     );
   }
 
-  /// The kit of [words] as a hosted pool holds it under the words' id. No
+  /// The kit of [words] as the server holds it under the words' id. No
   /// package under that id means the words are not this pool's kit.
   Future<_KitKeyRecord> _hostedKit(SyncApi api, String words) async {
     final entropy = await _entropyOf(words);
@@ -1438,7 +1438,7 @@ class Kodsync {
     return _openKit(entropy, package);
   }
 
-  /// The kit of [words] as a folder pool's chain names it: the package of the
+  /// The kit of [words] as a feed pool's chain names it: the package of the
   /// chain's current kit, opened with the words. Words for another kit are
   /// refused before anything is opened.
   Future<_KitKeyRecord> _folderKit(FeedView view, String words) async {
@@ -1480,8 +1480,8 @@ class Kodsync {
   /// - served on a listener at this device's network addresses, which the QR
   ///   names, for a member that reaches this device directly, unless the
   ///   constructor's directJoin is false;
-  /// - written into each of the constructor's joinFolders, for a folder pool
-  ///   kept there.
+  /// - written into each of the constructor's joinFolders, for a pool with that
+  ///   folder route.
   ///
   /// A route that fails is left out, so an unreachable server still leaves
   /// the others. Throws the server's error only when no route works.
@@ -1850,8 +1850,6 @@ class Kodsync {
     if (!welcome.epochs.containsKey(welcome.currentEpoch)) {
       throw const IntegrityException('welcome epochs are incomplete');
     }
-    // A server carries only hosted pools, a shared folder only its own pool,
-    // and a direct session any pool kept in folders.
     final route = offer.route!;
     // A welcome lists the pool's routes and may come on any offer route. A
     // 1.1 member's names one folder or the peer flag, and comes only on the
@@ -1983,9 +1981,8 @@ class Kodsync {
   // ---- offers: existing member -------------------------------------------
 
   /// Reads the QR text a joining device shows and says who is asking. This
-  /// pool's mode picks the route: a hosted pool reads the offer from its
-  /// server, a folder pool from its folder when the new device wrote it
-  /// there, and otherwise a folder or peer pool dials the new device at the
+  /// offer is read from the server's mailbox or a folder route when the new
+  /// device wrote it there, and otherwise from the new device, dialed at the
   /// addresses the QR names. Throws [InvalidCodeException],
   /// [OfferExpiredException], [OfferTakenException] or
   /// [DeviceUnreachableException].
@@ -2476,7 +2473,7 @@ class Kodsync {
     return _folderChanges(pollEvery);
   }
 
-  /// Serves inbound peer sessions of a peer pool, applying what they bring to
+  /// Serves inbound peer sessions of a pool with a peers route, applying what they bring to
   /// [adapter], until the returned [PeerServer] is closed. With no [host] it
   /// finds this device's network addresses itself and listens on every
   /// interface; a [host] listens there alone. With no [port], it listens on

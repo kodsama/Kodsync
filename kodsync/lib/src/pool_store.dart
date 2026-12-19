@@ -34,7 +34,7 @@ class OpenRoute {
 ///
 /// - Feeds, wraps and recovery files are read from the first route that has
 ///   them, and from the replica when none does: with a route reachable the
-///   engine judges what the route shows, as a folder pool always did, and the
+///   engine judges what the route shows, as the 1.1 folder engine did, and the
 ///   replica carries the pool when every route is down. Feed segments reach
 ///   the replica only once verified ([fillFrom]); a route can withhold, never
 ///   plant.

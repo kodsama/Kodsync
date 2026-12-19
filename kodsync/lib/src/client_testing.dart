@@ -205,8 +205,8 @@ extension KodsyncPeerTesting on Kodsync {
       const {},
       folderRead: false,
     );
-    // A peer pool's folder is this device's own, so a verified segment that
-    // came from a peer is written there too. Without it the next folder read
+    // With peers alone the replica is this device's own, so a verified segment
+    // that came from a peer is written there too. Without it the next folder read
     // would see the archive ahead of the folder and refuse it as a rollback.
     for (final raw in p.peer ? received : const <Uint8List>[]) {
       // The read above refused a segment that does not parse. It is not kept.
@@ -407,7 +407,7 @@ extension KodsyncPeerTesting on Kodsync {
     );
   });
 
-  /// Kit holder: the endpoints of a peer pool's members, read from the recovery
+  /// Kit holder: the endpoints of a pool's peers, read from the recovery
   /// topic the words derive. Needs no chain and no naming key.
   Future<List<String>> recoveryPeerEndpoints({
     required String poolId,
@@ -427,7 +427,7 @@ extension KodsyncPeerTesting on Kodsync {
     return _recoveryEndpointsOf(kit, id, server);
   }
 
-  /// Joiner: takes a peer pool's snapshot from its members after proving the
+  /// Joiner: takes a pool's snapshot from its peers after proving the
   /// words, into [folder]. Throws when the chain they send is not the words'
   /// pool, so a member that cannot prove it is refused.
   Future<void> fetchRecoverySnapshot({

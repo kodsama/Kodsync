@@ -1,6 +1,6 @@
 /// Base of every error this package throws on purpose. [code] names the
-/// condition in a short word that apps can branch on. Where a hosted pool
-/// reports the same condition, the code is the hosted code, such as
+/// condition in a short word that apps can branch on. Where the server
+/// reports the same condition, the code is the server's code, such as
 /// `recovery_waiting`, `kit_spent` or `no_recovery`. Null when the condition
 /// has no code.
 class KodsyncException implements Exception {
@@ -36,7 +36,7 @@ class OwnerTransferFirstException extends KodsyncException {
     : super('Transfer ownership before leaving: other devices remain.');
 }
 
-/// A member of a folder or peer pool found no address of the new device that
+/// A member found no address of the new device that
 /// answers: the two are not on one network, or the new device offered none.
 class DeviceUnreachableException extends KodsyncException {
   const DeviceUnreachableException()

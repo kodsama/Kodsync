@@ -148,7 +148,7 @@ class PeerServer {
 /// How long a relay listener waits after a failed listen before it tries again.
 const Duration kRelayRetryEvery = Duration(seconds: 5);
 
-/// How long a peer pool waits for an answer from the server it may use. A
+/// How long a pool with peers waits for an answer from the server it may use. A
 /// server that does not answer in time counts as unreachable.
 const Duration kOptionalServerTimeout = Duration(seconds: 10);
 
@@ -429,11 +429,11 @@ extension _PeerOffers on Kodsync {
         : left;
   }
 
-  /// New device: writes a peer pool's feed files, then the welcome, into
+  /// New device: writes a peers-only pool's feed files, then the welcome, into
   /// [mailbox]. The files move to the device folder once the welcome names the
   /// pool they belong to. Feed files are signed by their devices and read only
-  /// through the pool's keys, so they hold no secret. A folder pool's member sends the welcome alone: the new
-  /// device reads that pool from its shared folder.
+  /// through the pool's keys, so they hold no secret. A member of any other pool sends the welcome alone:
+  /// the new device reads the pool from its routes.
   Future<void> _receiveSnapshot(
     _PeerOffer peer,
     OfferKeys keys,
@@ -717,7 +717,7 @@ extension _PeerOffers on Kodsync {
           welcome,
         ]),
       );
-      // A folder pool's new device reads the pool from the shared folder.
+      // Otherwise the new device reads the pool from its routes.
       final files = _requirePool.peer
           ? await _feedFiles(store)
           : const <String>[];
@@ -871,7 +871,7 @@ extension _PeerServing on Kodsync {
     }
   }
 
-  /// One sync of a peer pool: post this device's presence, exchange with up
+  /// One sync over the peers route: post this device's presence, exchange with up
   /// to [kPeerDialCap] peers found by the rendezvous or this device's memory,
   /// then merge what arrived. The outcome of each exchange
   /// is in the report.
