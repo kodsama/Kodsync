@@ -199,18 +199,9 @@ class _Pool {
   /// The membership chain this device verified, up to the head it holds.
   ChainState chain;
 
-  /// The epoch this device can prove: the chain's, capped at the last epoch
-  /// whose key it opened. Server claims about the epoch are compared with this.
-  int get verifiedEpoch => min(chain.currentEpoch, keys.currentEpoch);
-
   /// Joined, keys stored, but the old data not yet erased. Finished before
   /// anything else syncs, so a crash mid-join never mixes two pools' data.
   bool wipePending = false;
-
-  /// The highest epoch, record seq and chain seq this device has seen the
-  /// server report. An answer below any of them is a rollback.
-  int maxEpoch = 0;
-  int maxRecordSeq = 0;
 
   /// When this device last read the pool to its end, in epoch milliseconds.
   int? lastFullSyncMs;
@@ -218,18 +209,6 @@ class _Pool {
   /// Forks found so far, by record id. Kept across restarts: a fork is not
   /// cleared by a later answer, only reported.
   final Map<String, ForkEvidence> forks = {};
-
-  /// The re-seal pass: the epoch it re-seals to, how far it has read, and
-  /// whether a record it met could not be sealed this pass. [ackedEpoch] is
-  /// the newest epoch the server has our acknowledgement for.
-  int resealEpoch = 0;
-  int resealAfter = 0;
-  bool resealDirty = false;
-  int ackedEpoch = 0;
-
-  /// Devices whose epoch ack this device verified, so a later read the server
-  /// withholds acks from still holds their proof of join.
-  final Set<String> ackProven = {};
 
   /// The folder pool's feed seq at its newest snapshot, so compaction counts
   /// the segments written since.
@@ -552,15 +531,6 @@ class Kodsync {
             ..folderArchive = folderArchive
             ..scoped = j['scoped'] == true
             ..wipePending = j['wipePending'] == true
-            ..maxEpoch = (j['maxEpoch'] as int?) ?? 0
-            ..maxRecordSeq = (j['maxRecordSeq'] as int?) ?? 0
-            ..resealEpoch = (j['resealEpoch'] as int?) ?? 0
-            ..resealAfter = (j['resealAfter'] as int?) ?? 0
-            ..resealDirty = j['resealDirty'] == true
-            ..ackedEpoch = (j['ackedEpoch'] as int?) ?? 0
-            ..ackProven.addAll(
-              ((j['ackProven'] as List<Object?>?) ?? const []).cast<String>(),
-            )
             ..lastFullSyncMs = j['lastFullSyncMs'] as int?
             ..folderSnapshotSeq = (j['folderSnapshotSeq'] as int?) ?? 0;
       for (final f in (j['forks'] as List<Object?>?) ?? const []) {
@@ -726,11 +696,6 @@ class Kodsync {
         'auths': {
           for (final e in p.keys.auths.entries) '${e.key}': b64u(e.value),
         },
-        'resealEpoch': p.resealEpoch,
-        'resealAfter': p.resealAfter,
-        'resealDirty': p.resealDirty,
-        'ackedEpoch': p.ackedEpoch,
-        'ackProven': p.ackProven.toList(),
         'folderSnapshotSeq': p.folderSnapshotSeq,
         'chain': p.chain.toJson(),
         'mode': 'folder',
@@ -745,8 +710,6 @@ class Kodsync {
         if (p.peerEndpoints.isNotEmpty) 'peerEndpoints': p.peerEndpoints,
         if (p.wipePending) 'wipePending': true,
         'forks': [for (final f in p.forks.values) _forkJson(f)],
-        'maxEpoch': p.maxEpoch,
-        'maxRecordSeq': p.maxRecordSeq,
         if (p.lastFullSyncMs != null) 'lastFullSyncMs': p.lastFullSyncMs,
         'members': {for (final e in _members.entries) e.key: e.value.toJson()},
         if (_recoveryKit case final k?) 'recovery': _kitToJson(k),
@@ -1179,6 +1142,11 @@ class Kodsync {
     final p = _requirePool;
     route = _resolveRoute(route);
     if (p.routes.contains(route)) return;
+    // A folder the person adds now must open now; one the pool already lists
+    // and this app cannot open is merely skipped when the pool opens.
+    if (route case FolderPoolRoute(:final descriptor)) {
+      await _openSharedFolder(descriptor);
+    }
     final next = [...p.routes, route];
     final folder = await _poolFolder(
       p.keys.poolId,

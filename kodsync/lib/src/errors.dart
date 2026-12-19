@@ -46,14 +46,14 @@ class DeviceUnreachableException extends KodsyncException {
       );
 }
 
-/// The pool keeps its feeds in a folder this instance was not given a way to
-/// reach: a peer pool needs the constructor's `deviceFolder`, a folder pool
-/// its `openFolder`. Thrown by [Kodsync.open] for the stored pool, and by a
-/// create, join or recovery that would need it.
+/// The constructor lacks storage the pool needs: every pool keeps its replica
+/// in `deviceFolder`, and a pool that lists a shared folder needs
+/// `openFolder` to reach it. Thrown by [Kodsync.open] for the stored pool,
+/// and by a create, join or recovery that would need it.
 class FolderRequiredException extends KodsyncException {
   const FolderRequiredException()
     : super(
-        'This pool keeps its feeds in a folder. Give the Kodsync constructor a deviceFolder for a peer pool, or an openFolder for a folder pool.',
+        'This pool needs storage the app did not give: a deviceFolder for its replica, or an openFolder for its shared folder.',
         code: 'folder_required',
       );
 }

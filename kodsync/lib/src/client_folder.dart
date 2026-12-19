@@ -221,12 +221,24 @@ extension _FolderPools on Kodsync {
           ),
         );
       } else if (reach is FolderPoolRoute) {
-        final shared = await _openSharedFolder(reach.descriptor);
+        // A folder this app cannot open is left out: the device syncs through
+        // the pool's other routes, as a device off that network would.
+        final open = _openFolder;
+        if (open == null) continue;
+        final FolderMode shared;
+        try {
+          shared = await open(reach.descriptor);
+        } on Object {
+          continue;
+        }
         opened.add(OpenRoute(route, shared.store));
         if (folderArchive && opened.length == 1) {
           archive = scopeToPool(shared, poolId, peer: false).archive;
         }
       }
+    }
+    if (opened.isEmpty && !routes.any((r) => r is PeersPoolRoute)) {
+      throw const FolderRequiredException();
     }
     return FolderMode(
       store: PoolStore(replica.store, opened),
@@ -370,7 +382,7 @@ extension _FolderPools on Kodsync {
       wrapPath(kitWrap.epoch, null, kRecoveryRecipient),
       kitWrap.blob,
     )) {
-      throw const KodsyncException('the folder already holds this pool');
+      throw const KodsyncException('a route already holds this pool');
     }
     await _state.clear();
     await _secrets.delete(_folderBasesKey);
@@ -724,7 +736,7 @@ extension _FolderPools on Kodsync {
     final view = await _readFolderView(folder, p.keys.poolId);
     final chain = view.chain;
     if (chain.head == null) {
-      throw const IntegrityException('the folder chain has no genesis entry');
+      throw const IntegrityException('the pool has no genesis entry');
     }
     final synced = p.lastFullSyncMs;
     return PoolStatus(
@@ -946,7 +958,7 @@ extension _FolderPools on Kodsync {
     final view = await _readFolderView(folder, p.keys.poolId);
     final head = view.chain.head;
     if (head == null) {
-      throw const IntegrityException('the folder chain has no genesis entry');
+      throw const IntegrityException('the pool has no genesis entry');
     }
     final sealed = approval.folderAdmission;
     if (sealed != null) {
@@ -1264,7 +1276,7 @@ extension _FolderPools on Kodsync {
     await _folderWriter(p.keys.poolId).repair();
     var view = await _readFolderView(folder, p.keys.poolId);
     if (view.chain.head == null) {
-      throw const IntegrityException('the folder chain has no genesis entry');
+      throw const IntegrityException('the pool has no genesis entry');
     }
     await _adoptPendingFolderKey(view);
     if (!view.chain.isActive(_dev.id)) {
@@ -1565,7 +1577,7 @@ extension _FolderPools on Kodsync {
     final view = await _readFolderView(folder, p.keys.poolId);
     final head = view.chain.head;
     if (head == null) {
-      throw const IntegrityException('the folder chain has no genesis entry');
+      throw const IntegrityException('the pool has no genesis entry');
     }
     final position = await nextPosition(folder.archive, old.id);
     final fromSeq = position.seq + 1;
@@ -1832,11 +1844,11 @@ extension _FolderPools on Kodsync {
     final view = await _readFolderView(folder, poolId);
     final head = view.chain.head;
     if (head == null) {
-      throw const IntegrityException('the folder chain has no genesis entry');
+      throw const IntegrityException('the pool has no genesis entry');
     }
     if (view.chain.owner != _dev.id) {
       throw const KodsyncException(
-        'only the owner removes a device from a folder pool',
+        'only the owner removes a device from the pool',
         code: 'not_permitted',
       );
     }
@@ -1946,7 +1958,7 @@ extension _FolderPools on Kodsync {
     }
     final head = view.chain.head;
     if (head == null) {
-      throw const IntegrityException('the folder chain has no genesis entry');
+      throw const IntegrityException('the pool has no genesis entry');
     }
     final rotation = await rotateEpoch(
       app: config.appId,
@@ -2123,7 +2135,7 @@ extension _FolderPools on Kodsync {
   ) async {
     final head = view.chain.head;
     if (head == null) {
-      throw const IntegrityException('the folder chain has no genesis entry');
+      throw const IntegrityException('the pool has no genesis entry');
     }
     if (view.chain.kitSpent) {
       throw const KodsyncException(
@@ -2172,7 +2184,7 @@ extension _FolderPools on Kodsync {
     final view = await _readFolderView(_requireFolder, p.keys.poolId);
     final head = view.chain.head;
     if (head == null) {
-      throw const IntegrityException('the folder chain has no genesis entry');
+      throw const IntegrityException('the pool has no genesis entry');
     }
     if (view.chain.pendingRecovery?.id != deviceId) {
       throw KodsyncException(
@@ -2206,7 +2218,7 @@ extension _FolderPools on Kodsync {
     await _folderWriter(p.keys.poolId).repair();
     final view = await _readFolderView(_requireFolder, p.keys.poolId);
     if (view.chain.head == null) {
-      throw const IntegrityException('the folder chain has no genesis entry');
+      throw const IntegrityException('the pool has no genesis entry');
     }
     if (view.chain.owner != _dev.id) {
       throw const KodsyncException(
@@ -2542,7 +2554,7 @@ extension _FolderPools on Kodsync {
     final view = await _readFolderView(_requireFolder, p.keys.poolId);
     final head = view.chain.head;
     if (head == null) {
-      throw const IntegrityException('the folder chain has no genesis entry');
+      throw const IntegrityException('the pool has no genesis entry');
     }
     if (!view.chain.isActive(_dev.id)) return;
     final others = view.chain.members.entries.any(
@@ -2601,11 +2613,11 @@ extension _FolderPools on Kodsync {
     final view = await _readFolderView(folder, poolId);
     final head = view.chain.head;
     if (head == null) {
-      throw const IntegrityException('the folder chain has no genesis entry');
+      throw const IntegrityException('the pool has no genesis entry');
     }
     if (view.chain.owner != _dev.id) {
       throw const KodsyncException(
-        'only the owner deletes a folder pool',
+        'only the owner deletes the pool',
         code: 'not_permitted',
       );
     }
@@ -2643,11 +2655,11 @@ extension _FolderPools on Kodsync {
     final view = await _readFolderView(_requireFolder, poolId);
     final head = view.chain.head;
     if (head == null) {
-      throw const IntegrityException('the folder chain has no genesis entry');
+      throw const IntegrityException('the pool has no genesis entry');
     }
     if (view.chain.owner != _dev.id) {
       throw const KodsyncException(
-        'only the owner transfers ownership of a folder pool',
+        'only the owner transfers ownership of the pool',
         code: 'not_permitted',
       );
     }

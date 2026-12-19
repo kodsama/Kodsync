@@ -14,7 +14,7 @@ dependencies:
     git:
       url: https://github.com/kodsama/Kodsync.git
       path: kodsync
-      ref: v1.1.1
+      ref: v1.2.0
 ```
 
 ## Quick start
@@ -30,14 +30,17 @@ final sync = Kodsync(
   ),
   secrets: mySecretStore, // over flutter_secure_storage
   state: mySyncStateStore, // over the app database
+  deviceFolder: myDeviceFolder, // this device's replica; required for every pool
 );
 await sync.open(); // makes this device's identity on first run
 
-final kit = await sync.createPool(); // first device: show kit.words once
-await sync.sync(myAdapter); // push, then pull
+// First device: the server route is the default. Add a folder route with
+// createPool(routes: [PoolRoute.server(), PoolRoute.folder(descriptor)]).
+final kit = await sync.createPool(); // show kit.words once
+await sync.sync(myAdapter); // push to every route, then pull
 
-// Second device: show the QR, let a member approve it. It never names the
-// pool's mode: the offer goes out on the server and the device's own addresses.
+// Second device: show the QR, let a member approve it. The offer goes out on
+// every route the device has: the server, its own addresses, and joined folders.
 final offer = await sync.openOffer(adapter: myAdapter); // offer.qrText
 final welcome = await sync.waitForWelcome(
   offer,
@@ -75,6 +78,7 @@ final sync = Kodsync(
   secrets: MemorySecretStore(),
   state: MemorySyncStateStore(),
   httpClient: server.client,
+  deviceFolder: myTestDeviceFolder, // a FolderMode over a temp directory
 );
 await sync.open();
 await sync.createPool();
@@ -83,6 +87,8 @@ await sync.sync(adapter);
 ```
 
 `FakeServer.advanceClock` moves its clock past the 72 hour recovery wait.
+
+`FakeServer` speaks the server route. Each device needs its own `deviceFolder`, because every pool keeps a replica there.
 
 ## Tests
 

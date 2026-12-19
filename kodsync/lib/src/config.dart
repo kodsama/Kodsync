@@ -5,7 +5,7 @@ import 'crypto.dart' show kProtocolVersion;
 export 'crypto.dart' show kProtocolVersion;
 
 /// The library version, reported to the server and written to backup headers.
-const String kLibraryVersion = '1.1.1';
+const String kLibraryVersion = '1.2.0';
 
 /// Protocol 2 is the only one this build reads or writes.
 const int kProtocolMin = kProtocolVersion;

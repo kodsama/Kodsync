@@ -1,9 +1,11 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
-import 'package:kodsync/testing.dart' show MemoryAdapter;
+import 'package:kodsync/testing.dart'
+    show FakeServer, MemoryAdapter, MemorySecretStore, MemorySyncStateStore;
 import 'package:test/test.dart';
 
 import 'support/admit.dart';
@@ -144,6 +146,68 @@ void main() {
       await expectLater(
         g.owner.removeRoute(PoolRoute.folder(folderDescriptor(second))),
         throwsA(isA<KodsyncException>()),
+      );
+    });
+
+    test('a pool mixes routes: a device on the folder alone and one on the '
+        'server alone sync through the device that reaches both', () async {
+      final fake = FakeServer();
+      final share = _Share();
+      final g = await folderGroup(1, folder: share);
+      // The owner restarts with the server's client, as an app on a network
+      // that reaches both would.
+      final bridge = folderDevice(
+        'bridge',
+        1,
+        secrets: g.secrets[0],
+        folder: share,
+        httpClient: fake.client,
+      );
+      await bridge.open();
+      await bridge.addRoute(const PoolRoute.server());
+      expect(fake.pools, hasLength(1), reason: 'the server took the pool');
+
+      // A device that cannot open the folder joins through the server alone.
+      final serverOnly = Kodsync(
+        config: SyncConfig(
+          appId: folderTestApp,
+          server: Uri.parse('https://sync.test'),
+          client: 'notes/1',
+          platform: 'test',
+          deviceName: 'phone',
+        ),
+        secrets: MemorySecretStore(),
+        state: MemorySyncStateStore(),
+        random: Random(40),
+        sleep: (_) async {},
+        httpClient: fake.client,
+        deviceFolder: replicaOf(),
+        directJoin: false,
+      );
+      await serverOnly.open();
+      final phone = MemoryAdapter();
+      final offer = await serverOnly.openOffer(adapter: phone);
+      final approval = await bridge.approveOffer(
+        await bridge.readOffer(offer.qrText),
+      );
+      final digits = await revealOffer(bridge, approval, serverOnly, offer);
+      await bridge.admitDevice(approval);
+      final welcome = (await serverOnly.waitForWelcome(offer))!;
+      await serverOnly.acceptWelcome(welcome, digits: digits, adapter: phone);
+      expect(serverOnly.pool!.routes, hasLength(2));
+
+      phone.put('notes', 'p1', 'from the phone', modifiedMs: 1);
+      final report = await serverOnly.sync(phone);
+      expect(report.routes.single.route, isA<ServerPoolRoute>());
+
+      // The bridge reads the server and writes the folder.
+      final bridgeAdapter = MemoryAdapter();
+      await bridge.sync(bridgeAdapter);
+      expect(bridgeAdapter.text('notes', 'p1'), 'from the phone');
+      expect(
+        await share.list('feeds/${serverOnly.device.id}'),
+        isNotEmpty,
+        reason: "the phone's feed reached the folder through the bridge",
       );
     });
 
