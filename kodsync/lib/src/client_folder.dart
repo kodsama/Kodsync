@@ -1145,18 +1145,26 @@ extension _FolderPools on Kodsync {
       auths[e] = w.epochs[e]!.auth;
       naming = Kodsync._commonNaming(naming, w.epochs[e]!.naming);
     }
+    // The member keeps the keys from the oldest epoch any record is still
+    // sealed under: once every member passed a rotation, the records were
+    // sealed again and the older keys dropped. The keys it sends run without
+    // a gap up to the current epoch.
+    final oldest = held.isEmpty ? 0 : held.keys.reduce(min);
     if (naming == null ||
-        !held.containsKey(1) ||
-        held.length != w.currentEpoch) {
+        !held.containsKey(w.currentEpoch) ||
+        held.length != w.currentEpoch - oldest + 1) {
       throw const IntegrityException('welcome epochs are incomplete');
     }
     // The first key names the pool's record ids. A wrong naming key would
     // leave every record unreadable with no error, so it is refused here, as
-    // the feed reads refuse it.
-    if (!constantTimeEquals(
-      naming,
-      await poolNaming(config.appId, w.poolId, held[1]!),
-    )) {
+    // the feed reads refuse it. A member that dropped epoch 1 after every
+    // record was sealed again has no first key to check it against.
+    final first = held[1];
+    if (first != null &&
+        !constantTimeEquals(
+          naming,
+          await poolNaming(config.appId, w.poolId, first),
+        )) {
       throw const IntegrityException('epoch 1 names another pool key');
     }
     final old = _pool;
@@ -1258,11 +1266,13 @@ extension _FolderPools on Kodsync {
     await _openFolderEpochs(view);
     await _adoptFolderKit(view);
     final lapsed = await _lapsedFolderInvites(folder, view);
+    var rotated = false;
     // The owner removes a lapsed invite. The removal rotates the epoch itself.
     if (view.chain.owner == _dev.id && lapsed.isNotEmpty) {
       for (final id in lapsed) {
         await _removeFolderDevice(id);
       }
+      rotated = true;
       view = await _readFolderView(folder, p.keys.poolId);
     }
     // The owner rotates a due pool, and so does the device whose rekey made it
@@ -1273,6 +1283,7 @@ extension _FolderPools on Kodsync {
         (_recoveryKit != null || view.chain.kitSpent) &&
         p.keys.currentEpoch == view.chain.epoch) {
       await _rotateFolder(view);
+      rotated = true;
       view = await _readFolderView(folder, p.keys.poolId);
     }
     await _countersignFolder(view);
@@ -1367,7 +1378,7 @@ extension _FolderPools on Kodsync {
       pushed: pushed,
       pulled: pulled,
       conflicts: conflicts,
-      rotated: false,
+      rotated: rotated,
       unreadable: merged.unreadable,
       oversized: const [],
       changedSegments: view.changedSegments,
@@ -2450,9 +2461,18 @@ extension _FolderPools on Kodsync {
     return _requirePool.membershipOf(_dev.id);
   }
 
-  /// Removes this device from the folder pool it reads, as the hosted leave does.
-  /// The owner must transfer ownership first while other devices are active.
+  /// Removes this device from the pool. The owner must transfer ownership
+  /// first while other devices are active. A server refuses a device once its
+  /// removal is stored there, which means the leave is done.
   Future<void> _leaveFolderPool() async {
+    try {
+      await _leaveFolderPoolNow();
+    } on RemovalClaim {
+      // The removal is stored.
+    }
+  }
+
+  Future<void> _leaveFolderPoolNow() async {
     final p = _requirePool;
     final view = await _readFolderView(_requireFolder, p.keys.poolId);
     final head = view.chain.head;

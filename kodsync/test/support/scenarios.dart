@@ -397,9 +397,9 @@ void defineScenarios(Future<Env> Function() makeEnv) {
     await a.sync.rotateDeviceKeys();
     expect(a.sync.device.signPub, isNot(before));
 
-    // B still trusts A: its member record names the new keys, with the old
-    // ones as prior, so the server's switch never looks like a stranger.
-    // B did not rekey, so only the owner rotates: B waits, holding writes.
+    // The rekeying device rotates the pool at its next sync, so the old key
+    // reads nothing written after the switch. B did not rekey: it rotates
+    // nothing.
     final rb = await b.sync.sync(b.adapter);
     expect(
       rb.rotated,
@@ -407,7 +407,9 @@ void defineScenarios(Future<Env> Function() makeEnv) {
       reason: 'only the owner or the rekeying device rotates',
     );
     final ra = await a.sync.sync(a.adapter);
-    expect(ra.rotated, isTrue, reason: 'the owner rotates when due');
+    expect(ra.rotated, isTrue, reason: 'the rekeying device rotates');
+    expect(a.sync.pool!.currentEpoch, 2);
+    await b.sync.sync(b.adapter);
     expect((await b.sync.status()).members.every((m) => m.verified), isTrue);
 
     a.adapter.put('notes', 'k', 'after the switch', modifiedMs: 5);

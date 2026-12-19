@@ -1132,14 +1132,19 @@ Future<Set<String>> _contestedByClock(
     }
     if (entry.kind != ChainKind.recoverStart) continue;
     final hash = await entry.hash();
-    if (await contested(hash)) out.add(b64u(hash));
+    final device = ChainBody.parse(entry.kind, entry.payload).deviceId!;
+    if (await contested(hash, device)) out.add(b64u(hash));
   }
   return out;
 }
 
-/// Whether a member wrote past the recover-start entry with hash [startHash],
-/// by the clock of the store the feeds are on.
-typedef RecoveryContested = Future<bool> Function(Uint8List startHash);
+/// Whether a member wrote past the recover-start entry with hash [startHash]
+/// before the recovery of [deviceId] completed, by the clock of the store the
+/// feeds are on.
+typedef RecoveryContested = Future<bool> Function(
+  Uint8List startHash,
+  String deviceId,
+);
 
 /// Whether a recovery opened by the recover-start entry with hash [startHash]
 /// has waited long enough on a clock outside the chain. A folder pool passes

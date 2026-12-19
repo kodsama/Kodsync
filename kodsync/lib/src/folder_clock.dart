@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'chain.dart';
 import 'codec.dart';
 import 'crypto.dart';
 import 'feed_epochs.dart';
@@ -45,26 +46,60 @@ RecoveryElapsed folderRecoveryClock({
   }
 };
 
-/// Whether a feed wrote past a recovery's start, by the store's clock: then a
-/// member was there to countersign or veto it, and the clock alone does not
-/// complete it. A start the store does not hold counts as written past.
+/// Whether another device wrote past a recovery's start before it completed,
+/// by the store's clock: then a member was there to countersign or veto it,
+/// and the clock alone does not complete it. The recovering device's own
+/// writes do not count, nor writes after its completion. A start the store
+/// does not hold counts as written past.
 RecoveryContested folderWritesAfterStart(FolderStore store) =>
-    (startHash) async {
+    (startHash, deviceId) async {
       final startMs = await store.modifiedMs(recoverStartPath(startHash));
-      return startMs == null || await _writtenSince(store, startMs);
+      if (startMs == null) return true;
+      final endMs = await _completedAt(store, deviceId);
+      for (final device in await store.list('feeds')) {
+        if (device == deviceId) continue;
+        final seqs = [
+          for (final name in await store.list('feeds/$device'))
+            if (segmentSeqOf(name) case final int seq) seq,
+        ]..sort();
+        Future<int?> at(int i) =>
+            store.modifiedMs('feeds/$device/${seqs[i]}.seg');
+        // Segments of one feed are stored in seq order, so the first one
+        // stored after the start is found by halving.
+        var lo = 0;
+        var hi = seqs.length;
+        while (lo < hi) {
+          final mid = (lo + hi) ~/ 2;
+          final t = await at(mid);
+          if (t != null && t > startMs) {
+            hi = mid;
+          } else {
+            lo = mid + 1;
+          }
+        }
+        if (lo == seqs.length) continue;
+        final t = await at(lo);
+        if (t != null && (endMs == null || t <= endMs)) return true;
+      }
+      return false;
     };
 
-/// Whether the newest segment of any feed was stored after [sinceMs].
-Future<bool> _writtenSince(FolderStore store, int sinceMs) async {
-  for (final device in await store.list('feeds')) {
-    final seqs = [
-      for (final name in await store.list('feeds/$device'))
-        if (segmentSeqOf(name) case final int seq) seq,
-    ];
-    if (seqs.isEmpty) continue;
-    final newest = seqs.reduce(max);
-    final at = await store.modifiedMs('feeds/$device/$newest.seg');
-    if (at != null && at > sinceMs) return true;
+/// The store's time for the completion of [deviceId]'s recovery, or null.
+Future<int?> _completedAt(FolderStore store, String deviceId) async {
+  for (final name in await store.list('recover')) {
+    if (!name.endsWith('.complete')) continue;
+    final path = 'recover/$name';
+    final raw = await store.read(path);
+    if (raw == null) continue;
+    try {
+      final entry = ChainEntry.parse(raw);
+      if (entry.kind == ChainKind.recoverComplete &&
+          ChainBody.parse(entry.kind, entry.payload).deviceId == deviceId) {
+        return await store.modifiedMs(path);
+      }
+    } on FormatException {
+      continue;
+    }
   }
-  return false;
+  return null;
 }

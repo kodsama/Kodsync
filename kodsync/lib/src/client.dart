@@ -2034,6 +2034,16 @@ class Kodsync {
     if (inStore) return _readFolderOffer(keys);
     final fingerprint = qr.fingerprint;
     if (fingerprint == null) {
+      // A code that names a server this pool does not use reaches this pool
+      // only through a route the pool has; none held the hello.
+      final named = qr.server;
+      if (named != null &&
+          !p.routes.any(
+            (r) =>
+                r is ServerPoolRoute && originOf(r.origin!) == originOf(named),
+          )) {
+        throw const InvalidCodeException('This offer cannot join this pool.');
+      }
       if (p.routes.any((r) => r is! PeersPoolRoute)) {
         throw const OfferExpiredException();
       }
@@ -2212,12 +2222,7 @@ class Kodsync {
   }) => _exclusive(() async {
     final p = _pool;
     if (p == null) throw const NotInPoolException();
-    try {
-      await _leaveFolderPool();
-    } on RemovalClaim {
-      // A server refuses a device once its own removal is stored: the leave
-      // is done.
-    }
+    await _leaveFolderPool();
     await _forget();
     if (wipeLocalData) await runAppCallback(() => adapter.wipe());
   });

@@ -192,6 +192,8 @@ void main() {
 
     test('an offer on another server is refused before any request', () async {
       final qr = await offerFrom(server: 'https://other.test');
+      // The hello is on the other server, which this pool does not use.
+      server.offers.clear();
       final requests = <Uri>[];
       server.intercept = (r) {
         requests.add(r.url);
