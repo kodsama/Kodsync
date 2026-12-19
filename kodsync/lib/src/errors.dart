@@ -36,12 +36,24 @@ class OwnerTransferFirstException extends KodsyncException {
     : super('Transfer ownership before leaving: other devices remain.');
 }
 
-/// [Kodsync.open] found a folder or peer pool, and the constructor got no
-/// `folder`. Pass the same FolderMode on every start.
+/// A member of a folder or peer pool found no address of the new device that
+/// answers: the two are not on one network, or the new device offered none.
+class DeviceUnreachableException extends KodsyncException {
+  const DeviceUnreachableException()
+    : super(
+        'The new device cannot be reached. Put both devices on the same network and try again.',
+        code: 'device_unreachable',
+      );
+}
+
+/// The pool keeps its feeds in a folder this instance was not given a way to
+/// reach: a peer pool needs the constructor's `deviceFolder`, a folder pool
+/// its `openFolder`. Thrown by [Kodsync.open] for the stored pool, and by a
+/// create, join or recovery that would need it.
 class FolderRequiredException extends KodsyncException {
   const FolderRequiredException()
     : super(
-        'This pool keeps its feeds in a folder. Pass the same FolderMode to the Kodsync constructor.',
+        'This pool keeps its feeds in a folder. Give the Kodsync constructor a deviceFolder for a peer pool, or an openFolder for a folder pool.',
         code: 'folder_required',
       );
 }

@@ -20,6 +20,7 @@ import 'support/memory_feed_archive.dart';
 import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
 
 import 'support/admit.dart';
+import 'support/pool_layout.dart';
 
 /// A folder store that refuses every call once [locked] is set.
 class _GuardedFolder implements FolderStore {
@@ -92,8 +93,14 @@ class _TamperArchive implements FeedArchive {
       _inner.store(deviceId, seq, raw);
 }
 
-Kodsync _device(String name, int seed, {SecretStore? secrets}) =>
-    folderDevice(name, seed, secrets: secrets);
+Kodsync _device(
+  String name,
+  int seed, {
+  SecretStore? secrets,
+  FeedArchive? archive,
+  FolderStore? join,
+}) =>
+    folderDevice(name, seed, secrets: secrets, archive: archive, folder: join);
 
 /// Opens [name] again over the storage it had, with [folder] as its folder.
 /// The restart is how a test gives a device other folder limits.
@@ -103,7 +110,12 @@ Future<Kodsync> _restart(
   SecretStore secrets,
   FolderMode folder,
 ) async {
-  final d = folderDevice(name, seed, secrets: secrets, folder: folder);
+  final d = folderDevice(
+    name,
+    seed,
+    secrets: secrets,
+    openFolder: (_) => folder,
+  );
   await d.open();
   return d;
 }
@@ -114,9 +126,8 @@ Future<void> _join(
   MemoryAdapter adA,
   Kodsync b,
   MemoryAdapter adB,
-  FolderMode joinerFolder,
 ) async {
-  final offer = await b.openOffer(adapter: adB, folder: joinerFolder);
+  final offer = await b.openOffer(adapter: adB);
   final approval = await a.approveOffer(await a.readOffer(offer.qrText));
   final (incoming, _) = await admitOffer(a, approval, b, offer);
   await b.acceptWelcome(incoming!, digits: incoming.digits, adapter: adB);
@@ -237,20 +248,23 @@ class _Pair {
 Future<_Pair> _pair() async {
   final folder = MemoryFolderStore();
   final archiveA = _TamperArchive(MemoryFeedArchive());
-  final a = _device('AAAAAAAAAAAAAAAAAAAAAA', 1);
+  final a = _device('AAAAAAAAAAAAAAAAAAAAAA', 1, archive: archiveA);
   await a.open();
-  await a.createPool(
-    mode: PoolMode.folder,
-    folder: FolderMode(store: folder, archive: archiveA),
-  );
+  await a.createPool(mode: PoolMode.folder, folder: folderDescriptor(folder));
   final bSecrets = MemorySecretStore();
-  final b = _device('BAAAAAAAAAAAAAAAAAAAAA', 2, secrets: bSecrets);
-  await b.open();
   final guardB = _GuardedFolder(folder);
   final archiveB = MemoryFeedArchive();
+  final b = _device(
+    'BAAAAAAAAAAAAAAAAAAAAA',
+    2,
+    secrets: bSecrets,
+    archive: archiveB,
+    join: guardB,
+  );
+  await b.open();
   final adA = MemoryAdapter();
   final adB = MemoryAdapter();
-  await _join(a, adA, b, adB, FolderMode(store: guardB, archive: archiveB));
+  await _join(a, adA, b, adB);
   return _Pair(
     a: a,
     b: b,
@@ -281,7 +295,12 @@ void main() {
         expect(rb, isA<PeerSyncReport>());
         expect((rb as PeerSyncReport).applied, 1);
         expect(rb.refusals, isEmpty);
-        expect(await p.archiveB.highestSeq(p.a.device.id), isNotNull);
+        expect(
+          await p.archiveB.highestSeq(
+            archiveKey(p.a.pool!.poolId, p.a.device.id),
+          ),
+          isNotNull,
+        );
       },
     );
 
@@ -294,7 +313,11 @@ void main() {
 
       p.adA.put('notes', 'n2', 'forged', modifiedMs: 2);
       await p.a.sync(p.adA);
-      p.archiveA.tamperNextRead((await p.archiveA.highestSeq(p.a.device.id))!);
+      p.archiveA.tamperNextRead(
+        (await p.archiveA.highestSeq(
+          archiveKey(p.a.pool!.poolId, p.a.device.id),
+        ))!,
+      );
       final (_, rb) = await _exchange(p.a, p.adA, p.b, p.adB);
       expect(p.adB.text('notes', 'n2'), isNull);
       expect(rb, isA<PeerSyncReport>());
@@ -396,30 +419,29 @@ void main() {
       adB = MemoryAdapter();
       adC = MemoryAdapter();
 
-      a = _device('AAAAAAAAAAAAAAAAAAAAAA', 1);
+      a = _device('AAAAAAAAAAAAAAAAAAAAAA', 1, archive: archiveA);
       await a.open();
       await a.createPool(
         mode: PoolMode.folder,
-        folder: FolderMode(store: DirectoryStore(dirA.path), archive: archiveA),
+        folder: folderDescriptor(DirectoryStore(dirA.path)),
       );
-      b = _device('BAAAAAAAAAAAAAAAAAAAAA', 2);
+      b = _device(
+        'BAAAAAAAAAAAAAAAAAAAAA',
+        2,
+        archive: archiveB,
+        join: DirectoryStore(dirA.path),
+      );
       await b.open();
-      await _join(
-        a,
-        adA,
-        b,
-        adB,
-        FolderMode(store: DirectoryStore(dirA.path), archive: archiveB),
+      await _join(a, adA, b, adB);
+      c = _device(
+        'CAAAAAAAAAAAAAAAAAAAAA',
+        3,
+        secrets: secretsC,
+        archive: archiveC,
+        join: DirectoryStore(dirA.path),
       );
-      c = _device('CAAAAAAAAAAAAAAAAAAAAA', 3, secrets: secretsC);
       await c.open();
-      await _join(
-        a,
-        adA,
-        c,
-        adC,
-        FolderMode(store: DirectoryStore(dirA.path), archive: archiveC),
-      );
+      await _join(a, adA, c, adC);
 
       // C keeps a private copy of the folder, taken while it is a member.
       _copyTree(dirA, dirC);

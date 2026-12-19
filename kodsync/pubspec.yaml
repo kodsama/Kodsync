@@ -1,6 +1,6 @@
 name: kodsync
 description: Client for Kodsync, a zero-knowledge device sync service.
-version: 1.0.0
+version: 1.1.0
 publish_to: none
 
 environment:

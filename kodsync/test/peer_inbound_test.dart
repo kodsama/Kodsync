@@ -30,16 +30,17 @@ void main() {
   setUp(() async {
     final fake = FakeServer();
     final env = Env(Uri.parse('https://sync.test'), fake.client);
-    final a = await TestDevice.create(env, 'A', sleep: (_) async {});
     final dir = Directory.systemTemp.createTempSync('kodsync-inbound-');
     addTearDown(() => dir.deleteSync(recursive: true));
-    await a.sync.createPool(
-      mode: PoolMode.peer,
-      folder: FolderMode(
+    final a = await TestDevice.create(
+      env,
+      'A',
+      deviceFolder: FolderMode(
         store: DirectoryStore(dir.path),
         archive: MemoryFeedArchive(),
       ),
     );
+    await a.sync.createPool(mode: PoolMode.peer);
     _serve = await a.sync.servePeers(adapter: a.adapter, host: '127.0.0.1');
     addTearDown(() async {
       for (final s in _dialed) {

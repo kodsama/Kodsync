@@ -9,16 +9,13 @@ import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 
 import 'package:kodsync/testing.dart';
 
-import 'support/memory_feed_archive.dart';
-
 // A completed recovery spends the kit, so each test makes its own pool.
 
 const _wait = Duration(hours: 72);
 
 Duration _after(Duration d) => d + const Duration(seconds: 1);
 
-FolderMode _folderOf(FolderGroup g) =>
-    FolderMode(store: g.folder, archive: MemoryFeedArchive());
+Map<String, Object?> _folderOf(FolderGroup g) => folderDescriptor(g.folder);
 
 /// Once a member has written a segment, the provider clock no longer completes
 /// a recovery: only a countersign does (`docs/modes.md`, "Recovery in folder

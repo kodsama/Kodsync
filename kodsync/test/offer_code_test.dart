@@ -22,7 +22,7 @@ void main() {
     );
     expect(code.app, 'notes');
     expect(code.server, Uri.parse('https://other.example.com'));
-    expect(code.isPeer, isFalse);
+    expect(code.direct, isFalse);
   });
 
   test('a peer offer reads as one', () {
@@ -35,7 +35,7 @@ void main() {
       ),
       expectedApp: 'notes',
     );
-    expect(code.isPeer, isTrue);
+    expect(code.direct, isTrue);
     expect(code.server, isNull);
   });
 
@@ -51,7 +51,7 @@ void main() {
     );
     expect(
       () => OfferCode.parse(
-        other.replaceFirst('v=2', 'v=1'),
+        other.replaceFirst('v=3', 'v=2'),
         expectedApp: 'photos',
       ),
       _refused('unsupported_version'),

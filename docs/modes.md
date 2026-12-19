@@ -163,8 +163,8 @@ mode.
 
 ## Rollback, equivocation and gaps
 
-- **Archive.** Each device keeps a local archive of every segment it has verified: per feed, the
-  highest seq and the bytes of each segment. The archive is the device's own record of what the
+- **Archive.** Each device keeps a local archive of every segment it has verified: per pool and
+  feed, the highest seq and the bytes of each segment. The archive is the device's own record of what the
   folder showed. `package:kodsync/directory.dart` ships a durable one, `DirectoryFeedArchive`.
 - **Rollback.** A folder that shows a feed with a lower highest seq than the archive holds is
   refused and not applied. For this device's own feed, `sync` throws `IntegrityException`. For another device's feed, the refusal is not listed (see Reporting). A device never reuses a
@@ -243,6 +243,14 @@ clock/<probe>.probe              a probe file the recovery clock writes and remo
 
 ### Pairing with a folder
 
+A new device never picks a mode: one offer goes out on every route it has (see
+[integration.md](integration.md#3-new-device-showing-the-offer)), and the pool's member takes the
+route its pool uses. For a folder pool that is the folder, when the new device reaches it through
+the constructor's `joinFolders`, or else the direct offer session described under peer pools below,
+which needs the two devices on one network. Over the session the member still writes the hello,
+answer, reveal and welcome files into the folder, and sends the welcome alone: the new device reads
+the pool from the folder, which it opens from the descriptor in the welcome.
+
 Pairing needs no Kodsync server. It follows the hosted offer exactly (see
 [protocol.md](protocol.md#offers-adding-a-device)): the QR carries the 256-bit offer secret, the
 hello and the welcome are sealed under keys derived from it, the welcome also under a fresh KEM
@@ -264,7 +272,9 @@ refuses a hello whose `createdAtMs` is older than that, and the new device delet
 `offers/` files when its wait runs out. A device that closes without waiting leaves its hello until
 someone deletes it, but no member answers it after the window.
 
-Folder credentials travel inside the sealed welcome, so the new device does not retype them.
+Folder credentials travel inside the sealed welcome, so the new device does not retype them. The
+library keeps the descriptor with the pool's keys and opens the folder through `openFolder` on
+every start.
 
 An invite that never completes lapses after the 15-minute window, and the owner removes it. A device
 that has written any segment to the folder is proven and never lapses; its own member record is one
@@ -467,20 +477,28 @@ uses the server.
 
 Pairing reuses the folder pairing (`folder_pairing.dart`). The offer files `offers/<id>.hello`,
 `offers/<id>.answer`, `offers/<id>.reveal` and `offers/<id>.welcome` keep their bytes and paths. A peer offer moves
-them as frames over one offer session, and each side writes what it receives into its own store
-under those paths:
+them as frames over one offer session. The member writes what it receives into its pool's folder
+under those paths; the new device, which holds no pool folder yet, keeps the offer files and a
+peer pool's feed files in memory, and moves the feed files into its device folder, under
+`pools/<pool id>/`, once the welcome names the pool:
 
-- QR text: `kodsync:offer?v=2&app=<app>&s=<b64u secret>&f=<b64u SHA-384 of the device's raw key>[&server=...]&e=<host:port>` with one `e` per
-  endpoint the new device listens on, at most 8, each at most 256 bytes and percent-encoded. The
-  member dials them in order, then the endpoint the new device posted under the offer topic
-  (below), and takes the first that answers. `f` is present exactly when `e` is present. v=1 codes are refused.
-- Offer rendezvous: the new device posts its endpoint on the server's rendezvous under the topic
+- QR text: `kodsync:offer?v=3&app=<app>&s=<b64u secret>[&f=<b64u SHA-384 of the device's raw key>][&server=...][&e=<host:port>]...` with one `e` per
+  address the new device listens on, at most 8, each at most 256 bytes and percent-encoded. The
+  new device finds its addresses itself, IPv4 first, and listens on every interface. The member
+  connects to all of them at once, then to the endpoints the new device posted under the offer
+  topic (below), and runs the handshake on the first connection only: the new device serves the
+  first session that proves the secret, so a second handshake would race it. `f` is present exactly
+  when `e` is present. The same offer is also posted on the server, so one code reaches any kind of
+  pool. v=1 and v=2 codes are refused.
+- Offer rendezvous: the new device posts its endpoints on the server's rendezvous under the topic
   `derive(secret, "peer-offer-topic", app, 32)`, sealed under `derive(secret, "peer-offer-blob", app)`.
   The member reads the topic and opens what its secret opens. A blob sealed under another offer's key
   is dropped. The post is repeated every minute while the offer lasts, since a presence lives two
   minutes. When the server cannot be reached, the offer goes on without the post and the QR's
-  endpoints are the only route; a server that answers with an error when the offer opens ends it, and a later post that fails is retried at the next minute. The server holds only that blob under a topic no pool can be linked to. The QR's `&server=`
-  names the server; a member refuses an origin other than its pool's.
+  endpoints are the only route, and the post is tried again at the next minute. A server that
+  refuses the post, such as one without `KODSYNC_PEERS=true`, gets no more posts, and the offer goes
+  on. The member reads the topic on its own pool's server, and a failed read leaves it the QR's
+  endpoints. The server holds only that blob under a topic no pool can be linked to.
 - Session: TLS 1.3 as in protocol.md, Peer sessions. The new device presents a fresh self-signed
   ML-DSA-87 certificate, and the member pins the key whose SHA-384 is `f`. The member presents no client
   certificate. The new device listens; the member dials. The member's first application bytes are the
@@ -491,12 +509,13 @@ under those paths:
   2. member to new device: `0x05 || answer blob`.
   3. new device to member: `0x04 || reveal blob`. Both sides show the digits.
   4. member to new device, only after the person confirmed the digits: `0x01 || welcome blob`,
-     then one `0x02 || lp(path) || file bytes` for each file under `feeds/` in the member's
-     store, then `0x03`, and the session closes.
+     then, for a peer pool, one `0x02 || lp(path) || file bytes` for each file under `feeds/` in
+     the member's store, then `0x03`, and the session closes. A folder pool's member sends no
+     files. The welcome says which: a peer pool's carries `"peer": true` and an empty `folder`.
 - Commit order is the folder order and is not changed. The member appends the admission to its
-  chain only after the person confirmed the digits. The new device writes the received feed files, then the digits
-  are checked, and only after a match does it keep the pool. A mismatch removes the files that
-  pairing wrote and keeps no pool.
+  chain only after the person confirmed the digits. The new device moves the received feed files into its device folder once it opens the
+  welcome, then the digits are checked, and only after a match does it keep the pool. A mismatch
+  or a cancel removes the files that pairing wrote and keeps no pool.
 - The welcome frame is sent first, and the new device writes the welcome file last, after the feed
   files, when the end frame arrives. The folder join reads a welcome as the
   signal that the snapshot is complete. A folder reader treats an empty welcome file as not yet
@@ -543,7 +562,8 @@ timer too.
 ## For third-party apps
 
 The same `Kodsync` API covers all modes: `createPool(mode: ...)`, offers, recovery and `sync`.
-Hosted stays the default and is unchanged. Apps choose the modes they offer.
+Hosted stays the default. Apps choose the modes they offer, and the person chooses one when the
+pool is made; a joining device follows the pool it joins.
 
 Large files: a file becomes sealed 4 MiB chunks plus a reference record, in all modes (see
 [Blobs](protocol.md#blobs-files-too-large-for-a-record)).

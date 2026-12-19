@@ -33,10 +33,20 @@ Future<Uint8List> publishFolderHello({
   required Random random,
 }) async {
   final blob = await sealHello(keys: keys, hello: hello, random: random);
+  await writeFolderHello(folder: folder, keys: keys, blob: blob);
+  return blob;
+}
+
+/// New device: writes the sealed hello [blob], once. Another hello already
+/// at the name throws [OfferTakenException].
+Future<void> writeFolderHello({
+  required FolderStore folder,
+  required OfferKeys keys,
+  required Uint8List blob,
+}) async {
   if (!await folder.writeOnce(helloPath(keys.offerId), blob)) {
     throw const OfferTakenException();
   }
-  return blob;
 }
 
 /// The file at [path], or null while none is there. An empty file is a write

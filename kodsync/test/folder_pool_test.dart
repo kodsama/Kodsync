@@ -5,6 +5,7 @@ import 'package:kodsync/testing.dart'
     show MemorySecretStore, MemorySyncStateStore;
 import 'package:kodsync/src/codec.dart';
 import 'package:kodsync/src/crypto.dart';
+import 'package:kodsync/src/feed_archive.dart';
 import 'package:kodsync/src/feed_epochs.dart';
 import 'package:kodsync/src/feed_state.dart';
 import 'package:kodsync/src/wrap.dart';
@@ -14,7 +15,9 @@ import 'support/kit_support.dart';
 
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 
+import 'support/folder_group.dart';
 import 'support/memory_feed_archive.dart';
+import 'support/pool_layout.dart';
 
 const _app = 'notes';
 
@@ -26,11 +29,12 @@ SyncConfig _config(String name) => SyncConfig(
   deviceName: name,
 );
 
-Kodsync _device(String name, int seed) => Kodsync(
+Kodsync _device(String name, int seed, {FeedArchive? archive}) => Kodsync(
   config: _config(name),
   secrets: MemorySecretStore(),
   state: MemorySyncStateStore(),
   random: Random(seed),
+  openFolder: openTestFolder(archive ?? MemoryFeedArchive()),
 );
 
 void main() {
@@ -40,11 +44,11 @@ void main() {
       () async {
         final folder = MemoryFolderStore();
         final archive = MemoryFeedArchive();
-        final a = _device('A', 1);
+        final a = _device('A', 1, archive: archive);
         await a.open();
         final kit = await a.createPool(
           mode: PoolMode.folder,
-          folder: FolderMode(store: folder, archive: archive),
+          folder: folderDescriptor(folder),
         );
         final me = a.device.id;
         final poolId = normalizePoolId(kit.poolId)!;
@@ -57,7 +61,12 @@ void main() {
           ]),
         );
         // The archive holds the segment before the folder was written.
-        expect(await archive.highestSeq(me), 0);
+        expect(
+          await archive.highestSeq(
+            archiveKey(normalizePoolId(kit.poolId)!, me),
+          ),
+          0,
+        );
 
         final view = await readFeeds(
           signatures: SignatureCache(),
@@ -84,7 +93,7 @@ void main() {
       await a.open();
       final kit = await a.createPool(
         mode: PoolMode.folder,
-        folder: FolderMode(store: folder, archive: MemoryFeedArchive()),
+        folder: folderDescriptor(folder),
       );
       final poolId = normalizePoolId(kit.poolId)!;
       final view = await readFeeds(
@@ -130,18 +139,12 @@ void main() {
         await a.open();
         await a.createPool(
           mode: PoolMode.folder,
-          folder: FolderMode(
-            store: MemoryFolderStore(),
-            archive: MemoryFeedArchive(),
-          ),
+          folder: folderDescriptor(MemoryFolderStore()),
         );
         await expectLater(
           a.createPool(
             mode: PoolMode.folder,
-            folder: FolderMode(
-              store: MemoryFolderStore(),
-              archive: MemoryFeedArchive(),
-            ),
+            folder: folderDescriptor(MemoryFolderStore()),
           ),
           throwsA(isA<AlreadyInPoolException>()),
         );

@@ -19,11 +19,12 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('kodsync-presence-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final store = DirectoryStore(dir.path);
-    final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-    final kit = await a.sync.createPool(
-      mode: PoolMode.peer,
-      folder: FolderMode(store: store, archive: MemoryFeedArchive()),
+    final a = await TestDevice.create(
+      env,
+      'A',
+      deviceFolder: FolderMode(store: store, archive: MemoryFeedArchive()),
     );
+    final kit = await a.sync.createPool(mode: PoolMode.peer);
     final serve = await a.sync.servePeers(
       adapter: a.adapter,
       host: '127.0.0.1',
@@ -36,7 +37,7 @@ void main() {
       'A',
       3,
       secrets: a.secrets,
-      folder: FolderMode(store: store, archive: MemoryFeedArchive()),
+      deviceFolder: FolderMode(store: store, archive: MemoryFeedArchive()),
       httpClient: env.client,
     );
     await again.open();
@@ -57,16 +58,17 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('kodsync-presence-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final store = DirectoryStore(dir.path);
-    final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-    final kit = await a.sync.createPool(
-      mode: PoolMode.peer,
-      folder: FolderMode(store: store, archive: MemoryFeedArchive()),
+    final a = await TestDevice.create(
+      env,
+      'A',
+      deviceFolder: FolderMode(store: store, archive: MemoryFeedArchive()),
     );
+    final kit = await a.sync.createPool(mode: PoolMode.peer);
     final again = folderDevice(
       'A',
       3,
       secrets: a.secrets,
-      folder: FolderMode(store: store, archive: MemoryFeedArchive()),
+      deviceFolder: FolderMode(store: store, archive: MemoryFeedArchive()),
       httpClient: env.client,
     );
     await again.open();

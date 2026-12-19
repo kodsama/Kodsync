@@ -114,12 +114,9 @@ void main() {
     () async {
       final store = _FailingFolder();
       final g = await folderGroup(1, folder: store);
-      final joiner = folderDevice('joiner', 9);
+      final joiner = folderDevice('joiner', 9, folder: store);
       await joiner.open();
-      final offer = await joiner.openOffer(
-        adapter: MemoryAdapter(),
-        folder: FolderMode(store: store, archive: MemoryFeedArchive()),
-      );
+      final offer = await joiner.openOffer(adapter: MemoryAdapter());
       final approval = await g.owner.approveOffer(
         await g.owner.readOffer(offer.qrText),
       );
@@ -160,12 +157,9 @@ void _folderRetryTests() {
   >
   admitting(_FailingArchive archive, {int devices = 1}) async {
     final g = await folderGroup(devices, ownerArchive: archive);
-    final joiner = folderDevice('joiner', 9);
+    final joiner = folderDevice('joiner', 9, folder: g.folder);
     await joiner.open();
-    final offer = await joiner.openOffer(
-      adapter: MemoryAdapter(),
-      folder: FolderMode(store: g.folder, archive: MemoryFeedArchive()),
-    );
+    final offer = await joiner.openOffer(adapter: MemoryAdapter());
     final approval = await g.owner.approveOffer(
       await g.owner.readOffer(offer.qrText),
     );

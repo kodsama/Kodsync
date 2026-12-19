@@ -25,9 +25,17 @@ Kodsync _device(
   String name,
   int seed, {
   SecretStore? secrets,
-  FolderMode? folder,
+  FeedArchive? archive,
+  FolderStore? join,
+  FolderStore? store,
 }) => Kodsync(
-  folder: folder,
+  // [store] stands in for the folder the pool names, as a provider that
+  // serves other bytes would.
+  openFolder: store == null
+      ? openTestFolder(archive ?? MemoryFeedArchive())
+      : (_) =>
+            FolderMode(store: store, archive: archive ?? MemoryFeedArchive()),
+  joinFolders: [if (join != null) folderDescriptor(join)],
   config: SyncConfig(
     appId: _app,
     server: Uri.parse('https://sync.test'),
@@ -200,23 +208,19 @@ Future<_Pair> _paired({
   MemoryFolderStore? folder,
 }) async {
   folder ??= MemoryFolderStore();
-  final a = _device('AAAAAAAAAAAAAAAAAAAAAA', 1, secrets: secretsA);
-  await a.open();
-  await a.createPool(
-    mode: PoolMode.folder,
-    folder: FolderMode(store: folder, archive: archiveA ?? MemoryFeedArchive()),
+  final a = _device(
+    'AAAAAAAAAAAAAAAAAAAAAA',
+    1,
+    secrets: secretsA,
+    archive: archiveA,
   );
-  final b = _device('BAAAAAAAAAAAAAAAAAAAAA', 2);
+  await a.open();
+  await a.createPool(mode: PoolMode.folder, folder: folderDescriptor(folder));
+  final b = _device('BAAAAAAAAAAAAAAAAAAAAA', 2, join: joinerStore ?? folder);
   await b.open();
   final adA = MemoryAdapter(resolver: resolverA);
   final adB = MemoryAdapter(resolver: resolverB);
-  final offer = await b.openOffer(
-    adapter: adB,
-    folder: FolderMode(
-      store: joinerStore ?? folder,
-      archive: MemoryFeedArchive(),
-    ),
-  );
+  final offer = await b.openOffer(adapter: adB);
   final approval = await a.approveOffer(await a.readOffer(offer.qrText));
   final (incoming, _) = await admitOffer(a, approval, b, offer);
   await b.acceptWelcome(incoming!, digits: incoming.digits, adapter: adB);
@@ -351,14 +355,17 @@ void main() {
       final archivePath = '${root.path}/archive';
       final secrets = MemorySecretStore();
       final folder = MemoryFolderStore();
-      final a = _device('AAAAAAAAAAAAAAAAAAAAAA', 1, secrets: secrets);
+      final archive = DirectoryFeedArchive(archivePath);
+      final a = _device(
+        'AAAAAAAAAAAAAAAAAAAAAA',
+        1,
+        secrets: secrets,
+        archive: archive,
+      );
       await a.open();
       await a.createPool(
         mode: PoolMode.folder,
-        folder: FolderMode(
-          store: folder,
-          archive: DirectoryFeedArchive(archivePath),
-        ),
+        folder: folderDescriptor(folder),
       );
       final ad = MemoryAdapter();
       ad.put('notes', 'n1', 'v1', modifiedMs: 1);
@@ -370,10 +377,7 @@ void main() {
         'AAAAAAAAAAAAAAAAAAAAAA',
         1,
         secrets: secrets,
-        folder: FolderMode(
-          store: folder,
-          archive: DirectoryFeedArchive(archivePath),
-        ),
+        archive: DirectoryFeedArchive(archivePath),
       );
       final intact = restart();
       await intact.open();
@@ -456,10 +460,7 @@ void main() {
         'AAAAAAAAAAAAAAAAAAAAAA',
         1,
         secrets: secrets,
-        folder: FolderMode(
-          store: s.folder,
-          archive: DirectoryFeedArchive(archivePath),
-        ),
+        archive: DirectoryFeedArchive(archivePath),
       );
       final intact = restart();
       await intact.open();
@@ -505,10 +506,8 @@ void main() {
         'AAAAAAAAAAAAAAAAAAAAAA',
         1,
         secrets: secrets,
-        folder: FolderMode(
-          store: hiding,
-          archive: DirectoryFeedArchive(archivePath),
-        ),
+        archive: DirectoryFeedArchive(archivePath),
+        store: hiding,
       );
       await rolledBack.open();
       await expectLater(

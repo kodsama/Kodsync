@@ -113,11 +113,42 @@ class ClockFolderStore extends MemoryFolderStore {
   Future<int?> modifiedMs(String path) async => _times[path];
 }
 
+/// Folders the tests reach by descriptor, as an app reaches a WebDAV folder
+/// by its address.
+final Map<String, FolderStore> _testFolders = {};
+
+/// The descriptor of [store]: an id the test registry resolves.
+Map<String, Object?> folderDescriptor(FolderStore store) {
+  final id = '${identityHashCode(store)}';
+  _testFolders[id] = store;
+  return {'folder': id};
+}
+
+/// Opens the folder a test descriptor names, with this device's [archive].
+OpenFolder openTestFolder(
+  FeedArchive archive, {
+  FolderLimits limits = const FolderLimits(),
+}) =>
+    (descriptor) => FolderMode(
+      store: _testFolders[descriptor['folder']]!,
+      archive: archive,
+      limits: limits,
+    );
+
+/// A device of a folder test. [folder] is a shared folder it reaches before
+/// it joins, where its offers go; [archive] is its record of what it verified,
+/// kept across a restart by passing the same one. [openFolder] replaces how
+/// it opens the pool's folder, as a provider that serves other bytes would.
 Kodsync folderDevice(
   String name,
   int seed, {
   SecretStore? secrets,
-  FolderMode? folder,
+  FolderStore? folder,
+  FeedArchive? archive,
+  FolderLimits limits = const FolderLimits(),
+  OpenFolder? openFolder,
+  FolderMode? deviceFolder,
+  List<String> peerHosts = const [],
   DateTime Function()? clock,
   Future<void> Function(Duration)? sleep,
   http.Client? httpClient,
@@ -133,7 +164,12 @@ Kodsync folderDevice(
   state: MemorySyncStateStore(),
   random: Random(seed),
   sleep: sleep ?? (_) async {},
-  folder: folder,
+  openFolder:
+      openFolder ??
+      openTestFolder(archive ?? MemoryFeedArchive(), limits: limits),
+  joinFolders: [if (folder != null) folderDescriptor(folder)],
+  deviceFolder: deviceFolder,
+  peerHosts: () async => peerHosts,
   clock: clock,
   httpClient: httpClient,
 );
@@ -187,16 +223,14 @@ Future<FolderGroup> folderGroup(
     'owner',
     seed,
     secrets: secrets[0],
+    archive: ownerArchive,
     clock: clock,
     sleep: ownerSleep,
   );
   await owner.open();
   final kit = await owner.createPool(
     mode: PoolMode.folder,
-    folder: FolderMode(
-      store: store,
-      archive: ownerArchive ?? MemoryFeedArchive(),
-    ),
+    folder: folderDescriptor(store),
   );
   final devices = [owner];
   final adapters = [MemoryAdapter()];
@@ -206,14 +240,12 @@ Future<FolderGroup> folderGroup(
       'member$i',
       seed + i,
       secrets: secrets[i],
+      folder: store,
       clock: clock,
     );
     await joiner.open();
     final adapter = MemoryAdapter();
-    final offer = await joiner.openOffer(
-      adapter: adapter,
-      folder: FolderMode(store: store, archive: MemoryFeedArchive()),
-    );
+    final offer = await joiner.openOffer(adapter: adapter);
     final approval = await owner.approveOffer(
       await owner.readOffer(offer.qrText),
     );

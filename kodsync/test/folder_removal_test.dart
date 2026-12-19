@@ -9,7 +9,6 @@ import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 
 import 'package:kodsync/testing.dart';
 
-import 'support/memory_feed_archive.dart';
 import 'support/admit.dart';
 
 /// A folder whose rotation wraps can be made to fail, as a remover that crashed
@@ -163,13 +162,10 @@ void main() {
         await g.devices[1].sync(g.adapters[1]);
         await g.devices[1].leavePool(adapter: g.adapters[1]);
 
-        final newcomer = folderDevice('newcomer', 9);
+        final newcomer = folderDevice('newcomer', 9, folder: g.folder);
         await newcomer.open();
         final adapter = MemoryAdapter();
-        final offer = await newcomer.openOffer(
-          adapter: adapter,
-          folder: FolderMode(store: g.folder, archive: MemoryFeedArchive()),
-        );
+        final offer = await newcomer.openOffer(adapter: adapter);
         final approval = await g.owner.approveOffer(
           await g.owner.readOffer(offer.qrText),
         );

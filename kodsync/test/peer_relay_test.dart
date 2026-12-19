@@ -158,10 +158,15 @@ void main() {
     addTearDown(relay.close);
     fake = FakeServer()..relay = true;
     env = Env(relay.url, fake.client);
-    a = await TestDevice.create(env, 'A', sleep: (_) async {});
-    await a.sync.createPool(mode: PoolMode.peer, folder: _folder());
-    b = await TestDevice.create(env, 'B', sleep: (_) async {});
-    await pairDevices(a, b, _folder());
+    a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+    await a.sync.createPool(mode: PoolMode.peer);
+    b = await TestDevice.create(
+      env,
+      'B',
+      peerHosts: const ['127.0.0.1'],
+      deviceFolder: _folder(),
+    );
+    await pairDevices(a, b);
   });
 
   test('a dial falls through to the relay when the direct address '
@@ -358,10 +363,15 @@ void main() {
           final fake = FakeServer()..relay = true;
           final env = Env(relay.url, fake.client);
           final (a, b) = await _orderedPair(env, aIsClient: aIsClient);
-          await a.sync.createPool(mode: PoolMode.peer, folder: _folder());
-          await pairDevices(a, b, _folder());
-          final c = await TestDevice.create(env, 'C', sleep: (_) async {});
-          await pairDevices(a, c, _folder());
+          await a.sync.createPool(mode: PoolMode.peer);
+          await pairDevices(a, b);
+          final c = await TestDevice.create(
+            env,
+            'C',
+            deviceFolder: _folder(),
+            peerHosts: const ['127.0.0.1'],
+          );
+          await pairDevices(a, c);
           final serveC = await c.sync.servePeers(adapter: c.adapter, host: lan);
           addTearDown(serveC.close);
           // Both sides' presences name C's listener, so the punch reaches C.
@@ -403,10 +413,15 @@ void main() {
         final fake = FakeServer()..relay = true;
         final env = Env(relay.url, fake.client);
         final (a, b) = await _orderedPair(env, aIsClient: false);
-        await a.sync.createPool(mode: PoolMode.peer, folder: _folder());
-        await pairDevices(a, b, _folder());
-        final c = await TestDevice.create(env, 'C', sleep: (_) async {});
-        await pairDevices(a, c, _folder());
+        await a.sync.createPool(mode: PoolMode.peer);
+        await pairDevices(a, b);
+        final c = await TestDevice.create(
+          env,
+          'C',
+          deviceFolder: _folder(),
+          peerHosts: const ['127.0.0.1'],
+        );
+        await pairDevices(a, c);
 
         // C holds A's device key as the server it dials. The punch from A lands
         // on this listener, so A's TLS server admits C, not the peer B it expects.
@@ -480,14 +495,15 @@ Future<(TestDevice, TestDevice)> _orderedPair(
     final a = await TestDevice.create(
       env,
       'A',
-      sleep: (_) async {},
       random: Random(seed),
+      deviceFolder: _folder(),
     );
     final b = await TestDevice.create(
       env,
       'B',
-      sleep: (_) async {},
       random: Random(seed + 1000),
+      deviceFolder: _folder(),
+      peerHosts: const ['127.0.0.1'],
     );
     final aLower = a.sync.device.id.compareTo(b.sync.device.id) < 0;
     if (aLower == aIsClient) return (a, b);

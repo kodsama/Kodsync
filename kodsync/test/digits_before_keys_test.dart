@@ -4,7 +4,6 @@ import 'package:test/test.dart';
 
 import 'support/admit.dart';
 import 'support/folder_group.dart';
-import 'support/memory_feed_archive.dart';
 import 'support/scenarios.dart';
 
 void main() {
@@ -84,12 +83,9 @@ void main() {
     'a folder join writes no welcome until the digits are confirmed',
     () async {
       final g = await folderGroup(1);
-      final joiner = folderDevice('joiner', 9);
+      final joiner = folderDevice('joiner', 9, folder: g.folder);
       await joiner.open();
-      final offer = await joiner.openOffer(
-        adapter: MemoryAdapter(),
-        folder: FolderMode(store: g.folder, archive: MemoryFeedArchive()),
-      );
+      final offer = await joiner.openOffer(adapter: MemoryAdapter());
       final approval = await g.owner.approveOffer(
         await g.owner.readOffer(offer.qrText),
       );

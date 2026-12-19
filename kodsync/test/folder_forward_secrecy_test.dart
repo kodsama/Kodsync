@@ -173,10 +173,7 @@ void main() {
         'owner',
         1,
         secrets: g.secrets[0],
-        folder: FolderMode(
-          store: g.folder,
-          archive: DirectoryFeedArchive(archivePath),
-        ),
+        archive: DirectoryFeedArchive(archivePath),
       );
       await restarted.open();
 

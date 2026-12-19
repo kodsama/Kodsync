@@ -15,11 +15,8 @@ Kodsync _owner(FolderGroup g, String archivePath, FolderLimits limits) =>
       'owner',
       1,
       secrets: g.secrets[0],
-      folder: FolderMode(
-        store: g.folder,
-        archive: DirectoryFeedArchive(archivePath),
-        limits: limits,
-      ),
+      archive: DirectoryFeedArchive(archivePath),
+      limits: limits,
     );
 
 /// A folder where the owner has archived the member's first segment, and the

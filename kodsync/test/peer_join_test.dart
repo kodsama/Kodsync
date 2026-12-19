@@ -19,6 +19,7 @@ import 'support/folder_group.dart' show ClockFolderStore, TestClock;
 import 'support/scenarios.dart';
 import 'support/admit.dart';
 import 'support/memory_feed_archive.dart';
+import 'support/pool_layout.dart';
 
 import 'package:kodsync/src/codes.dart';
 import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
@@ -35,13 +36,28 @@ DirectoryStore _store() {
 FolderMode _folder(FolderStore store) =>
     FolderMode(store: store, archive: MemoryFeedArchive());
 
+/// A device that keeps peer pools in [store] and listens on loopback.
+Future<TestDevice> _peer(
+  Env env,
+  String name, {
+  FolderStore? store,
+  Future<void> Function(Duration) sleep = _yield,
+  DateTime Function()? clock,
+}) => TestDevice.create(
+  env,
+  name,
+  sleep: sleep,
+  clock: clock,
+  deviceFolder: _folder(store ?? _store()),
+  peerHosts: const ['127.0.0.1'],
+);
+
 /// Starts a join by [b] and an add by [a] over loopback. The person on [a]
 /// confirms the digits unless [refuse] is set; a refusal sends nothing, and
 /// [b] then stops waiting.
 ({Future<PoolMembership?> joiner, Future<bool> member}) _pair(
   TestDevice a,
-  TestDevice b,
-  DirectoryStore storeB, {
+  TestDevice b, {
   bool refuse = false,
   Duration confirmAfter = Duration.zero,
 }) {
@@ -51,8 +67,6 @@ FolderMode _folder(FolderStore store) =>
     adapter: b.adapter,
     showQr: (text) => qr.complete(text),
     confirmDigits: (_) => true,
-    folder: _folder(storeB),
-    peerHost: '127.0.0.1',
     cancelled: () => memberDone,
   );
   final member = qr.future.then(
@@ -77,15 +91,15 @@ void main() {
   setUp(() async {
     fake = FakeServer();
     env = Env(Uri.parse('https://sync.test'), fake.client);
-    a = await TestDevice.create(env, 'A', sleep: (_) async {});
     storeA = _store();
-    await a.sync.createPool(mode: PoolMode.peer, folder: _folder(storeA));
+    a = await _peer(env, 'A', store: storeA);
+    await a.sync.createPool(mode: PoolMode.peer);
   });
 
   group('a peer pool join', () {
     test('admits the new device with nothing on the server', () async {
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
-      final pair = _pair(a, b, _store());
+      final b = await _peer(env, 'B');
+      final pair = _pair(a, b);
       final membership = await pair.joiner;
       expect(await pair.member, isTrue);
 
@@ -106,11 +120,10 @@ void main() {
     test(
       'a person slower than one network read still completes the join',
       () async {
-        final b = await TestDevice.create(env, 'B', sleep: (_) async {});
+        final b = await _peer(env, 'B');
         final pair = _pair(
           a,
           b,
-          _store(),
           confirmAfter: kPeerTimeout + const Duration(seconds: 2),
         );
         expect(await pair.member, isTrue);
@@ -123,13 +136,9 @@ void main() {
     test(
       'a cancelled offer closes the member session it was serving',
       () async {
-        final b = await TestDevice.create(env, 'B', sleep: (_) async {});
         final storeB = _store();
-        final offer = await b.sync.openOffer(
-          adapter: b.adapter,
-          folder: _folder(storeB),
-          peerHost: '127.0.0.1',
-        );
+        final b = await _peer(env, 'B', store: storeB);
+        final offer = await b.sync.openOffer(adapter: b.adapter);
         final preview = await a.sync.readOffer(offer.qrText);
         await b.sync.cancelOffer(offer);
         // The member's answer reaches a closed session, so the new device's
@@ -141,12 +150,8 @@ void main() {
     );
 
     test('resetDevice stops a live peer offer and a member session', () async {
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
-      final offer = await b.sync.openOffer(
-        adapter: b.adapter,
-        folder: _folder(_store()),
-        peerHost: '127.0.0.1',
-      );
+      final b = await _peer(env, 'B');
+      final offer = await b.sync.openOffer(adapter: b.adapter);
       final preview = await a.sync.readOffer(offer.qrText);
       await a.sync.resetDevice();
       await b.sync.resetDevice();
@@ -157,8 +162,8 @@ void main() {
         throwsA(isA<NotInPoolException>()),
       );
       // The new device listens no more, so the old QR reaches nobody.
-      final c = await TestDevice.create(env, 'C', sleep: (_) async {});
-      await c.sync.createPool(mode: PoolMode.peer, folder: _folder(_store()));
+      final c = await _peer(env, 'C');
+      await c.sync.createPool(mode: PoolMode.peer);
       await expectLater(
         c.sync.readOffer(offer.qrText),
         throwsA(isA<KodsyncException>()),
@@ -168,22 +173,19 @@ void main() {
     test(
       'a cancel after the snapshot arrived removes the files it wrote',
       () async {
-        final b = await TestDevice.create(env, 'B', sleep: (_) async {});
         final storeB = _store();
-        final offer = await b.sync.openOffer(
-          adapter: b.adapter,
-          folder: _folder(storeB),
-          peerHost: '127.0.0.1',
-        );
+        final b = await _peer(env, 'B', store: storeB);
+        final offer = await b.sync.openOffer(adapter: b.adapter);
         final approval = await a.sync.approveOffer(
           await a.sync.readOffer(offer.qrText),
         );
         final (welcome, _) = await admitOffer(a.sync, approval, b.sync, offer);
         expect(welcome, isNotNull);
-        expect(await storeB.list('feeds'), isNotEmpty);
+        final feeds = poolPath(a.sync.pool!.poolId, 'feeds');
+        expect(await storeB.list(feeds), isNotEmpty);
         await b.sync.cancelOffer(offer);
-        for (final dev in await storeB.list('feeds')) {
-          expect(await storeB.list('feeds/$dev'), isEmpty);
+        for (final dev in await storeB.list(feeds)) {
+          expect(await storeB.list('$feeds/$dev'), isEmpty);
         }
       },
     );
@@ -199,11 +201,7 @@ void main() {
         sleep: (_) async {},
         clock: jumping,
       );
-      final offer = await b.sync.openOffer(
-        adapter: b.adapter,
-        folder: _folder(_store()),
-        peerHost: '127.0.0.1',
-      );
+      final offer = await b.sync.openOffer(adapter: b.adapter);
       await Future<void>.delayed(const Duration(seconds: 3));
       await expectLater(
         a.sync.readOffer(offer.qrText),
@@ -212,9 +210,9 @@ void main() {
     });
 
     test('refused digits send nothing and leave the device out', () async {
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
       final storeB = _store();
-      final pair = _pair(a, b, storeB, refuse: true);
+      final b = await _peer(env, 'B', store: storeB);
+      final pair = _pair(a, b, refuse: true);
       expect(await pair.member, isFalse);
       expect(await pair.joiner, isNull);
 
@@ -229,24 +227,18 @@ void main() {
       () async {
         final clock = TestClock();
         final ownerStore = ClockFolderStore(clock);
-        final owner = await TestDevice.create(
+        final owner = await _peer(
           env,
           'O',
+          store: ownerStore,
           clock: clock.call,
           sleep: _yield,
         );
-        await owner.sync.createPool(
-          mode: PoolMode.peer,
-          folder: FolderMode(store: ownerStore, archive: MemoryFeedArchive()),
-        );
-        final b = await TestDevice.create(env, 'B', sleep: _yield);
+        await owner.sync.createPool(mode: PoolMode.peer);
+        final b = await _peer(env, 'B', sleep: _yield);
 
         // Admitted after the digits, but the new device never accepts.
-        final offer = await b.sync.openOffer(
-          adapter: b.adapter,
-          folder: _folder(_store()),
-          peerHost: '127.0.0.1',
-        );
+        final offer = await b.sync.openOffer(adapter: b.adapter);
         final approval = await owner.sync.approveOffer(
           await owner.sync.readOffer(offer.qrText),
         );
@@ -265,15 +257,13 @@ void main() {
     test(
       'a QR without a reachable endpoint pairs over the rendezvous',
       () async {
-        final b = await TestDevice.create(env, 'B', sleep: (_) async {});
+        final b = await _peer(env, 'B');
         final qr = Completer<String>();
         final shown = Completer<String>();
         final joiner = b.sync.joinPool(
           adapter: b.adapter,
           showQr: (text) => qr.complete(text),
           confirmDigits: (_) => true,
-          folder: _folder(_store()),
-          peerHost: '127.0.0.1',
         );
         // Port 1 is closed, so the QR's only endpoint cannot be dialed.
         final text = (await qr.future).replaceFirst(
@@ -296,15 +286,13 @@ void main() {
     );
 
     test('the server holds only the sealed offer blob', () async {
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
+      final b = await _peer(env, 'B');
       final qr = Completer<String>();
       final shown = Completer<String>();
       final joiner = b.sync.joinPool(
         adapter: b.adapter,
         showQr: (text) => qr.complete(text),
         confirmDigits: (_) => true,
-        folder: _folder(_store()),
-        peerHost: '127.0.0.1',
       );
       final text = await qr.future;
       final keys = await OfferKeys.fromSecret(
@@ -343,12 +331,12 @@ void main() {
       final random = Random(1);
       final mine = await sealOfferBlob(
         keys: ours,
-        endpoint: '10.0.0.1:1',
+        endpoints: ['10.0.0.1:1'],
         random: random,
       );
       final foreign = await sealOfferBlob(
         keys: theirs,
-        endpoint: '10.0.0.2:2',
+        endpoints: ['10.0.0.2:2'],
         random: random,
       );
       expect(await openOfferEndpoints(keys: ours, blobs: [foreign, mine]), [
@@ -357,15 +345,13 @@ void main() {
     });
 
     test('a party without the offer secret is refused', () async {
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
+      final b = await _peer(env, 'B');
       final qr = Completer<String>();
       final shown = Completer<String>();
       final joiner = b.sync.joinPool(
         adapter: b.adapter,
         showQr: (text) => qr.complete(text),
         confirmDigits: (_) => true,
-        folder: _folder(_store()),
-        peerHost: '127.0.0.1',
       );
       final real = await qr.future;
       final otherSecret = b64u(Uint8List.fromList(List.filled(32, 7)));
@@ -388,15 +374,13 @@ void main() {
     });
 
     test('a QR naming another certificate fingerprint is refused', () async {
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
+      final b = await _peer(env, 'B');
       final qr = Completer<String>();
       final shown = Completer<String>();
       final joiner = b.sync.joinPool(
         adapter: b.adapter,
         showQr: (text) => qr.complete(text),
         confirmDigits: (_) => true,
-        folder: _folder(_store()),
-        peerHost: '127.0.0.1',
       );
       final real = await qr.future;
       // The member pins the QR's fingerprint, so a swapped one never matches.
@@ -421,12 +405,12 @@ void main() {
 
     test('a member sends a joiner no other member\'s wraps, after a '
         'rotation', () async {
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
-      final bJoined = _pair(a, b, _store());
+      final b = await _peer(env, 'B');
+      final bJoined = _pair(a, b);
       expect(await bJoined.joiner, isNotNull);
       expect(await bJoined.member, isTrue);
-      final c = await TestDevice.create(env, 'C', sleep: (_) async {});
-      final cJoined = _pair(a, c, _store());
+      final c = await _peer(env, 'C');
+      final cJoined = _pair(a, c);
       expect(await cJoined.joiner, isNotNull);
       expect(await cJoined.member, isTrue);
       // Removing C rotates the epoch: the wraps of epoch 2 go to A and B.

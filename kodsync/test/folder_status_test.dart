@@ -17,7 +17,8 @@ import 'support/memory_feed_archive.dart';
 // reached for it would fail, so each assertion below also proves that no call
 // on a folder pool went to the server.
 Kodsync _liveDevice(String name, int seed, MemoryFolderStore folder) => Kodsync(
-  folder: FolderMode(store: folder, archive: MemoryFeedArchive()),
+  openFolder: openTestFolder(MemoryFeedArchive()),
+  joinFolders: [folderDescriptor(folder)],
   config: SyncConfig(
     appId: folderTestApp,
     server: Uri.parse('https://sync.invalid'),
@@ -177,7 +178,7 @@ void main() {
         await recoverer.recover(
           poolId: g.poolId,
           words: g.wordsText,
-          folder: FolderMode(store: g.folder, archive: MemoryFeedArchive()),
+          folder: folderDescriptor(g.folder),
         );
         final attempt = (await g.owner.status()).recoveryAttempt;
         expect(attempt, isNotNull);

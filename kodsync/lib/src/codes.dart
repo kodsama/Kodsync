@@ -60,7 +60,7 @@ const int kQrEndpointBytes = 256;
 /// SHA-384 of the joiner's ML-DSA-87 certificate key, which a peer offer pins.
 const int kQrFingerprintBytes = 48;
 
-/// `kodsync:offer?v=2&app=<app>&s=<b64u secret>[&f=<b64u fingerprint>][&server=<origin>][&e=<host:port>]...`.
+/// `kodsync:offer?v=3&app=<app>&s=<b64u secret>[&f=<b64u fingerprint>][&server=<origin>][&e=<host:port>]...`.
 /// Each `e` is an address a new device listens on for a peer offer; a peer
 /// offer also names `f`, and only a peer offer does.
 String buildQrText({
@@ -86,7 +86,7 @@ String buildQrText({
       'must be 48 bytes',
     );
   }
-  final b = StringBuffer('${_qrPrefix}v=2&app=$app&s=${b64u(secret)}');
+  final b = StringBuffer('${_qrPrefix}v=3&app=$app&s=${b64u(secret)}');
   if (fingerprint != null) b.write('&f=${b64u(fingerprint)}');
   if (server != null &&
       (defaultServer == null || originOf(server) != originOf(defaultServer))) {
@@ -118,11 +118,12 @@ class ParsedQr {
   /// otherwise.
   final Uri? server;
 
-  /// The `host:port` addresses a peer offer listens on. Empty for a server or
-  /// folder offer.
+  /// The `host:port` addresses the new device listens on. Empty when it
+  /// listens nowhere.
   final List<String> endpoints;
 
-  /// The joiner's certificate fingerprint a peer offer pins; null otherwise.
+  /// The joiner's certificate fingerprint a direct session pins; null when the
+  /// code names no address.
   final Uint8List? fingerprint;
 }
 
@@ -132,7 +133,7 @@ class OfferCode {
   const OfferCode._({
     required this.app,
     required this.server,
-    required this.isPeer,
+    required this.direct,
   });
 
   /// Reads [text]. Throws [InvalidCodeException], whose `code` names the
@@ -142,7 +143,7 @@ class OfferCode {
     return OfferCode._(
       app: qr.app,
       server: qr.server,
-      isPeer: qr.endpoints.isNotEmpty,
+      direct: qr.endpoints.isNotEmpty,
     );
   }
 
@@ -153,9 +154,10 @@ class OfferCode {
   /// Compare it with `SyncConfig.server` to tell a code for another server.
   final Uri? server;
 
-  /// True for a peer offer: the new device is reached directly, with no server
-  /// holding the offer.
-  final bool isPeer;
+  /// True when the code names addresses of the new device, which a member of
+  /// a folder or peer pool dials. A code without them reaches only a hosted
+  /// pool, or a folder pool kept in a folder the new device wrote to.
+  final bool direct;
 }
 
 /// Throws [InvalidCodeException] for other apps, other versions or any
@@ -181,7 +183,7 @@ ParsedQr parseQrText(String text, {required String expectedApp}) {
       throw const InvalidCodeException('Malformed code.');
     }
   }
-  if (q['v'] != '2') {
+  if (q['v'] != '3') {
     throw const InvalidCodeException(
       'Unsupported version.',
       'unsupported_version',

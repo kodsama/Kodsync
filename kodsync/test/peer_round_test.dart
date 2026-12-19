@@ -10,7 +10,6 @@ import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 import 'package:kodsync/testing.dart';
 
 import 'tls/support/tls_support.dart';
-import 'support/memory_feed_archive.dart';
 
 import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
 
@@ -41,18 +40,12 @@ void main() {
     final folder = MemoryFolderStore();
     a = folderDevice('AAAAAAAAAAAAAAAAAAAAAA', 1);
     await a.open();
-    await a.createPool(
-      mode: PoolMode.folder,
-      folder: FolderMode(store: folder, archive: MemoryFeedArchive()),
-    );
-    b = folderDevice('BAAAAAAAAAAAAAAAAAAAAA', 2);
+    await a.createPool(mode: PoolMode.folder, folder: folderDescriptor(folder));
+    b = folderDevice('BAAAAAAAAAAAAAAAAAAAAA', 2, folder: folder);
     await b.open();
     adA = MemoryAdapter();
     adB = MemoryAdapter();
-    final offer = await b.openOffer(
-      adapter: adB,
-      folder: FolderMode(store: folder, archive: MemoryFeedArchive()),
-    );
+    final offer = await b.openOffer(adapter: adB);
     final approval = await a.approveOffer(await a.readOffer(offer.qrText));
     final (incoming, _) = await admitOffer(a, approval, b, offer);
     await b.acceptWelcome(incoming!, digits: incoming.digits, adapter: adB);

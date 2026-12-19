@@ -99,7 +99,7 @@ void main() {
 
   group('offer QR query', () {
     final secret = b64u(randomBytes(random, 32));
-    String qr(String extra) => 'kodsync:offer?v=2&app=app&s=$secret$extra';
+    String qr(String extra) => 'kodsync:offer?v=3&app=app&s=$secret$extra';
 
     test('a code with one of each key parses', () {
       expect(parseQrText(qr(''), expectedApp: 'app').app, 'app');
@@ -114,7 +114,7 @@ void main() {
 
     test('a repeated version is refused', () {
       expect(
-        () => parseQrText('${qr('')}&v=2', expectedApp: 'app'),
+        () => parseQrText('${qr('')}&v=3', expectedApp: 'app'),
         throwsA(isA<InvalidCodeException>()),
       );
     });

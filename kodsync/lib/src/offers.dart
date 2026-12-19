@@ -279,6 +279,7 @@ class Welcome {
     required this.invitedByName,
     required this.invitedAtMs,
     this.folder,
+    this.peer = false,
   });
 
   /// The epoch keys by number. Each field has the size its kind of value
@@ -333,6 +334,11 @@ class Welcome {
       invitedByName: by['name']! as String,
       invitedAtMs: j['invitedAtMs']! as int,
       folder: j['folder'] as Map<String, Object?>?,
+      peer: switch (j['peer']) {
+        null => false,
+        final bool b => b,
+        _ => throw const FormatException('malformed peer flag'),
+      },
     );
   }
 
@@ -362,6 +368,10 @@ class Welcome {
   /// storage provider never sees it.
   final Map<String, Object?>? folder;
 
+  /// A peer pool: [folder] is then empty, and the new device keeps the pool in
+  /// its own device folder, filled by the member over the offer session.
+  final bool peer;
+
   Map<String, Object?> toJson() => {
     'v': 1,
     'app': app,
@@ -386,6 +396,7 @@ class Welcome {
     'invitedBy': {'id': invitedById, 'name': invitedByName},
     'invitedAtMs': invitedAtMs,
     if (folder != null) 'folder': folder,
+    if (peer) 'peer': true,
   };
 }
 

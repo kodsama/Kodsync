@@ -124,9 +124,36 @@ class PeerListener {
   Future<void> close() => _server.close();
 }
 
-/// Listens on [host] and [port]. Port 0 picks a free port.
-Future<PeerListener> listenPeer(String host, int port) async =>
-    PeerListener._(await ServerSocket.bind(host, port));
+/// Listens on [host] and [port]. Port 0 picks a free port. With no [host],
+/// on every interface: IPv6 and IPv4 on one socket, or IPv4 alone where the
+/// system has no IPv6.
+Future<PeerListener> listenPeer(String? host, int port) async {
+  if (host != null) return PeerListener._(await ServerSocket.bind(host, port));
+  try {
+    return PeerListener._(
+      await ServerSocket.bind(InternetAddress.anyIPv6, port),
+    );
+  } on SocketException {
+    return PeerListener._(
+      await ServerSocket.bind(InternetAddress.anyIPv4, port),
+    );
+  }
+}
+
+/// The addresses of this device that another device on one of its networks
+/// can dial, IPv4 first: each interface address that routes to a peer.
+/// Loopback, link-local and multicast addresses are left out.
+Future<List<String>> localPeerHosts() async {
+  final v4 = <String>[];
+  final v6 = <String>[];
+  for (final interface in await NetworkInterface.list()) {
+    for (final address in interface.addresses) {
+      if (address.isLoopback || !_routesToPeer(address)) continue;
+      (address.type == InternetAddressType.IPv4 ? v4 : v6).add(address.address);
+    }
+  }
+  return [...v4, ...v6];
+}
 
 /// Opens a TCP connection from [sourcePort] to [host] and [port]. A punch uses
 /// it: both sides connect from the port their presence names, so each SYN

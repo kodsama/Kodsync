@@ -18,7 +18,9 @@ settings or data without a server that can read them.
 A device joins a **pool** by showing a QR code that a device already in the pool scans. Both
 screens then show six digits, and only once the person confirms on both that they match do the
 pool's keys travel, sealed, from one device to the other. Every pool has a two-word **keyword**, the same on
-every member, so a person can see which pool a device is in before it joins or moves.
+every member, so a person can see which pool a device is in before it joins or moves. The joining
+device never asks how the pool syncs: the mode is chosen once, when the pool is made, and the
+library takes the route that pool uses.
 
 ## What it supports
 
@@ -29,7 +31,8 @@ every member, so a person can see which pool a device is in before it joins or m
 | Server | `kodsync-server`, Rust (axum) over SQLite or Postgres, with a Docker image and an nginx TLS proxy |
 | Data | Records (rows per collection, with conflict resolution), blobs up to 4 GiB in 4 MiB chunks, and encrypted backups |
 
-A pool keeps its sealed data in one of three places, chosen when it is created:
+A pool keeps its sealed data in one of three places, chosen once when it is created. Every device
+that joins later follows it:
 
 | Mode | Where the data lives | What a server sees |
 | --- | --- | --- |
@@ -39,7 +42,9 @@ A pool keeps its sealed data in one of three places, chosen when it is created:
 
 Peer devices sync over TLS 1.3 by direct dial, by a hole punch through NAT, or through a relay
 that sees only TLS. Members remember each other's last addresses, so two members that know each
-other sync with no server. There is no local-network discovery: a device finds another through the
+other sync with no server. A new device finds its own network addresses and puts them in its QR
+code, so adding a device on one network needs no server either, and a server that is down does
+not stop it. There is no other local-network discovery: a member finds another through the
 rendezvous or an address it remembers. [modes.md](docs/modes.md) has the details.
 
 ## How to start
@@ -62,15 +67,17 @@ rendezvous or an address it remembers. [modes.md](docs/modes.md) has the details
        git:
          url: https://github.com/kodsama/Kodsync.git
          path: kodsync
-         ref: v1.0.0
+         ref: v1.1.0
    ```
 
    OpenSSL comes with it: a build hook bundles a prebuilt OpenSSL 4.1.1 for the target, checked
    against its pinned SHA-256. The app installs nothing.
 
 3. **Wire it and sync.** The app supplies a `SyncAdapter` over its own database and a
-   `SecretStore` over the platform's secure storage, then calls `open()`, `createPool()` on the
-   first device, `joinPool` / `addDevice` to add the others, and `sync()`.
+   `SecretStore` over the platform's secure storage, then calls `open()`, `createPool(mode: ...)`
+   on the first device, `joinPool` / `addDevice` to add the others, and `sync()`. An app that
+   offers folder or peer pools also gives the `Kodsync` constructor their storage
+   (`deviceFolder`, `openFolder`), so any device can join any pool.
    [docs/quickstart.md](docs/quickstart.md) walks through it on one page;
    [docs/integration.md](docs/integration.md) is the full guide, with the screens and the error
    messages to show.
@@ -135,7 +142,7 @@ The threat model, what each actor can and cannot do, and the known limits are in
 
 ## Versions
 
-- Package `kodsync` 1.0 and server `kodsync-server` 1.0, protocol 2, API `/v1/`. Each pool records
+- Package `kodsync` 1.1 and server `kodsync-server` 1.1, protocol 2, API `/v1/`. Each pool records
   the protocol it is on; each device reports the range it supports. See
   [Versioning rules](docs/protocol.md#versioning-rules).
 - Each release is a `v*` tag. Its GitHub release carries the server image, an SBOM and SHA-512

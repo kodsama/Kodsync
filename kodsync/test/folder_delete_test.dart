@@ -9,7 +9,6 @@ import 'package:kodsync/src/feed.dart';
 import 'package:test/test.dart';
 
 import 'support/folder_group.dart';
-import 'support/memory_feed_archive.dart';
 
 void main() {
   group('deleting a folder pool', () {
@@ -168,12 +167,7 @@ void main() {
       hashes[hashes.length - 1] = forged;
       await writeStoredPoolJson(g.secrets[1], pool);
       // A device loads its pool from the store only when it opens.
-      final reopened = folderDevice(
-        'member1',
-        2,
-        secrets: g.secrets[1],
-        folder: FolderMode(store: g.folder, archive: MemoryFeedArchive()),
-      );
+      final reopened = folderDevice('member1', 2, secrets: g.secrets[1]);
       await reopened.open();
 
       final report = await reopened.sync(g.adapters[1]);

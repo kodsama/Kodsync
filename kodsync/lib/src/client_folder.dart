@@ -10,6 +10,12 @@ extension _FolderPools on Kodsync {
   FolderMode get _requireFolder =>
       _folder ?? (throw StateError('the folder of this pool is not open'));
 
+  /// The shared folder [descriptor] names, opened by the app's [OpenFolder].
+  Future<FolderMode> _openSharedFolder(Map<String, Object?> descriptor) async {
+    final open = _openFolder ?? (throw const FolderRequiredException());
+    return open(descriptor);
+  }
+
   /// The folder's verified chain as the [ChainState] the key helpers take.
   ChainState _folderChain(ChainView chain, String poolId) =>
       ChainState.fromVerifiedView(
@@ -83,10 +89,11 @@ extension _FolderPools on Kodsync {
   Future<RecoveryKit> _createFolderPool(
     FolderMode folder, {
     bool peer = false,
+    Map<String, Object?>? descriptor,
   }) async {
-    if (_pool != null) throw const AlreadyInPoolException();
-    _folder = folder;
     final poolId = newPoolId(_random);
+    folder = scopeToPool(folder, poolId, peer: peer);
+    _folder = folder;
     final firstKey = randomBytes(_random, kKeyBytes);
     final keys = PoolKeys(
       app: config.appId,
@@ -153,7 +160,8 @@ extension _FolderPools on Kodsync {
             ),
           )
           ..folder = true
-          ..peer = peer;
+          ..peer = peer
+          ..folderDescriptor = descriptor;
     await _persistPool();
     await _folderWriter(poolId).append([
       FeedEntry(FeedKind.chain, genesis),
@@ -756,7 +764,10 @@ extension _FolderPools on Kodsync {
       invitedAtMs: _nowMs,
       chainSeq: head.nextSeq,
       chainHash: await sha512(entry),
-      folder: folder.descriptor ?? const {},
+      // A peer pool sends no descriptor: the new device keeps the pool in its
+      // own device folder.
+      folder: p.folderDescriptor ?? const {},
+      peer: p.peer,
     );
     final blob = await sealWelcome(
       keys: preview.keys,
@@ -917,12 +928,7 @@ extension _FolderPools on Kodsync {
         }
       }
     }
-    _folder = FolderMode(
-      store: folder.store,
-      archive: folder.archive,
-      descriptor: w.folder,
-      limits: folder.limits,
-    );
+    _folder = folder;
     _members = {};
     _recoveryKit = null;
     _recoveryUnsent = false;
@@ -946,7 +952,8 @@ extension _FolderPools on Kodsync {
             ),
           )
           ..folder = true
-          ..peer = incoming.peer
+          ..peer = w.peer
+          ..folderDescriptor = incoming.folderDescriptor
           ..wipePending = true;
     await _persistPool();
     await _finishWipe(adapter);
@@ -2022,6 +2029,7 @@ extension _FolderPools on Kodsync {
     FolderMode folder, {
     Uri? server,
     bool peer = false,
+    Map<String, Object?>? descriptor,
   }) async {
     await _writeRecoveryComplete(poolId, kit, folder, peer: peer);
     return _openRecoveredFolder(
@@ -2031,6 +2039,7 @@ extension _FolderPools on Kodsync {
       folder,
       server: server,
       peer: peer,
+      descriptor: descriptor,
     );
   }
 
@@ -2121,6 +2130,7 @@ extension _FolderPools on Kodsync {
     FolderMode folder, {
     Uri? server,
     bool peer = false,
+    Map<String, Object?>? descriptor,
   }) async {
     final after = await _readFolderView(folder, poolId, peer: peer);
     if (!after.chain.isActive(_dev.id)) {
@@ -2191,6 +2201,7 @@ extension _FolderPools on Kodsync {
             ),
           )
           ..folder = true
+          ..folderDescriptor = descriptor
           ..peer = peer
           ..wipePending = true;
     await _persistPool();

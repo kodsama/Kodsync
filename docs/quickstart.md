@@ -23,10 +23,10 @@ It listens on `http://127.0.0.1:8080` with pool creation open and a scratch data
 From a release, without building: each tag's GitHub release carries `kodsync-server-<tag>.tar.gz`.
 
 ```sh
-gunzip -c kodsync-server-v1.0.0.tar.gz | docker load
+gunzip -c kodsync-server-v1.1.0.tar.gz | docker load
 docker run -p 127.0.0.1:8080:8080 -v kodsync-data:/data \
   -e KODSYNC_PUBLIC_ORIGIN=https://sync.example.com \
-  kodsync:v1.0.0
+  kodsync:v1.1.0
 ```
 
 The image serves plain HTTP on port 8080. Put a TLS proxy in front of it, as the compose file does, or reach it only from the same host. The command publishes the port on loopback only. Pool creation answers `403 pool_creation_closed` until `KODSYNC_ENTITLEMENT_KEYS` is set, and then answers `403 entitlement_required` to a request without a valid token.
@@ -45,7 +45,7 @@ dependencies:
     git:
       url: https://github.com/kodsama/Kodsync.git
       path: kodsync
-      ref: v1.0.0
+      ref: v1.1.0
 ```
 
 `pubspec.lock` pins the commit. To upgrade, change `ref` to a newer tag and read `CHANGELOG.md`.
@@ -64,6 +64,11 @@ final kit = await sync.createPool();
 // Show kit.words once. Every device you add shows the same two-word keyword.
 ```
 
+`createPool()` makes a hosted pool. `createPool(mode: PoolMode.peer)` or `createPool(mode:
+PoolMode.folder, folder: descriptor)` keep the data on the devices or in a shared folder instead,
+with the storage the `Kodsync` constructor was given ([integration.md](integration.md#storage-for-every-mode)).
+The mode is chosen here, once.
+
 ## 4. Add a second device
 
 On the new device, `joinPool` opens the offer, shows its QR code, and passes the six digits to `confirmDigits` once a member answers:
@@ -76,6 +81,8 @@ final membership = await sync.joinPool(
   confirmDigits: (digits) => askDigitsMatch(digits),
 );
 ```
+
+The new device never says which kind of pool it joins: the same call joins a hosted, folder or peer pool, and `membership.mode` says which it was. Its offer goes out on every route it has, the server and its own network addresses, so a peer pool's member on the same network adds it even with the server down.
 
 It returns the new membership, or null when the person said the digits differ, the offer expired or `cancelled` returned true. Any error cancels the offer and is rethrown. `DigitsMismatchException` means the digits differed, so the device did not join.
 

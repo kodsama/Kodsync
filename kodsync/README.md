@@ -14,7 +14,7 @@ dependencies:
     git:
       url: https://github.com/kodsama/Kodsync.git
       path: kodsync
-      ref: v1.0.0
+      ref: v1.1.0
 ```
 
 ## Quick start
@@ -36,7 +36,8 @@ await sync.open(); // makes this device's identity on first run
 final kit = await sync.createPool(); // first device: show kit.words once
 await sync.sync(myAdapter); // push, then pull
 
-// Second device: show the QR, let a member approve it.
+// Second device: show the QR, let a member approve it. It never names the
+// pool's mode: the offer goes out on the server and the device's own addresses.
 final offer = await sync.openOffer(adapter: myAdapter); // offer.qrText
 final welcome = await sync.waitForWelcome(
   offer,

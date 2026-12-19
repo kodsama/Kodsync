@@ -20,6 +20,7 @@ import 'support/folder_group.dart' show TestClock;
 import 'support/scenarios.dart';
 import 'tls/support/tls_support.dart' show channelOf;
 import 'support/memory_feed_archive.dart';
+import 'support/pool_layout.dart';
 
 import 'package:kodsync/src/codes.dart';
 
@@ -56,9 +57,9 @@ void main() {
   setUp(() async {
     fake = FakeServer();
     env = Env(Uri.parse('https://sync.test'), fake.client);
-    a = await TestDevice.create(env, 'A', sleep: (_) async {});
     storeA = _store();
-    await a.sync.createPool(mode: PoolMode.peer, folder: _folder(storeA));
+    a = await TestDevice.create(env, 'A', deviceFolder: _folder(storeA));
+    await a.sync.createPool(mode: PoolMode.peer);
   });
 
   test('a seen vector that is not UTF-8 is a PeerException', () {
@@ -69,29 +70,36 @@ void main() {
   });
 
   group('a new device offer', () {
-    test('whose first post fails never shows a QR', () async {
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
-      fake.intercept = (r) =>
-          r.method == 'PUT' && r.url.path.startsWith('/v1/rendezvous/')
-          ? http.Response('', 500)
-          : null;
-      var shown = false;
-      await expectLater(
-        b.sync.joinPool(
-          adapter: b.adapter,
-          showQr: (_) => shown = true,
-          confirmDigits: (_) => true,
-          folder: _folder(_store()),
-          peerHost: '127.0.0.1',
-        ),
-        throwsA(isA<Object>()),
-      );
-      expect(shown, isFalse);
-      expect(b.sync.pool, isNull);
-    });
+    test(
+      'whose rendezvous post fails still joins over the QR addresses',
+      () async {
+        final b = await TestDevice.create(
+          env,
+          'B',
+          deviceFolder: _folder(_store()),
+          peerHosts: ['127.0.0.1'],
+        );
+        var posts = 0;
+        fake.intercept = (r) {
+          if (r.method == 'PUT' && r.url.path.startsWith('/v1/rendezvous/')) {
+            posts++;
+            return http.Response('', 500);
+          }
+          return null;
+        };
+        await pairDevices(a, b);
+        expect(b.sync.pool!.poolId, a.sync.pool!.poolId);
+        expect(posts, greaterThan(0));
+      },
+    );
 
     test('is re-posted while it is open', () async {
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
+      final b = await TestDevice.create(
+        env,
+        'B',
+        deviceFolder: _folder(_store()),
+        peerHosts: ['127.0.0.1'],
+      );
       final posts = <String>[];
       fake.intercept = (r) {
         if (r.method == 'PUT' && r.url.path.startsWith('/v1/rendezvous/')) {
@@ -106,8 +114,6 @@ void main() {
           adapter: b.adapter,
           showQr: (text) => qr.complete(text),
           confirmDigits: (_) => true,
-          folder: _folder(_store()),
-          peerHost: '127.0.0.1',
         );
         final text = await qr.future;
         final keys = await OfferKeys.fromSecret(
@@ -144,7 +150,8 @@ void main() {
         env,
         'B',
         clock: clock.call,
-        sleep: (_) async {},
+        deviceFolder: _folder(_store()),
+        peerHosts: ['127.0.0.1'],
       );
       var posts = 0;
       fake.intercept = (r) {
@@ -159,8 +166,6 @@ void main() {
           adapter: b.adapter,
           showQr: (text) => qr.complete(text),
           confirmDigits: (_) => true,
-          folder: _folder(_store()),
-          peerHost: '127.0.0.1',
         );
         await qr.future;
         clock.ms += kInviteWindow.inMilliseconds + 1000;
@@ -188,14 +193,14 @@ void main() {
           if (!parked.isCompleted) parked.complete();
           return gate.future;
         },
+        deviceFolder: _folder(_store()),
+        peerHosts: ['127.0.0.1'],
       );
       final qr = Completer<String>();
       final joiner = b.sync.joinPool(
         adapter: b.adapter,
         showQr: (text) => qr.complete(text),
         confirmDigits: (_) => true,
-        folder: _folder(_store()),
-        peerHost: '127.0.0.1',
       );
       final endpoint = parseQrText(
         await qr.future,
@@ -214,14 +219,17 @@ void main() {
 
     test('an offer handshake beyond the queue cap is closed at once', () async {
       var cancel = false;
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
+      final b = await TestDevice.create(
+        env,
+        'B',
+        deviceFolder: _folder(_store()),
+        peerHosts: ['127.0.0.1'],
+      );
       final qr = Completer<String>();
       final joiner = b.sync.joinPool(
         adapter: b.adapter,
         showQr: (text) => qr.complete(text),
         confirmDigits: (_) => true,
-        folder: _folder(_store()),
-        peerHost: '127.0.0.1',
         cancelled: () => cancel,
       );
       final endpoint = parseQrText(
@@ -248,15 +256,18 @@ void main() {
 
     test('an offer handshake that completes after the offer is admitted is '
         'closed, not served', () async {
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
+      final b = await TestDevice.create(
+        env,
+        'B',
+        deviceFolder: _folder(_store()),
+        peerHosts: ['127.0.0.1'],
+      );
       final qr = Completer<String>();
       final shown = Completer<String>();
       final joiner = b.sync.joinPool(
         adapter: b.adapter,
         showQr: (text) => qr.complete(text),
         confirmDigits: (_) => true,
-        folder: _folder(_store()),
-        peerHost: '127.0.0.1',
       );
       final text = await qr.future;
       final parsed = parseQrText(text, expectedApp: 'notes');
@@ -292,15 +303,18 @@ void main() {
 
   test('a member whose folder holds other bytes at the hello path closes '
       'the offer session', () async {
-    final b = await TestDevice.create(env, 'B', sleep: (_) async {});
+    final b = await TestDevice.create(
+      env,
+      'B',
+      deviceFolder: _folder(_store()),
+      peerHosts: ['127.0.0.1'],
+    );
     final qr = Completer<String>();
     var cancel = false;
     final joiner = b.sync.joinPool(
       adapter: b.adapter,
       showQr: (text) => qr.complete(text),
       confirmDigits: (_) => true,
-      folder: _folder(_store()),
-      peerHost: '127.0.0.1',
       cancelled: () => cancel,
     );
     final text = await qr.future;
@@ -309,7 +323,7 @@ void main() {
       parseQrText(text, expectedApp: 'notes').secret,
     );
     await storeA.writeOnce(
-      helloPath(keys.offerId),
+      poolPath(a.sync.pool!.poolId, helloPath(keys.offerId)),
       Uint8List.fromList(utf8.encode('other bytes')),
     );
     await expectLater(

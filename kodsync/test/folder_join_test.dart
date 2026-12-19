@@ -13,12 +13,14 @@ import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 import 'support/scenarios.dart';
 import 'support/memory_feed_archive.dart';
 import 'support/admit.dart';
+import 'support/folder_group.dart';
 
 const _app = 'notes';
 
 Kodsync _device(
   String name,
   int seed, {
+  List<FolderStore> folders = const [],
   Future<void> Function(Duration)? sleep,
 }) => Kodsync(
   config: SyncConfig(
@@ -32,33 +34,27 @@ Kodsync _device(
   state: MemorySyncStateStore(),
   random: Random(seed),
   sleep: sleep ?? (_) async {},
+  // One archive for every folder, as an app gives it.
+  openFolder: openTestFolder(MemoryFeedArchive()),
+  joinFolders: [for (final f in folders) folderDescriptor(f)],
 );
 
 Future<Kodsync> _createPool(Kodsync device, FolderStore store) async {
   await device.open();
   await device.createPool(
     mode: PoolMode.folder,
-    folder: FolderMode(store: store, archive: MemoryFeedArchive()),
+    folder: folderDescriptor(store),
   );
   return device;
 }
 
-/// The member answers the joiner's offer through [store]; the joiner reads
-/// the welcome through [joinerStore].
+/// The member answers the joiner's offer through a folder both reach.
 Future<IncomingWelcome> _offer(
   Kodsync member,
   Kodsync joiner,
-  FolderStore store,
-  MemoryAdapter adapter, {
-  FolderStore? joinerStore,
-}) async {
-  final offer = await joiner.openOffer(
-    adapter: adapter,
-    folder: FolderMode(
-      store: joinerStore ?? store,
-      archive: MemoryFeedArchive(),
-    ),
-  );
+  MemoryAdapter adapter,
+) async {
+  final offer = await joiner.openOffer(adapter: adapter);
   final approval = await member.approveOffer(
     await member.readOffer(offer.qrText),
   );
@@ -122,11 +118,12 @@ void main() {
   group('leaving a folder pool', () {
     test('tombstones the member record before the removal', () async {
       final fx = MemoryFolderStore();
+      final fy = MemoryFolderStore();
       final x = await _createPool(_device('A', 1), fx);
-      final b = _device('B', 2);
+      final b = _device('B', 2, folders: [fx, fy]);
       await b.open();
       final adX = MemoryAdapter();
-      final inX = await _offer(x, b, fx, adX);
+      final inX = await _offer(x, b, adX);
       final adB = MemoryAdapter();
       await b.acceptWelcome(inX, digits: inX.digits, adapter: adX);
       expect(await _tombstones(fx), isEmpty);
@@ -146,15 +143,20 @@ void main() {
       final env = Env(Uri.parse('https://sync.test'), server.client);
       final host = await TestDevice.create(env, 'H');
       await host.sync.createPool();
-      final b = await TestDevice.create(env, 'B');
+      final fy = MemoryFolderStore();
+      final b = await TestDevice.create(
+        env,
+        'B',
+        openFolder: openTestFolder(MemoryFeedArchive()),
+        joinFolders: [folderDescriptor(fy)],
+      );
       await b.joinThrough(host);
       final hostedPool = b.sync.pool!.poolId;
       final bId = b.sync.device.id;
 
-      final fy = MemoryFolderStore();
       final y = await _createPool(_device('C', 3), fy);
       final adY = MemoryAdapter();
-      final inY = await _offer(y, b.sync, fy, adY);
+      final inY = await _offer(y, b.sync, adY);
       await b.sync.acceptWelcome(inY, digits: inY.digits, adapter: adY);
 
       expect(b.sync.pool?.poolId, y.pool?.poolId);
@@ -169,17 +171,17 @@ void main() {
   group('joining a folder pool', () {
     test('leaves the folder pool the device was in first', () async {
       final fx = MemoryFolderStore();
+      final fy = MemoryFolderStore();
       final x = await _createPool(_device('A', 1), fx);
-      final b = _device('B', 2);
+      final b = _device('B', 2, folders: [fx, fy]);
       await b.open();
       final adX = MemoryAdapter();
-      final inX = await _offer(x, b, fx, adX);
+      final inX = await _offer(x, b, adX);
       await b.acceptWelcome(inX, digits: inX.digits, adapter: adX);
 
-      final fy = MemoryFolderStore();
       final y = await _createPool(_device('C', 3), fy);
       final adY = MemoryAdapter();
-      final inY = await _offer(y, b, fy, adY);
+      final inY = await _offer(y, b, adY);
       final before = fx.files.length;
       await b.acceptWelcome(inY, digits: inY.digits, adapter: adY);
 
@@ -195,10 +197,15 @@ void main() {
         final raw = MemoryFolderStore();
         final a = await _createPool(_device('A', 1), raw);
         final lag = _SyncLagFolder(raw);
-        final b = _device('B', 2, sleep: (_) async => lag.open());
+        final b = _device(
+          'B',
+          2,
+          folders: [lag],
+          sleep: (_) async => lag.open(),
+        );
         await b.open();
         final adB = MemoryAdapter();
-        final inc = await _offer(a, b, raw, adB, joinerStore: lag);
+        final inc = await _offer(a, b, adB);
 
         await b.acceptWelcome(inc, digits: inc.digits, adapter: adB);
         expect(b.pool?.poolId, a.pool?.poolId);
@@ -210,10 +217,10 @@ void main() {
       () async {
         final raw = MemoryFolderStore();
         final a = await _createPool(_device('A', 1), raw);
-        final b = _device('B', 2);
+        final b = _device('B', 2, folders: [raw]);
         await b.open();
         final adB = MemoryAdapter();
-        final inc = await _offer(a, b, raw, adB);
+        final inc = await _offer(a, b, adB);
         final w = inc.welcome;
         final forged = IncomingWelcome(
           welcome: Welcome(
@@ -252,10 +259,10 @@ void main() {
       () async {
         final raw = MemoryFolderStore();
         final a = await _createPool(_device('A', 1), raw);
-        final b = _device('B', 2);
+        final b = _device('B', 2, folders: [raw]);
         await b.open();
         final adB = MemoryAdapter();
-        final inc = await _offer(a, b, raw, adB);
+        final inc = await _offer(a, b, adB);
         final w = inc.welcome;
         final first = w.epochs[1]!;
         final forged = IncomingWelcome(

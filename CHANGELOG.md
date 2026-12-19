@@ -4,6 +4,56 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Tags `v*` start the release
 workflow, which publishes the server image, its SBOM and checksums, signed with ML-DSA-87.
 
+## 1.1.0 - 2026-12-19
+
+Adding a device no longer asks which kind of pool it joins. Protocol 2, API `/v1/`. Both devices
+of a join need 1.1.0: a 1.0 device answers the new QR code with `unsupported_version`.
+
+### Breaking
+
+- The `Kodsync` constructor's `folder:` is replaced by `deviceFolder:` (where a peer pool lives on
+  this device) and `openFolder:` (opens a shared folder from its descriptor), plus the optional
+  `joinFolders:`. A folder pool stores its descriptor and reopens the folder on every start; a
+  folder pool made by 1.0.0 stored none and throws `FolderRequiredException` until it is made again.
+- `createPool(mode: PoolMode.folder, folder: descriptor)` takes the descriptor map;
+  `createPool(mode: PoolMode.peer)` takes no folder. `recover` and `completeRecovery` take the
+  descriptor as `folder:`, and `peer: true` uses `deviceFolder`.
+- `openOffer` and `joinPool` drop `folder:` and `peerHost:`. `JoinOffer` drops `owner` and
+  `folder`. `IncomingWelcome.peer` becomes `mode`. `FolderMode.descriptor` is gone.
+  `OfferCode.isPeer` becomes `direct`. QR codes are version 3.
+
+### Package
+
+- One offer goes out on every route the new device has: the server, a listener at the device's
+  own network addresses (found by the library, IPv4 first, up to eight), and the shared folders
+  in `joinFolders`. The member's pool takes the route it uses; the first answer fixes it and the
+  others close. A route that fails is skipped, so a server that is down leaves a direct join
+  running.
+- A folder pool's member that does not find the offer in its folder dials the new device, which
+  opens the folder from the descriptor in the welcome.
+- `PoolMembership.mode` and `IncomingWelcome.mode` say where a pool keeps its data.
+- `servePeers` finds the device's addresses itself when no `host` is given, and listens on every
+  interface. `PeerServer.endpoints` lists them.
+- A member dials all of the new device's addresses at once and runs the handshake on the first
+  connection, so an address on a network it does not share no longer holds the join.
+- `DeviceUnreachableException` (`device_unreachable`) when a folder or peer pool's member reaches
+  no address of the new device.
+- A welcome whose kind does not fit its route (a hosted pool through a folder, say) is refused.
+
+### Fixed
+
+- Adding a device to a peer pool no longer needs the server (#15). A rendezvous that is off,
+  refused or down only drops the posted addresses; the member dials the QR's.
+- A device that left a folder or peer pool can join another over the same archive and device
+  folder. It used to fail with `IntegrityException` (the folder rolled back this device's own
+  feed): the archive still held its feed from the old pool. The archive is now kept by pool, and
+  a peer pool's files sit under `pools/<pool id>/` in the device folder. Pools a 1.0 device made
+  or joined keep their files where they are.
+
+### Server
+
+- No change but the version.
+
 ## 1.0.0 - 2026-12-17
 
 First public release. Protocol 2, API `/v1/`.

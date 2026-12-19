@@ -88,7 +88,9 @@ Future<PoolMembership?> recoverOrRefuse(
   return null;
 }
 
-Future<void> _noSleep(Duration _) async {}
+/// Waits no time but yields to the event loop, so a polling device never
+/// starves the sockets and timers of the other device in the test.
+Future<void> _noSleep(Duration _) => Future<void>.delayed(Duration.zero);
 
 /// The pool body the app stored, read through the slot pointer as the app
 /// reads it.
@@ -128,6 +130,10 @@ class TestDevice {
     DateTime Function()? clock,
     SecretStore? secrets,
     Random? random,
+    FolderMode? deviceFolder,
+    OpenFolder? openFolder,
+    List<Map<String, Object?>> joinFolders = const [],
+    List<String> peerHosts = const [],
   }) async {
     final store = secrets ?? MemorySecretStore();
     final state = MemorySyncStateStore();
@@ -147,6 +153,12 @@ class TestDevice {
       sleep: sleep,
       clock: clock,
       random: random,
+      deviceFolder: deviceFolder,
+      openFolder: openFolder,
+      joinFolders: joinFolders,
+      // No address by default, so a hosted test opens no listener; a direct
+      // join names loopback.
+      peerHosts: () async => peerHosts,
     );
     await sync.open();
     final d = TestDevice._(sync, MemoryAdapter(), store, state);
@@ -247,7 +259,7 @@ void defineScenarios(Future<Env> Function() makeEnv) {
       await b.sync.sync(b.adapter);
 
       final offer = await b.sync.openOffer(adapter: b.adapter);
-      expect(offer.qrText, startsWith('kodsync:offer?v=2&app=notes&s='));
+      expect(offer.qrText, startsWith('kodsync:offer?v=3&app=notes&s='));
       final preview = await a.sync.readOffer(offer.qrText);
       expect(preview.name, 'B');
       expect(preview.platform, 'test');
@@ -849,16 +861,15 @@ void defineScenarios(Future<Env> Function() makeEnv) {
   });
 }
 
-/// Pairs [b] into [a]'s pool over the QR text and the digits, as a peer join.
-Future<void> pairDevices(TestDevice a, TestDevice b, FolderMode bFolder) async {
+/// Pairs [b] into [a]'s pool over the QR text and the digits, as a join
+/// that never names a mode: [b] offers on every route it has.
+Future<void> pairDevices(TestDevice a, TestDevice b) async {
   final qr = Completer<String>();
   final shown = Completer<String>();
   final joined = b.sync.joinPool(
     adapter: b.adapter,
     showQr: (text) => qr.complete(text),
     confirmDigits: (_) => true,
-    folder: bFolder,
-    peerHost: '127.0.0.1',
   );
   final added = qr.future.then(
     (text) => a.sync.addDevice(

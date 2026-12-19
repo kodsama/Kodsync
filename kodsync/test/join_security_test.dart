@@ -13,7 +13,6 @@ import 'package:test/test.dart';
 
 import 'support/admit.dart';
 import 'support/folder_group.dart';
-import 'support/memory_feed_archive.dart';
 import 'support/scenarios.dart';
 
 /// Writes a folder offer whose hello claims [deviceId] with keys that are not
@@ -75,10 +74,7 @@ void main() {
       // The removed device drops the pool and asks to join again with the
       // same keys.
       await removed.forgetPool(adapter: g.adapters[1]);
-      final offer = await removed.openOffer(
-        adapter: MemoryAdapter(),
-        folder: FolderMode(store: g.folder, archive: MemoryFeedArchive()),
-      );
+      final offer = await removed.openOffer(adapter: MemoryAdapter());
       await expectLater(
         g.owner.approveOffer(await g.owner.readOffer(offer.qrText)),
         throwsA(
@@ -94,23 +90,15 @@ void main() {
     test('sends nothing when the device joined through another member before '
         'the admission', () async {
       final g = await folderGroup(2);
-      final joiner = folderDevice('joiner', 9);
+      final joiner = folderDevice('joiner', 9, folder: g.folder);
       await joiner.open();
-      FolderMode mode() =>
-          FolderMode(store: g.folder, archive: MemoryFeedArchive());
-      final first = await joiner.openOffer(
-        adapter: MemoryAdapter(),
-        folder: mode(),
-      );
+      final first = await joiner.openOffer(adapter: MemoryAdapter());
       final slow = await g.owner.approveOffer(
         await g.owner.readOffer(first.qrText),
       );
       await revealOffer(g.owner, slow, joiner, first);
 
-      final second = await joiner.openOffer(
-        adapter: MemoryAdapter(),
-        folder: mode(),
-      );
+      final second = await joiner.openOffer(adapter: MemoryAdapter());
       final member = g.devices[1];
       final fast = await member.approveOffer(
         await member.readOffer(second.qrText),
@@ -355,12 +343,9 @@ void main() {
     >
     admittedWithoutSegment(Future<void> Function(Duration) sleep) async {
       final g = await folderGroup(1);
-      final joiner = folderDevice('joiner', 9, sleep: sleep);
+      final joiner = folderDevice('joiner', 9, folder: g.folder, sleep: sleep);
       await joiner.open();
-      final offer = await joiner.openOffer(
-        adapter: MemoryAdapter(),
-        folder: FolderMode(store: g.folder, archive: MemoryFeedArchive()),
-      );
+      final offer = await joiner.openOffer(adapter: MemoryAdapter());
       final approval = await g.owner.approveOffer(
         await g.owner.readOffer(offer.qrText),
       );
@@ -497,10 +482,13 @@ void main() {
             await a.sync.admitDevice(approval);
           }();
         },
-        confirmDigits: (_) => false,
+        // The person says the digits differ only once the member has sent
+        // the keys, so the welcome is there to take.
+        confirmDigits: (_) async {
+          await member;
+          return false;
+        },
       );
-      // The refusal withdrew the offer, so the member finds it gone.
-      await expectLater(member, throwsA(isA<OfferExpiredException>()));
       expect(joined, isNull);
       expect(b.sync.pool, isNull);
     });
@@ -510,12 +498,9 @@ void main() {
     'a folder admission is refused once the new device withdrew its offer',
     () async {
       final g = await folderGroup(1);
-      final joiner = folderDevice('joiner', 9);
+      final joiner = folderDevice('joiner', 9, folder: g.folder);
       await joiner.open();
-      final offer = await joiner.openOffer(
-        adapter: MemoryAdapter(),
-        folder: FolderMode(store: g.folder, archive: MemoryFeedArchive()),
-      );
+      final offer = await joiner.openOffer(adapter: MemoryAdapter());
       final approval = await g.owner.approveOffer(
         await g.owner.readOffer(offer.qrText),
       );

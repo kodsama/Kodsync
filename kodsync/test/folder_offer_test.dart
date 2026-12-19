@@ -11,40 +11,23 @@ import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 
 import 'support/memory_feed_archive.dart';
 import 'support/admit.dart';
+import 'support/folder_group.dart';
 
 const _app = 'notes';
 const _secret = 'hunter2-folder-secret';
-
-Kodsync _device(String name, int seed) => Kodsync(
-  config: SyncConfig(
-    appId: _app,
-    server: Uri.parse('https://sync.test'),
-    client: 'notes/1',
-    platform: 'test',
-    deviceName: name,
-  ),
-  secrets: MemorySecretStore(),
-  state: MemorySyncStateStore(),
-  random: Random(seed),
-  sleep: (_) async {},
-);
 
 /// Member A creates a folder pool; device B pairs through the same folder.
 Future<({Kodsync a, Kodsync b, MemoryFolderStore folder})> _paired({
   Map<String, Object?>? descriptor,
 }) async {
   final folder = MemoryFolderStore();
-  final a = _device('A', 1);
+  final a = folderDevice('A', 1);
   await a.open();
   await a.createPool(
     mode: PoolMode.folder,
-    folder: FolderMode(
-      store: folder,
-      archive: MemoryFeedArchive(),
-      descriptor: descriptor,
-    ),
+    folder: {...folderDescriptor(folder), ...?descriptor},
   );
-  final b = _device('B', 2);
+  final b = folderDevice('B', 2, folder: folder);
   await b.open();
   return (a: a, b: b, folder: folder);
 }
@@ -53,12 +36,8 @@ void main() {
   group('pairing a device through a folder', () {
     test('the new device joins once the digits match', () async {
       final (:a, :b, :folder) = await _paired();
-      final offer = await b.openOffer(
-        adapter: MemoryAdapter(),
-        folder: FolderMode(store: folder, archive: MemoryFeedArchive()),
-      );
+      final offer = await b.openOffer(adapter: MemoryAdapter());
       expect(offer.server, isNull);
-      expect(offer.owner, isNull);
 
       final preview = await a.readOffer(offer.qrText);
       expect(preview.folder, isTrue);
@@ -96,15 +75,11 @@ void main() {
           random: Random(2),
           sleep: (_) async {},
           clock: () => DateTime.now().subtract(behind),
+          openFolder: openTestFolder(MemoryFeedArchive()),
+          joinFolders: [folderDescriptor(paired.folder)],
         );
         await stale.open();
-        final offer = await stale.openOffer(
-          adapter: MemoryAdapter(),
-          folder: FolderMode(
-            store: paired.folder,
-            archive: MemoryFeedArchive(),
-          ),
-        );
+        final offer = await stale.openOffer(adapter: MemoryAdapter());
         await expectLater(
           paired.a.readOffer(offer.qrText),
           throwsA(isA<OfferExpiredException>()),
@@ -140,18 +115,16 @@ void main() {
           now = now.add(d);
         },
         clock: () => now,
+        openFolder: openTestFolder(MemoryFeedArchive()),
       );
       await a.open();
       await a.createPool(
         mode: PoolMode.folder,
-        folder: FolderMode(store: folder, archive: MemoryFeedArchive()),
+        folder: folderDescriptor(folder),
       );
-      final b = _device('B', 2);
+      final b = folderDevice('B', 2, folder: folder);
       await b.open();
-      final offer = await b.openOffer(
-        adapter: MemoryAdapter(),
-        folder: FolderMode(store: folder, archive: MemoryFeedArchive()),
-      );
+      final offer = await b.openOffer(adapter: MemoryAdapter());
       final approval = await a.approveOffer(await a.readOffer(offer.qrText));
       await expectLater(
         a.confirmationDigits(approval),
@@ -162,10 +135,7 @@ void main() {
 
     test('a digits mismatch refuses the welcome and joins nothing', () async {
       final (:a, :b, :folder) = await _paired();
-      final offer = await b.openOffer(
-        adapter: MemoryAdapter(),
-        folder: FolderMode(store: folder, archive: MemoryFeedArchive()),
-      );
+      final offer = await b.openOffer(adapter: MemoryAdapter());
       final approval = await a.approveOffer(await a.readOffer(offer.qrText));
       final (incoming, digits) = await admitOffer(a, approval, b, offer);
       expect(digits, incoming!.digits);
@@ -181,13 +151,10 @@ void main() {
     test('the folder credentials travel sealed in the welcome', () async {
       final descriptor = {'kind': 'webdav', 'password': _secret};
       final (:a, :b, :folder) = await _paired(descriptor: descriptor);
-      final offer = await b.openOffer(
-        adapter: MemoryAdapter(),
-        folder: FolderMode(store: folder, archive: MemoryFeedArchive()),
-      );
+      final offer = await b.openOffer(adapter: MemoryAdapter());
       final approval = await a.approveOffer(await a.readOffer(offer.qrText));
       final (incoming, _) = await admitOffer(a, approval, b, offer);
-      expect(incoming!.folder!.descriptor, descriptor);
+      expect(incoming!.welcome.folder, containsPair('password', _secret));
       final secret = utf8.encode(_secret);
       for (final bytes in folder.files.values) {
         expect(_contains(bytes, secret), isFalse);
@@ -196,10 +163,7 @@ void main() {
 
     test('a second answer to the offer writes nothing', () async {
       final (:a, :b, :folder) = await _paired();
-      final offer = await b.openOffer(
-        adapter: MemoryAdapter(),
-        folder: FolderMode(store: folder, archive: MemoryFeedArchive()),
-      );
+      final offer = await b.openOffer(adapter: MemoryAdapter());
       final preview = await a.readOffer(offer.qrText);
       await a.approveOffer(preview);
       final before = Map.of(folder.files);

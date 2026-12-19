@@ -6,7 +6,6 @@ import 'support/folder_group.dart';
 
 import 'package:kodsync/testing.dart';
 
-import 'support/memory_feed_archive.dart';
 import 'support/admit.dart';
 
 /// Offers a device to the folder pool and has the owner approve it. The
@@ -20,13 +19,10 @@ Future<
   })
 >
 _invite(FolderGroup g, ClockFolderStore store, TestClock clock) async {
-  final device = folderDevice('invitee', 50, clock: clock.call);
+  final device = folderDevice('invitee', 50, folder: store, clock: clock.call);
   await device.open();
   final adapter = MemoryAdapter();
-  final offer = await device.openOffer(
-    adapter: adapter,
-    folder: FolderMode(store: store, archive: MemoryFeedArchive()),
-  );
+  final offer = await device.openOffer(adapter: adapter);
   final approval = await g.owner.approveOffer(
     await g.owner.readOffer(offer.qrText),
   );

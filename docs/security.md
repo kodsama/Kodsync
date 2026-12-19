@@ -77,7 +77,7 @@ bytes and the metadata listed below, and cannot forge data, keys or members.
   secret even if every public-key scheme breaks.
 - A peer offer cannot rest on a key both sides already trust, and the CNSA 2.0 TLS profile forbids
   authentication by pre-shared key alone. So the new device presents a self-signed ML-DSA-87
-  certificate, and the QR carries the SHA-384 of its raw key (offer QR version 2). The member pins
+  certificate, and the QR carries the SHA-384 of its raw key (offer QR version 3). The member pins
   that key, then sends HMAC-SHA-512 over a TLS exporter value (`kodsync offer proof`) as its first
   bytes. The fingerprint authenticates the joiner to the member, and the proof, which needs the
   offer secret, authenticates the member to the joiner. The exporter value ties the proof to one
@@ -98,6 +98,16 @@ bytes and the metadata listed below, and cannot forge data, keys or members.
   names the pool and member that will welcome, and the digits cover it, so the new device also
   refuses a welcome from anyone but the member that answered, even one written by another
   holder of the QR into a shared folder.
+- One offer travels on every route the new device has (server, direct listener, shared folders),
+  so a holder of the QR may answer on a route the real member does not use. That changes nothing
+  above: the first answer on any route fixes the route and the digits, and the new device closes
+  the others at once. A welcome must also fit its route: the server carries only hosted pools and
+  a shared folder only a folder pool, so a welcome that claims another kind is refused before its
+  keys are read.
+- During an offer the new device listens on every interface, as it cannot know which network the
+  member shares. A connection there gets nothing until it pins the device's key and proves the
+  offer secret; at most eight handshakes run at once, each under a deadline, and the listener
+  closes when the offer ends or its first answer comes on another route.
 - Confirmation digits are a human check, not a cryptographic one. Six decimal digits carry about
   20 bits. The commitment fixes the welcome before `N` exists, so an attacker gets one guess per
   offer: a second welcome for the same offer needs the member to approve again, and each approval

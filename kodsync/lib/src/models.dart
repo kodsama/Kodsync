@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -35,6 +36,7 @@ class PoolMembership {
     required this.protocol,
     required this.currentEpoch,
     this.isOwner = false,
+    this.mode = PoolMode.hosted,
   });
 
   /// 16 Crockford symbols, no dashes.
@@ -44,9 +46,15 @@ class PoolMembership {
   /// same pool.
   final String keyword;
 
-  /// The server of a hosted pool. A folder or peer pool has none; this holds
-  /// [SyncConfig.server], which is never contacted for it.
+  /// The server of a hosted pool. A folder or peer pool keeps no data there;
+  /// this holds [SyncConfig.server], which a peer pool asks only to find its
+  /// devices.
   final Uri server;
+
+  /// Where the pool keeps its data, chosen once by [Kodsync.createPool]. Every
+  /// other call follows it: a device joins, syncs and serves the pool the
+  /// same way whatever the mode.
+  final PoolMode mode;
 
   /// The protocol version the pool runs.
   final int protocol;
@@ -104,6 +112,43 @@ enum Compatibility {
   appMismatch,
 }
 
+/// One way a new device's offer travels. The offer goes out on every route
+/// the device has, and the first member answer fixes the route the rest of
+/// the join takes. Library internals; not part of the contract.
+@internal
+sealed class OfferRoute {}
+
+/// The offer posted on a server, which a hosted pool's member answers.
+@internal
+final class ServerRoute extends OfferRoute {
+  ServerRoute(this.server, this.owner);
+
+  final Uri server;
+
+  /// The secret the server wants before it cancels the offer or hands over
+  /// its welcome. Someone who only saw the QR cannot do either.
+  final String owner;
+}
+
+/// The offer written to a shared folder this device already reaches, where a
+/// member of a pool kept in that folder reads it.
+@internal
+final class FolderRoute extends OfferRoute {
+  FolderRoute(this.folder, this.descriptor);
+
+  final FolderMode folder;
+  final Map<String, Object?> descriptor;
+}
+
+/// The offer served on a listener of this device, which a member dials at the
+/// addresses the QR names. The session's messages land in [mailbox].
+@internal
+final class PeerRoute extends OfferRoute {
+  PeerRoute(this.mailbox);
+
+  final FolderStore mailbox;
+}
+
 /// An offer the new device has posted and now waits on. Show [qrText] to a
 /// member, then call [Kodsync.waitForWelcome], which reports the digits to
 /// show as soon as the member answered.
@@ -116,9 +161,7 @@ class JoinOffer {
     required this.ephemeral,
     required this.helloBlob,
     required this.nonce,
-    required this.owner,
-    required this.server,
-    this.folder,
+    required this.routes,
   });
 
   /// The QR text to show. It carries the offer secret, so show it only to the
@@ -128,8 +171,7 @@ class JoinOffer {
   /// The offer's id, as the server or folder names it.
   final String offerId;
 
-  /// After this time nobody can approve the offer. Ten minutes after it was
-  /// posted.
+  /// After this time nobody can approve the offer.
   final DateTime expiresAt;
 
   /// Library internals; not part of the contract.
@@ -148,16 +190,22 @@ class JoinOffer {
   @internal
   final Uint8List nonce;
 
-  /// The secret the server wants before it cancels this offer or hands over
-  /// its welcome. Someone who only saw the QR cannot do either. Null for a
-  /// folder offer, where the offer id is the only key to its files.
-  final String? owner;
+  /// The routes the offer still waits on. Library internals; not part of the
+  /// contract.
+  @internal
+  final List<OfferRoute> routes;
 
-  /// The server the offer is on. Null for a folder offer.
-  final Uri? server;
+  /// The route the member answered on. Library internals; not part of the
+  /// contract.
+  @internal
+  OfferRoute? route;
 
-  /// The folder the offer is written to. Null for a hosted offer.
-  final FolderMode? folder;
+  /// The server the offer is posted on, or null when this device could not
+  /// post it there.
+  Uri? get server => switch (routes.whereType<ServerRoute>().firstOrNull) {
+    final r? => r.server,
+    null => null,
+  };
 
   /// The digits, once the member answered and this device revealed its nonce.
   /// Library internals; not part of the contract.
@@ -185,22 +233,33 @@ class IncomingWelcome {
     required this.compatibility,
     required this.digits,
     this.folder,
-    this.peer = false,
+    this.folderDescriptor,
   });
 
   /// Library internals; not part of the contract.
   @internal
   final Welcome welcome;
 
-  /// The server the pool lives on. Null for a folder pool.
+  /// The server the pool lives on. Null for a folder or peer pool.
   final Uri? server;
 
   /// The folder the pool lives in, as this device reaches it. Null for a
-  /// hosted pool. Its descriptor is the one the welcome carried.
+  /// hosted pool. Library internals; not part of the contract.
+  @internal
   final FolderMode? folder;
 
-  /// True when the pool is a peer pool, which the offer session paired.
-  final bool peer;
+  /// How this device reaches a shared folder, kept so each start opens it
+  /// again. Null for a hosted or peer pool. Library internals; not part of
+  /// the contract.
+  @internal
+  final Map<String, Object?>? folderDescriptor;
+
+  /// Where the pool keeps its data.
+  PoolMode get mode => welcome.folder == null
+      ? PoolMode.hosted
+      : welcome.peer
+      ? PoolMode.peer
+      : PoolMode.folder;
 
   /// This device's current pool keyword, or null when it is in no pool.
   /// Accepting the welcome leaves that pool and erases the app's synced rows.
@@ -707,14 +766,13 @@ class OfferApproval {
 /// a device-local folder and move it only between devices, over peer sessions.
 enum PoolMode { hosted, folder, peer }
 
-/// The storage a folder pool uses on this device. [store] is the folder;
-/// [archive] is this device's durable record of what it has verified, which
-/// is what refuses a rolled-back folder after a restart.
+/// The storage a folder or peer pool uses on this device. [store] is the
+/// folder; [archive] is this device's durable record of what it has verified,
+/// which is what refuses a rolled-back folder after a restart.
 class FolderMode {
   const FolderMode({
     required this.store,
     required this.archive,
-    this.descriptor,
     this.limits = const FolderLimits(),
   });
 
@@ -723,9 +781,13 @@ class FolderMode {
 
   /// The read caps for each sync. Not persisted: every device applies its own.
   final FolderLimits limits;
-
-  /// How to reach the folder, as the app describes it (a WebDAV address and
-  /// login, a local path). Kodsync does not read it. It travels sealed in the
-  /// welcome, so a joining device reaches the same folder.
-  final Map<String, Object?>? descriptor;
 }
+
+/// Opens a shared folder from its descriptor: the app's own description of
+/// how to reach it, such as a WebDAV address and login. Kodsync does not read
+/// the descriptor. It is kept with the pool's keys, so each start opens the
+/// folder again, and it travels sealed in the welcome, so a new device reaches
+/// the same folder without the person typing it.
+typedef OpenFolder = FutureOr<FolderMode> Function(
+  Map<String, Object?> descriptor,
+);

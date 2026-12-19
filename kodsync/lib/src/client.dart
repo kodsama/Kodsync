@@ -41,6 +41,7 @@ import 'tls/openssl.dart';
 import 'tls/relay.dart';
 import 'tls/tls_session.dart';
 import 'pool_keys.dart';
+import 'pool_scope.dart';
 import 'rendezvous.dart';
 import 'wrap.dart';
 
@@ -214,6 +215,15 @@ class _Pool {
   /// A peer pool: a folder pool whose folder is device-local, synced with peers.
   bool peer = false;
 
+  /// How this device reaches a shared folder pool's folder, as [OpenFolder]
+  /// takes it. Null for a hosted or peer pool.
+  Map<String, Object?>? folderDescriptor;
+
+  /// The archive, and a peer pool's device folder, are kept apart by pool
+  /// (`pool_scope.dart`). False only for a pool a 1.0 device made or joined,
+  /// whose files sit unscoped and stay where they are.
+  bool scoped = true;
+
   /// Refusals from the last folder read this session. Not persisted: a fresh
   /// session reports none until its first read.
   List<FolderRefusal> folderRefusals = const [];
@@ -281,6 +291,11 @@ class _Pool {
     protocol: protocol,
     currentEpoch: keys.currentEpoch,
     isOwner: chain.owner.isNotEmpty && chain.owner == deviceId,
+    mode: peer
+        ? PoolMode.peer
+        : folder
+        ? PoolMode.folder
+        : PoolMode.hosted,
   );
 }
 
@@ -312,12 +327,24 @@ class _BlobPlan {
 class Kodsync {
   /// [config] names the app and the server. [secrets] keeps the device and pool
   /// keys, and [state] keeps the verified sync state; both must survive
-  /// restarts. [folder] is required for a folder or peer pool, on every start:
-  /// [open] throws [FolderRequiredException] without it. [httpClient] is
-  /// closed by [close] only when this instance made it.
+  /// restarts. [httpClient] is closed by [close] only when this instance made
+  /// it.
   ///
-  /// [clock] is the time source and [sleep] the pause between retries. [random]
-  /// is for tests only: production draws from the OS.
+  /// The pool's mode decides which storage it needs, so a device that may
+  /// create or join any kind of pool gets all three up front; a device never
+  /// picks a mode when it joins. [deviceFolder] is a folder only this device
+  /// uses, where a peer pool keeps its copy: without it this device cannot be
+  /// in a peer pool. [openFolder] opens a shared folder from its descriptor:
+  /// without it this device cannot be in a folder pool. [joinFolders] are
+  /// descriptors of shared folders this device reaches before it is in any
+  /// pool, such as the app's iCloud container: a new device writes its offer
+  /// into each, so a member of a pool kept there finds it with no network
+  /// path between the two. [open] throws [FolderRequiredException] when the
+  /// stored pool needs storage this instance was not given.
+  ///
+  /// [clock] is the time source and [sleep] the pause between retries.
+  /// [random] and [peerHosts] are for tests only: production draws from the
+  /// OS and finds this device's addresses itself.
   Kodsync({
     required this.config,
     required this._secrets,
@@ -327,8 +354,13 @@ class Kodsync {
     // seeded one to make its keys repeatable.
     @visibleForTesting Random? random,
     Future<void> Function(Duration)? sleep,
-    this._folder,
+    this._deviceFolder,
+    this._openFolder,
+    this._joinFolders = const [],
     DateTime Function()? clock,
+    // A test listens on loopback only, where production finds the device's
+    // network addresses and listens on all of them.
+    @visibleForTesting this._peerHosts,
   }) : _clock = clock ?? DateTime.now,
        _random = random ?? const OpenSslRandom(),
        _sleep = sleep ?? Future<void>.delayed,
@@ -357,8 +389,13 @@ class Kodsync {
 
   _DeviceKeys? _device;
 
-  /// The storage of this device's folder pool. Null for hosted pools.
+  /// The storage of this device's folder or peer pool. Null for hosted pools.
   FolderMode? _folder;
+
+  final FolderMode? _deviceFolder;
+  final OpenFolder? _openFolder;
+  final List<Map<String, Object?>> _joinFolders;
+  final Future<List<String>> Function()? _peerHosts;
 
   /// Keys a rotation made but may not have finished installing. A crash
   /// between the server's switch and ours leaves them here; the next sign-in
@@ -495,9 +532,21 @@ class Kodsync {
     final poolBytes = await _readPoolBody();
     if (poolBytes != null) {
       final j = _unjson(poolBytes);
-      if ((j['mode'] == 'folder' || j['peer'] == true) && _folder == null) {
-        throw const FolderRequiredException();
+      final descriptor = j['folder'] as Map<String, Object?>?;
+      final peer = j['peer'] == true;
+      final FolderMode? folder;
+      if (peer) {
+        folder = _deviceFolder ?? (throw const FolderRequiredException());
+      } else if (j['mode'] == 'folder') {
+        folder = await _openSharedFolder(
+          descriptor ?? (throw const FolderRequiredException()),
+        );
+      } else {
+        folder = null;
       }
+      _folder = folder != null && j['scoped'] == true
+          ? scopeToPool(folder, j['poolId']! as String, peer: peer)
+          : folder;
       final keys = PoolKeys(
         app: config.appId,
         poolId: j['poolId']! as String,
@@ -532,6 +581,8 @@ class Kodsync {
             )
             ..folder = j['mode'] == 'folder'
             ..peer = j['peer'] == true
+            ..scoped = j['scoped'] == true
+            ..folderDescriptor = j['peer'] == true ? null : descriptor
             ..wipePending = j['wipePending'] == true
             ..maxEpoch = (j['maxEpoch'] as int?) ?? 0
             ..maxRecordSeq = (j['maxRecordSeq'] as int?) ?? 0
@@ -716,6 +767,8 @@ class Kodsync {
         'chain': p.chain.toJson(),
         if (p.folder) 'mode': 'folder',
         if (p.peer) 'peer': true,
+        'folder': ?p.folderDescriptor,
+        if (p.folder && p.scoped) 'scoped': true,
         if (p.peerEndpoints.isNotEmpty) 'peerEndpoints': p.peerEndpoints,
         if (p.wipePending) 'wipePending': true,
         'forks': [for (final f in p.forks.values) _forkJson(f)],
@@ -1266,49 +1319,59 @@ class Kodsync {
     await _persistPool();
   }
 
-  /// Makes a pool with this device as its first member. [server] defaults to
-  /// the app's server.
+  /// Makes a pool with this device as its first member. The [mode] is chosen
+  /// here once: every device that joins later follows it without choosing.
   ///
-  /// A server that gates pool creation wants an [entitlement] token. The
-  /// callback gets the new pool id and the server's origin, and returns the
-  /// token the app's own backend signed for both after checking the purchase.
-  /// The token names that origin, so it cannot create pools on another server.
+  /// A hosted pool lives on [server], the app's server by default. A server
+  /// that gates pool creation wants an [entitlement] token. The callback gets
+  /// the new pool id and the server's origin, and returns the token the app's
+  /// own backend signed for both after checking the purchase. The token names
+  /// that origin, so it cannot create pools on another server.
+  ///
+  /// A folder pool lives in the shared folder [folder] describes, which the
+  /// constructor's openFolder opens; the descriptor reaches each new device
+  /// sealed in its welcome. A peer pool lives in the constructor's
+  /// deviceFolder on each device.
   Future<RecoveryKit> createPool({
-    Uri? server,
-    Future<String> Function(String poolId, String origin)? entitlement,
     PoolMode mode = PoolMode.hosted,
-    FolderMode? folder,
-  }) => _createPool(
-    server: server,
-    entitlement: entitlement,
-    mode: mode,
-    folder: folder,
-  );
-
-  Future<RecoveryKit> _createPool({
     Uri? server,
     Future<String> Function(String poolId, String origin)? entitlement,
-    required PoolMode mode,
-    FolderMode? folder,
+    Map<String, Object?>? folder,
   }) => _exclusive(() async {
-    if (mode == PoolMode.folder || mode == PoolMode.peer) {
-      if (server != null || entitlement != null) {
-        throw ArgumentError(
-          'a folder or peer pool has no server to name or gate',
-        );
-      }
-      return _createFolderPool(
-        folder ?? (throw ArgumentError.notNull('folder')),
-        peer: mode == PoolMode.peer,
+    if (mode != PoolMode.hosted && (server != null || entitlement != null)) {
+      throw ArgumentError(
+        'a folder or peer pool has no server to name or gate',
       );
     }
-    if (folder != null) {
+    if ((mode == PoolMode.folder) != (folder != null)) {
       throw ArgumentError.value(
         folder,
         'folder',
-        'only for folder and peer pools',
+        'a folder pool needs its descriptor, and only it takes one',
       );
     }
+    switch (mode) {
+      case PoolMode.folder:
+        if (_pool != null) throw const AlreadyInPoolException();
+        return _createFolderPool(
+          await _openSharedFolder(folder!),
+          descriptor: folder,
+        );
+      case PoolMode.peer:
+        if (_pool != null) throw const AlreadyInPoolException();
+        return _createFolderPool(
+          _deviceFolder ?? (throw const FolderRequiredException()),
+          peer: true,
+        );
+      case PoolMode.hosted:
+        return _createHostedPool(server: server, entitlement: entitlement);
+    }
+  });
+
+  Future<RecoveryKit> _createHostedPool({
+    Uri? server,
+    Future<String> Function(String poolId, String origin)? entitlement,
+  }) async {
     if (_pool != null) throw const AlreadyInPoolException();
     final srv = server ?? config.server;
     checkServer(srv);
@@ -1405,7 +1468,7 @@ class Kodsync {
       words: recovery.words,
       keyword: keyword,
     );
-  });
+  }
 
   /// Draws a kit: entropy for its words, and seeds for its keys, all from the
   /// RBG. Nothing about the keys comes from the words.
@@ -1538,17 +1601,18 @@ class Kodsync {
     required String poolId,
     required String words,
     Uri? server,
-    FolderMode? folder,
+    Map<String, Object?>? folder,
     bool peer = false,
   }) async => _exclusive(() async {
     if (_pool != null) throw const AlreadyInPoolException();
     final id = normalizePoolId(poolId);
     if (id == null) throw const InvalidCodeException('Not a pool id.');
     if (peer) {
-      final device = folder;
-      if (device == null) {
-        throw const KodsyncException('a peer recovery needs its folder');
-      }
+      final device = scopeToPool(
+        _deviceFolder ?? (throw const FolderRequiredException()),
+        id,
+        peer: true,
+      );
       final srv = server ?? config.server;
       checkServer(srv);
       return _startPeerRecovery(
@@ -1559,10 +1623,15 @@ class Kodsync {
       );
     }
     if (folder != null) {
-      return _startFolderRecovery(
-        folder,
+      final shared = scopeToPool(
+        await _openSharedFolder(folder),
         id,
-        await _folderKit(await _readFolderView(folder, id), words),
+        peer: false,
+      );
+      return _startFolderRecovery(
+        shared,
+        id,
+        await _folderKit(await _readFolderView(shared, id), words),
       );
     }
     final srv = server ?? config.server;
@@ -1598,17 +1667,18 @@ class Kodsync {
     required String words,
     required SyncAdapter adapter,
     Uri? server,
-    FolderMode? folder,
+    Map<String, Object?>? folder,
     bool peer = false,
   }) => _exclusive(() async {
     if (_pool != null) throw const AlreadyInPoolException();
     final id = normalizePoolId(poolId);
     if (id == null) throw const InvalidCodeException('Not a pool id.');
     if (peer) {
-      final device = folder;
-      if (device == null) {
-        throw const KodsyncException('a peer recovery needs its folder');
-      }
+      final device = scopeToPool(
+        _deviceFolder ?? (throw const FolderRequiredException()),
+        id,
+        peer: true,
+      );
       final srv = server ?? config.server;
       checkServer(srv);
       return _completePeerRecovery(
@@ -1620,11 +1690,17 @@ class Kodsync {
       );
     }
     if (folder != null) {
+      final shared = scopeToPool(
+        await _openSharedFolder(folder),
+        id,
+        peer: false,
+      );
       return _completeFolderRecovery(
         id,
-        await _folderKit(await _readFolderView(folder, id), words),
+        await _folderKit(await _readFolderView(shared, id), words),
         adapter,
-        folder,
+        shared,
+        descriptor: folder,
       );
     }
     final srv = server ?? config.server;
@@ -2062,117 +2138,147 @@ class Kodsync {
 
   // ---- offers: new device ------------------------------------------------
 
-  /// Posts the hello and returns what the screen shows. A hosted offer goes to
-  /// [server], the app's server by default. A folder offer is written to
-  /// [folder] instead and names no server.
-  Future<JoinOffer> openOffer({
-    required SyncAdapter adapter,
-    Uri? server,
-    FolderMode? folder,
-    String? peerHost,
-  }) => _exclusive(() async {
-    if (folder != null && peerHost == null && server != null) {
-      throw ArgumentError('a folder offer has no server');
-    }
-    if (peerHost != null && folder == null) {
-      throw ArgumentError('a peer offer needs the device-local folder');
-    }
-    // A peer offer posts its endpoint to the server's rendezvous; a folder
-    // offer has no server.
-    final srv = folder == null || peerHost != null
-        ? (server ?? config.server)
-        : null;
-    if (srv != null) checkServer(srv);
-    final secret = randomBytes(_random, kOfferSecretBytes);
-    final keys = await OfferKeys.fromSecret(config.appId, secret);
-    final eph = KemKey.fromSeed(drawKemSeed(_random));
-    final p = _pool;
-    final nonce = randomBytes(_random, kOfferNonceBytes);
-    final hello = Hello(
-      app: config.appId,
-      device: _descriptor,
-      ephPub: eph.publicKey,
-      poolId: p?.keys.poolId,
-      poolKeyword: p?.keyword,
-      hasData: await runAppCallback(() => adapter.hasData()),
-      createdAtMs: _nowMs,
-      commit: await offerCommit(nonce),
-    );
-    if (folder != null) {
-      final helloBlob = await publishFolderHello(
-        folder: folder.store,
-        keys: keys,
-        hello: hello,
-        random: _random,
-      );
-      final peer = peerHost == null
-          ? null
-          : await _startPeerOffer(
-              peerHost,
-              keys,
-              helloBlob,
-              folder,
-              _apiFor(srv!),
-            );
-      return JoinOffer(
-        qrText: buildQrText(
+  /// Opens an offer and returns what the screen shows. A new device does not
+  /// know which kind of pool it will join, so the offer goes out on every
+  /// route this device has, and the member's pool takes the one it uses:
+  ///
+  /// - posted on [server], the app's server by default, for a hosted pool;
+  /// - served on a listener at this device's network addresses, which the QR
+  ///   names, for a folder or peer pool whose member reaches this device;
+  /// - written into each of the constructor's joinFolders, for a folder pool
+  ///   kept there.
+  ///
+  /// A route that fails is left out, so an unreachable server still leaves
+  /// the others. Throws the server's error only when no route works.
+  Future<JoinOffer> openOffer({required SyncAdapter adapter, Uri? server}) =>
+      _exclusive(() async {
+        final srv = server ?? config.server;
+        checkServer(srv);
+        final secret = randomBytes(_random, kOfferSecretBytes);
+        final keys = await OfferKeys.fromSecret(config.appId, secret);
+        final eph = KemKey.fromSeed(drawKemSeed(_random));
+        final p = _pool;
+        final nonce = randomBytes(_random, kOfferNonceBytes);
+        final hello = Hello(
           app: config.appId,
-          secret: secret,
-          server: srv,
-          defaultServer: config.server,
-          endpoints: [if (peer != null) peer.endpoint],
-          fingerprint: peer?.fingerprint,
-        ),
-        offerId: keys.offerId,
-        expiresAt: DateTime.fromMillisecondsSinceEpoch(
-          _nowMs + kInviteWindow.inMilliseconds,
-        ),
-        keys: keys,
-        ephemeral: eph,
-        helloBlob: helloBlob,
-        nonce: nonce,
-        owner: null,
-        server: null,
-        folder: folder,
-      );
-    }
-    final owner = b64u(randomBytes(_random, kKeyBytes));
-    final helloBlob = await sealHello(
-      keys: keys,
-      hello: hello,
-      random: _random,
-    );
-    final expiresAt = await _apiFor(
-      srv!,
-    ).putOffer(keys.offerId, app: config.appId, hello: helloBlob, owner: owner);
-    return JoinOffer(
-      qrText: buildQrText(
-        app: config.appId,
-        secret: secret,
-        server: srv,
-        defaultServer: config.server,
-      ),
-      offerId: keys.offerId,
-      expiresAt: DateTime.fromMillisecondsSinceEpoch(expiresAt * 1000),
-      keys: keys,
-      ephemeral: eph,
-      helloBlob: helloBlob,
-      nonce: nonce,
-      owner: owner,
-      server: srv,
-    );
-  });
+          device: _descriptor,
+          ephPub: eph.publicKey,
+          poolId: p?.keys.poolId,
+          poolKeyword: p?.keyword,
+          hasData: await runAppCallback(() => adapter.hasData()),
+          createdAtMs: _nowMs,
+          commit: await offerCommit(nonce),
+        );
+        // One sealed hello for every route: both sides hash it into the digits.
+        final helloBlob = await sealHello(
+          keys: keys,
+          hello: hello,
+          random: _random,
+        );
+        final routes = <OfferRoute>[];
+        final owner = b64u(randomBytes(_random, kKeyBytes));
+        // The server post and the direct listener start together, so a server
+        // that hangs delays the code by one wait at most.
+        final posting = _apiFor(srv)
+            .putOffer(
+              keys.offerId,
+              app: config.appId,
+              hello: helloBlob,
+              owner: owner,
+            )
+            .then<Object>(
+              (at) => at,
+              onError: (Object e, StackTrace st) => (e, st),
+            );
+        final mailbox = MemoryFolderStore();
+        final peer = await _startPeerOffer(keys, helloBlob, mailbox, srv);
+        if (peer != null) routes.add(PeerRoute(mailbox));
+        var expiresAt = _clock().add(kInviteWindow);
+        Object? serverError;
+        StackTrace? serverStack;
+        switch (await posting) {
+          case final int at:
+            routes.add(ServerRoute(srv, owner));
+            // A server offer is waited on for at most [_offerLifetime],
+            // whatever later expiry the server reports.
+            final posted = DateTime.fromMillisecondsSinceEpoch(at * 1000);
+            final capped = _clock().add(_offerLifetime);
+            if (routes.length == 1) {
+              expiresAt = posted.isBefore(capped) ? posted : capped;
+            }
+          case (final Object e, final StackTrace st):
+            serverError = e;
+            serverStack = st;
+        }
+        for (final descriptor in _joinFolders) {
+          try {
+            final folder = await _openSharedFolder(descriptor);
+            await writeFolderHello(
+              folder: folder.store,
+              keys: keys,
+              blob: helloBlob,
+            );
+            routes.add(FolderRoute(folder, descriptor));
+            expiresAt = _clock().add(kInviteWindow);
+          } on Object {
+            // A folder this device cannot reach now carries no offer; the
+            // other routes still do.
+          }
+        }
+        if (routes.isEmpty) {
+          Error.throwWithStackTrace(serverError!, serverStack!);
+        }
+        return JoinOffer(
+          qrText: buildQrText(
+            app: config.appId,
+            secret: secret,
+            server: srv,
+            defaultServer: config.server,
+            endpoints: peer?.endpoints ?? const [],
+            fingerprint: peer?.fingerprint,
+          ),
+          offerId: keys.offerId,
+          expiresAt: expiresAt,
+          keys: keys,
+          ephemeral: eph,
+          helloBlob: helloBlob,
+          nonce: nonce,
+          routes: routes,
+        );
+      });
 
   /// Withdraws a [JoinOffer] this device opened, so the QR code stops working.
+  /// Every route is tried; the first failure is thrown after the others ran.
   Future<void> cancelOffer(JoinOffer offer) => _exclusive(() async {
-    final folder = offer.folder;
-    if (folder != null) {
-      await _endPeerOffer(offer.offerId, removeFrom: folder.store);
-      await deleteFolderOffer(folder: folder.store, keys: offer.keys);
-      return;
+    Object? failure;
+    StackTrace? stack;
+    for (final route in offer.routes.toList()) {
+      try {
+        await _withdrawRoute(offer, route);
+      } on Object catch (e, st) {
+        failure ??= e;
+        stack ??= st;
+      }
     }
-    return _apiFor(offer.server!).deleteOffer(offer.offerId, offer.owner!);
+    if (failure != null) Error.throwWithStackTrace(failure, stack!);
   });
+
+  /// Ends one route of [offer] and removes it from the offer.
+  Future<void> _withdrawRoute(JoinOffer offer, OfferRoute route) async {
+    offer.routes.remove(route);
+    switch (route) {
+      case ServerRoute(:final server, :final owner):
+        try {
+          await _apiFor(server).deleteOffer(offer.offerId, owner);
+        } on SyncApiException catch (e) {
+          if (e.code != 'offer_gone') rethrow;
+        }
+      case FolderRoute(:final folder):
+        await deleteFolderOffer(folder: folder.store, keys: offer.keys);
+      case PeerRoute():
+        await _endPeerOffer(offer.offerId, removeFiles: true);
+    }
+  }
 
   /// The whole new-device side of a join in one call: opens the offer, hands
   /// the QR text to [showQr], and once a member answered passes the six
@@ -2181,6 +2287,9 @@ class Kodsync {
   /// both devices: the member sends the pool's keys only after its own
   /// confirmation, and this device accepts them only after this one. A device
   /// that answered the QR in the member's place shows other digits, or none.
+  ///
+  /// The new device never picks a mode: the member's pool decides it, as
+  /// [openOffer] says.
   ///
   /// [showQr] must keep the code on screen until [confirmDigits] is called.
   /// False from [confirmDigits], a cancel through [cancelled], or an offer that
@@ -2195,16 +2304,9 @@ class Kodsync {
     required FutureOr<void> Function(String qrText) showQr,
     required FutureOr<bool> Function(String digits) confirmDigits,
     Uri? server,
-    FolderMode? folder,
-    String? peerHost,
     bool Function()? cancelled,
   }) async {
-    final offer = await openOffer(
-      adapter: adapter,
-      server: server,
-      folder: folder,
-      peerHost: peerHost,
-    );
+    final offer = await openOffer(adapter: adapter, server: server);
     try {
       await showQr(offer.qrText);
       var refused = false;
@@ -2235,35 +2337,38 @@ class Kodsync {
   /// digits to [onDigits]: show them at once. The member compares them with
   /// its own screen and only then sends the welcome, so no key leaves the
   /// member before the person checked both screens.
+  ///
+  /// The first answer on any route fixes the route; the others close. Until
+  /// then a route that fails is skipped while another one reads, so a server
+  /// that goes down leaves a direct join running. When every route fails in
+  /// one round, the first error is thrown.
   Future<IncomingWelcome?> waitForWelcome(
     JoinOffer offer, {
     bool Function()? cancelled,
     FutureOr<void> Function(String digits)? onDigits,
   }) async {
-    final folder = offer.folder;
-    final api = folder == null ? _apiFor(offer.server!) : null;
-    // A server offer is polled for at most [_offerLifetime], whatever later
-    // expiry the server reports. A folder offer keeps its own expiry.
-    final local = _clock().add(_offerLifetime);
-    final until = folder == null && local.isBefore(offer.expiresAt)
-        ? local
-        : offer.expiresAt;
     var reported = false;
     while (true) {
       if (cancelled?.call() ?? false) return null;
-      if (!_clock().isBefore(until)) {
-        // A folder keeps the offer's files until deleted, so the opener clears them.
-        if (folder != null) {
-          await deleteFolderOffer(folder: folder.store, keys: offer.keys);
+      if (!_clock().isBefore(offer.expiresAt)) {
+        // A folder keeps the offer's files until deleted, so the opener clears
+        // them, and the listener stops with the offer.
+        for (final route in offer.routes.toList()) {
+          try {
+            await _withdrawRoute(offer, route);
+          } on Object {
+            // An offer past its end answers nobody, withdrawn or not.
+          }
         }
         return null;
       }
       try {
         if (offer.digits == null) {
-          final answer = folder != null
-              ? await readFolderAnswer(folder: folder.store, keys: offer.keys)
-              : (await api!.getOffer(offer.offerId)).answer;
-          if (answer != null) offer.digits = await _reveal(offer, answer);
+          final found = await _firstAnswer(offer);
+          if (found == null && offer.routes.isEmpty) return null;
+          if (found != null) {
+            offer.digits = await _reveal(offer, found.route, found.answer);
+          }
         }
         final digits = offer.digits;
         if (digits != null && !reported) {
@@ -2271,15 +2376,7 @@ class Kodsync {
           await onDigits?.call(digits);
         }
         if (digits != null) {
-          final Uint8List? blob;
-          if (folder != null) {
-            blob = await readFolderWelcome(
-              folder: folder.store,
-              keys: offer.keys,
-            );
-          } else {
-            blob = (await api!.getWelcome(offer.offerId, offer.owner!)).welcome;
-          }
+          final blob = await _routeWelcome(offer, offer.route!);
           if (blob != null) return await _openWelcome(offer, blob, digits);
         }
       } on SyncApiException catch (e) {
@@ -2290,16 +2387,87 @@ class Kodsync {
     }
   }
 
+  /// The first answer any route holds, in the order the routes were opened.
+  /// A server route whose offer is gone is dropped. Errors of a route are
+  /// skipped when another route read this round; otherwise the first is
+  /// thrown.
+  Future<({OfferRoute route, Uint8List answer})?> _firstAnswer(
+    JoinOffer offer,
+  ) async {
+    Object? failure;
+    StackTrace? stack;
+    var read = false;
+    for (final route in offer.routes.toList()) {
+      try {
+        final answer = await _routeAnswer(offer, route);
+        read = true;
+        if (answer != null) return (route: route, answer: answer);
+      } on SyncApiException catch (e, st) {
+        if (e.code == 'offer_gone') {
+          offer.routes.remove(route);
+          read = true;
+          continue;
+        }
+        failure ??= e;
+        stack ??= st;
+      } on Object catch (e, st) {
+        failure ??= e;
+        stack ??= st;
+      }
+    }
+    if (!read && failure != null) Error.throwWithStackTrace(failure, stack!);
+    return null;
+  }
+
+  Future<Uint8List?> _routeAnswer(JoinOffer offer, OfferRoute route) async {
+    switch (route) {
+      case ServerRoute(:final server):
+        return (await _apiFor(server).getOffer(offer.offerId)).answer;
+      case FolderRoute(:final folder):
+        return readFolderAnswer(folder: folder.store, keys: offer.keys);
+      case PeerRoute(:final mailbox):
+        final answer = await readFolderAnswer(
+          folder: mailbox,
+          keys: offer.keys,
+        );
+        if (answer == null) _throwPeerOfferFailure(offer.offerId);
+        return answer;
+    }
+  }
+
+  Future<Uint8List?> _routeWelcome(JoinOffer offer, OfferRoute route) async {
+    switch (route) {
+      case ServerRoute(:final server, :final owner):
+        return (await _apiFor(server).getWelcome(offer.offerId, owner)).welcome;
+      case FolderRoute(:final folder):
+        return readFolderWelcome(folder: folder.store, keys: offer.keys);
+      case PeerRoute(:final mailbox):
+        final welcome = await readFolderWelcome(
+          folder: mailbox,
+          keys: offer.keys,
+        );
+        if (welcome == null) _throwPeerOfferFailure(offer.offerId);
+        return welcome;
+    }
+  }
+
   /// Opens the member's answer, reveals this device's nonce once, and returns
   /// the digits. The nonce was committed in the hello before the answer
   /// existed, and the answer is fixed before the nonce is shown, so neither
-  /// side can fit its value to the other's.
-  Future<String> _reveal(JoinOffer offer, Uint8List answer) async {
+  /// side can fit its value to the other's. The answer's route becomes the
+  /// offer's, and the other routes close: only the member that answered can
+  /// complete this join.
+  Future<String> _reveal(
+    JoinOffer offer,
+    OfferRoute route,
+    Uint8List answer,
+  ) async {
     offer.answerFrom = await openAnswer(
       keys: offer.keys,
       app: config.appId,
       blob: answer,
     );
+    offer.route = route;
     // Kept on the offer: a retry after a lost response sends the same bytes,
     // which the server, or the folder, takes again.
     final reveal = offer.reveal ??= await sealReveal(
@@ -2308,12 +2476,21 @@ class Kodsync {
       nonce: offer.nonce,
       random: _random,
     );
-    final folder = offer.folder;
-    if (folder != null) {
-      await writeOnceOrSame(folder.store, revealPath(offer.offerId), reveal);
-    } else {
-      await _apiFor(offer.server!)
-          .putReveal(offer.offerId, offer.owner!, reveal);
+    switch (route) {
+      case ServerRoute(:final server, :final owner):
+        await _apiFor(server).putReveal(offer.offerId, owner, reveal);
+      case FolderRoute(:final folder):
+        await writeOnceOrSame(folder.store, revealPath(offer.offerId), reveal);
+      case PeerRoute(:final mailbox):
+        await writeOnceOrSame(mailbox, revealPath(offer.offerId), reveal);
+    }
+    for (final other in offer.routes.toList()) {
+      if (identical(other, route)) continue;
+      try {
+        await _withdrawRoute(offer, other);
+      } on Object {
+        // A route left open lapses with the offer; this join no longer reads it.
+      }
     }
     return offerDigits(
       keys: offer.keys,
@@ -2348,11 +2525,18 @@ class Kodsync {
     }
     // The epoch keys and their chain bindings are checked in acceptWelcome,
     // where the chain is read. Here only the shape is checked.
-    final folder = offer.folder;
     if (!welcome.epochs.containsKey(welcome.currentEpoch)) {
       throw const IntegrityException('welcome epochs are incomplete');
     }
-    if ((welcome.folder != null) != (folder != null)) {
+    // A server carries only hosted pools, a shared folder only its own pool,
+    // and a direct session any pool kept in folders.
+    final route = offer.route!;
+    final fits = switch (route) {
+      ServerRoute() => welcome.folder == null,
+      FolderRoute() => welcome.folder != null && !welcome.peer,
+      PeerRoute() => welcome.folder != null,
+    };
+    if (!fits) {
       throw const IntegrityException('welcome is for another kind of pool');
     }
     Uint8List? naming;
@@ -2370,15 +2554,35 @@ class Kodsync {
       throw const IntegrityException('keyword does not match the keys');
     }
     Uri? server;
-    if (folder == null) {
-      try {
-        server = Uri.parse(welcome.server);
-        checkServer(server);
-      } on Object {
-        throw const IntegrityException(
-          'welcome names a server that is not allowed',
+    FolderMode? folder;
+    Map<String, Object?>? descriptor;
+    switch (route) {
+      case ServerRoute():
+        try {
+          server = Uri.parse(welcome.server);
+          checkServer(server);
+        } on Object {
+          throw const IntegrityException(
+            'welcome names a server that is not allowed',
+          );
+        }
+      case FolderRoute():
+        folder = scopeToPool(route.folder, welcome.poolId, peer: false);
+        descriptor = route.descriptor;
+      case PeerRoute() when welcome.peer:
+        folder = scopeToPool(
+          _deviceFolder ?? (throw const FolderRequiredException()),
+          welcome.poolId,
+          peer: true,
         );
-      }
+        await _movePeerOfferFiles(offer.offerId, route.mailbox, folder.store);
+      case PeerRoute():
+        descriptor = welcome.folder!;
+        folder = scopeToPool(
+          await _openSharedFolder(descriptor),
+          welcome.poolId,
+          peer: false,
+        );
     }
     final Compatibility compatibility;
     if (_pool?.keys.poolId == welcome.poolId) {
@@ -2393,18 +2597,11 @@ class Kodsync {
     return IncomingWelcome(
       welcome: welcome,
       server: server,
-      peer: _peerOffers.containsKey(offer.offerId),
       replacesPoolKeyword: _pool?.keyword,
       compatibility: compatibility,
       digits: digits,
-      folder: folder == null
-          ? null
-          : FolderMode(
-              store: folder.store,
-              archive: folder.archive,
-              descriptor: welcome.folder,
-              limits: folder.limits,
-            ),
+      folder: folder,
+      folderDescriptor: descriptor,
     );
   }
 
@@ -2668,22 +2865,32 @@ class Kodsync {
 
   // ---- offers: existing member -------------------------------------------
 
-  /// Reads the QR text a joining device shows and says who is asking. Throws
-  /// [InvalidCodeException], [OfferExpiredException] or
-  /// [OfferTakenException].
+  /// Reads the QR text a joining device shows and says who is asking. This
+  /// pool's mode picks the route: a hosted pool reads the offer from its
+  /// server, a folder pool from its folder when the new device wrote it
+  /// there, and otherwise a folder or peer pool dials the new device at the
+  /// addresses the QR names. Throws [InvalidCodeException],
+  /// [OfferExpiredException], [OfferTakenException] or
+  /// [DeviceUnreachableException].
   Future<OfferPreview> readOffer(String qrText) async {
     final p = _requirePool;
     final qr = parseQrText(qrText.trim(), expectedApp: config.appId);
     final keys = await OfferKeys.fromSecret(config.appId, qr.secret);
-    final fingerprint = qr.fingerprint;
-    if (fingerprint != null) {
-      final server = qr.server ?? config.server;
-      if (!p.peer || originOf(server) != originOf(p.server)) {
-        throw const InvalidCodeException('This offer cannot join this pool.');
+    if (p.folder) {
+      // A hello the new device wrote into this pool's own folder needs no
+      // network path between the two.
+      final inFolder =
+          !p.peer &&
+          ((await _requireFolder.store.read(helloPath(keys.offerId)))
+                  ?.isNotEmpty ??
+              false);
+      final fingerprint = qr.fingerprint;
+      if (inFolder || (!p.peer && fingerprint == null)) {
+        return _readFolderOffer(keys);
       }
-      return _readPeerOffer(keys, qr.endpoints, fingerprint, server);
+      if (fingerprint == null) throw const DeviceUnreachableException();
+      return _readPeerOffer(keys, qr.endpoints, fingerprint, p.server);
     }
-    if (p.folder) return _readFolderOffer(keys);
     final server = qr.server ?? config.server;
     // Checked before any request: the QR names the server, so a request to
     // another origin would show this device's address to it.
@@ -3685,14 +3892,16 @@ class Kodsync {
     return out.stream;
   }
 
-  /// Serves inbound peer sessions of a peer pool on [host] and [port],
-  /// applying what they bring to [adapter], until the returned [PeerServer] is
-  /// closed. With no [port], it listens on the port this device last used, or
-  /// a free one; 0 always picks a free port. Keep it running while the app is
-  /// in the foreground. See docs/integration.md.
+  /// Serves inbound peer sessions of a peer pool, applying what they bring to
+  /// [adapter], until the returned [PeerServer] is closed. With no [host] it
+  /// finds this device's network addresses itself and listens on every
+  /// interface; a [host] listens there alone. With no [port], it listens on
+  /// the port this device last used, or a free one; 0 always picks a free
+  /// port. Keep it running while the app is in the foreground. See
+  /// docs/integration.md.
   Future<PeerServer> servePeers({
     required SyncAdapter adapter,
-    required String host,
+    String? host,
     int? port,
   }) => serve(adapter: adapter, host: host, port: port);
 

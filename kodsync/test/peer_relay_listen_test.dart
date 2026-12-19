@@ -20,16 +20,17 @@ void main() {
     addTearDown(() => relay.close(force: true));
     fake = FakeServer()..relay = true;
     final env = Env(Uri.parse('http://127.0.0.1:${relay.port}'), fake.client);
-    a = await TestDevice.create(env, 'A', sleep: (_) async {});
     final dir = Directory.systemTemp.createTempSync('kodsync-relay-listen-');
     addTearDown(() => dir.deleteSync(recursive: true));
-    await a.sync.createPool(
-      mode: PoolMode.peer,
-      folder: FolderMode(
+    a = await TestDevice.create(
+      env,
+      'A',
+      deviceFolder: FolderMode(
         store: DirectoryStore(dir.path),
         archive: MemoryFeedArchive(),
       ),
     );
+    await a.sync.createPool(mode: PoolMode.peer);
   });
 
   test(

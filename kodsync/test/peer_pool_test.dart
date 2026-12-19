@@ -61,14 +61,24 @@ void main() {
         Uri.parse('https://sync.test'),
         MockClient((_) async => throw const SocketException('no route')),
       );
-      final a = await TestDevice.create(down, 'A', sleep: (_) async {});
-      await a.sync.createPool(mode: PoolMode.peer, folder: _peerFolder());
+      final a = await TestDevice.create(
+        down,
+        'A',
+        sleep: (_) async {},
+        deviceFolder: _peerFolder(),
+      );
+      await a.sync.createPool(mode: PoolMode.peer);
       expect(a.sync.pool, isNotNull);
     });
 
     test('two serve calls at once leave one listener', () async {
-      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-      await a.sync.createPool(mode: PoolMode.peer, folder: _peerFolder());
+      final a = await TestDevice.create(
+        env,
+        'A',
+        sleep: (_) async {},
+        deviceFolder: _peerFolder(),
+      );
+      await a.sync.createPool(mode: PoolMode.peer);
       Future<Object> serve() => a.sync
           .servePeers(adapter: a.adapter, host: '127.0.0.1', port: 0)
           .then<Object>((s) => s, onError: (Object e) => e);
@@ -80,8 +90,13 @@ void main() {
     });
 
     test('is never registered on the server', () async {
-      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-      await a.sync.createPool(mode: PoolMode.peer, folder: _peerFolder());
+      final a = await TestDevice.create(
+        env,
+        'A',
+        sleep: (_) async {},
+        deviceFolder: _peerFolder(),
+      );
+      await a.sync.createPool(mode: PoolMode.peer);
       expect(fake.pools, isEmpty);
       expect(fake.offers, isEmpty);
     });

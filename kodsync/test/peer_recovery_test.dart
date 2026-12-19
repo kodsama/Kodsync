@@ -24,6 +24,7 @@ import 'support/kit_support.dart';
 import 'support/scenarios.dart';
 import 'tls/support/tls_support.dart';
 import 'support/memory_feed_archive.dart';
+import 'support/pool_layout.dart';
 
 import 'package:kodsync/src/codes.dart';
 import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
@@ -114,11 +115,8 @@ void main() {
 
   group('a peer pool recovery topic', () {
     test('a kit holder finds the members without the naming key', () async {
-      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-      final kit = await a.sync.createPool(
-        mode: PoolMode.peer,
-        folder: _folder(),
-      );
+      final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+      final kit = await a.sync.createPool(mode: PoolMode.peer);
       await a.sync.exchangePresences(['127.0.0.1:4000']);
 
       final found = await a.sync.recoveryPeerEndpoints(
@@ -130,15 +128,12 @@ void main() {
     });
 
     test('words of another pool find no member', () async {
-      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-      await a.sync.createPool(mode: PoolMode.peer, folder: _folder());
+      final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+      await a.sync.createPool(mode: PoolMode.peer);
       await a.sync.exchangePresences(['127.0.0.1:4000']);
 
-      final other = await TestDevice.create(env, 'O', sleep: (_) async {});
-      final otherKit = await other.sync.createPool(
-        mode: PoolMode.peer,
-        folder: _folder(),
-      );
+      final other = await TestDevice.create(env, 'O', deviceFolder: _folder());
+      final otherKit = await other.sync.createPool(mode: PoolMode.peer);
       final found = await a.sync.recoveryPeerEndpoints(
         poolId: otherKit.poolId,
         words: otherKit.words.join(" "),
@@ -150,11 +145,8 @@ void main() {
   group('a peer pool recovery with forged presences', () {
     test('a presence sealed under the kit id whose package does not open is '
         'skipped for the next one', () async {
-      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-      final kit = await a.sync.createPool(
-        mode: PoolMode.peer,
-        folder: _folder(),
-      );
+      final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+      final kit = await a.sync.createPool(mode: PoolMode.peer);
       final poolId = normalizePoolId(kit.poolId)!;
       final kitId = await kitIdOf(await decodeBip39(kit.words.join(' ')));
       final topic = await recoveryTopic(
@@ -192,13 +184,10 @@ void main() {
     test(
       'a member of another pool is refused for the words of this one',
       () async {
-        final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-        final kitA = await a.sync.createPool(
-          mode: PoolMode.peer,
-          folder: _folder(),
-        );
-        final x = await TestDevice.create(env, 'X', sleep: (_) async {});
-        await x.sync.createPool(mode: PoolMode.peer, folder: _folder());
+        final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+        final kitA = await a.sync.createPool(mode: PoolMode.peer);
+        final x = await TestDevice.create(env, 'X', deviceFolder: _folder());
+        await x.sync.createPool(mode: PoolMode.peer);
         final serveX = await x.sync.servePeers(
           adapter: x.adapter,
           host: '127.0.0.1',
@@ -243,11 +232,8 @@ void main() {
     );
 
     test('a joiner with the words takes the pool snapshot', () async {
-      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-      final kit = await a.sync.createPool(
-        mode: PoolMode.peer,
-        folder: _folder(),
-      );
+      final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+      final kit = await a.sync.createPool(mode: PoolMode.peer);
       final serve = await a.sync.servePeers(
         adapter: a.adapter,
         host: '127.0.0.1',
@@ -268,11 +254,8 @@ void main() {
     });
 
     test('a snapshot over the joiner byte budget is refused', () async {
-      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-      final kit = await a.sync.createPool(
-        mode: PoolMode.peer,
-        folder: _folder(),
-      );
+      final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+      final kit = await a.sync.createPool(mode: PoolMode.peer);
       final serve = await a.sync.servePeers(
         adapter: a.adapter,
         host: '127.0.0.1',
@@ -296,11 +279,8 @@ void main() {
     test(
       'a kit-key session before the complete takes no epoch wraps',
       () async {
-        final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-        final kit = await a.sync.createPool(
-          mode: PoolMode.peer,
-          folder: _folder(),
-        );
+        final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+        final kit = await a.sync.createPool(mode: PoolMode.peer);
         final serve = await a.sync.servePeers(
           adapter: a.adapter,
           host: '127.0.0.1',
@@ -323,8 +303,8 @@ void main() {
     );
 
     test('a joiner without the kit key is refused at the handshake', () async {
-      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-      await a.sync.createPool(mode: PoolMode.peer, folder: _folder());
+      final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+      await a.sync.createPool(mode: PoolMode.peer);
       final serve = await a.sync.servePeers(
         adapter: a.adapter,
         host: '127.0.0.1',
@@ -405,15 +385,12 @@ void main() {
         waitEnv,
         'A',
         clock: clockA.call,
-        sleep: (_) async {},
+        deviceFolder: _folder(),
       );
       if (serverDown) {
         fake.intercept = (_) => http.Response('', 503);
       }
-      final kit = await a.sync.createPool(
-        mode: PoolMode.peer,
-        folder: _folder(),
-      );
+      final kit = await a.sync.createPool(mode: PoolMode.peer);
       fake.intercept = null;
       final serve = await a.sync.servePeers(
         adapter: a.adapter,
@@ -425,13 +402,12 @@ void main() {
       );
       addTearDown(relay.close);
       await a.sync.exchangePresences([relay.endpoint]);
-      final b = await TestDevice.create(waitEnv, 'B', sleep: (_) async {});
       final bFolder = _folder();
+      final b = await TestDevice.create(waitEnv, 'B', deviceFolder: bFolder);
       final attempt = await b.sync.recover(
         poolId: kit.poolId,
         words: words,
         server: waitEnv.server,
-        folder: bFolder,
         peer: true,
       );
       // The member first sees the start now, on its own clock.
@@ -489,7 +465,6 @@ void main() {
         words: r.words,
         adapter: r.b.adapter,
         server: waitEnv.server,
-        folder: r.bFolder,
         peer: true,
       );
     }
@@ -587,36 +562,43 @@ void main() {
         'refused by the member', () async {
       final dirA = Directory.systemTemp.createTempSync('kodsync-recover-a-');
       addTearDown(() => dirA.deleteSync(recursive: true));
-      final a = await TestDevice.create(waitEnv, 'A', sleep: (_) async {});
-      final kit = await a.sync.createPool(
-        mode: PoolMode.peer,
-        folder: FolderMode(
+      final a = await TestDevice.create(
+        waitEnv,
+        'A',
+        deviceFolder: FolderMode(
           store: DirectoryStore(dirA.path),
           archive: MemoryFeedArchive(),
         ),
       );
+      final kit = await a.sync.createPool(mode: PoolMode.peer);
       final serve = await a.sync.servePeers(
         adapter: a.adapter,
         host: '127.0.0.1',
       );
       addTearDown(serve.close);
       await a.sync.exchangePresences([serve.endpoint]);
-      final b = await TestDevice.create(waitEnv, 'B', sleep: (_) async {});
+      final b = await TestDevice.create(waitEnv, 'B', deviceFolder: _folder());
       await b.sync.recover(
         poolId: kit.poolId,
         words: kit.words.join(' '),
         server: waitEnv.server,
-        folder: _folder(),
         peer: true,
       );
       // The joiner's start is now in the member's folder. The complete is
       // signed by the kit and pushed beside it, with no countersign.
-      final recoverDir = Directory('${dirA.path}/recover');
+      final recoverDir = Directory(
+        '${dirA.path}/${poolPath(a.sync.pool!.poolId, 'recover')}',
+      );
       final startFile = recoverDir.listSync().whereType<File>().singleWhere(
         (f) => f.path.endsWith('.start'),
       );
       final start = ChainEntry.parse(startFile.readAsBytesSync());
-      final material = await kitMaterial(kit.words, await _kitPackageIn(dirA));
+      final material = await kitMaterial(
+        kit.words,
+        await _kitPackageIn(
+          Directory('${dirA.path}/${poolPath(a.sync.pool!.poolId, '')}'),
+        ),
+      );
       final complete = await buildChainEntry(
         app: 'notes',
         poolId: start.poolId,

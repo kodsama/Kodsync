@@ -12,9 +12,6 @@ import 'support/scenarios.dart';
 import 'tls/support/tls_support.dart';
 import 'support/memory_feed_archive.dart';
 
-FolderMode _folderMode() =>
-    FolderMode(store: MemoryFolderStore(), archive: MemoryFeedArchive());
-
 Future<TestDevice> _hostedDevice() async {
   final env = Env(Uri.parse('https://sync.test'), FakeServer().client);
   final d = await TestDevice.create(env, 'A');
@@ -27,14 +24,18 @@ void main() {
     late TestDevice d;
     setUp(() async {
       final env = Env(Uri.parse('https://sync.test'), FakeServer().client);
-      d = await TestDevice.create(env, 'A');
+      d = await TestDevice.create(
+        env,
+        'A',
+        openFolder: openTestFolder(MemoryFeedArchive()),
+      );
     });
 
     test('a folder pool refuses a server or an entitlement', () async {
       await expectLater(
         d.sync.createPool(
           mode: PoolMode.folder,
-          folder: _folderMode(),
+          folder: folderDescriptor(MemoryFolderStore()),
           server: Uri.parse('https://other.test'),
         ),
         throwsArgumentError,
@@ -42,7 +43,7 @@ void main() {
       await expectLater(
         d.sync.createPool(
           mode: PoolMode.folder,
-          folder: _folderMode(),
+          folder: folderDescriptor(MemoryFolderStore()),
           entitlement: (id, origin) async => 'x',
         ),
         throwsArgumentError,
@@ -56,21 +57,10 @@ void main() {
         throwsArgumentError,
       );
       await expectLater(
-        d.sync.createPool(folder: _folderMode()),
+        d.sync.createPool(folder: folderDescriptor(MemoryFolderStore())),
         throwsArgumentError,
       );
       expect(d.sync.pool, isNull);
-    });
-
-    test('a folder offer names no server', () async {
-      await expectLater(
-        d.sync.openOffer(
-          adapter: d.adapter,
-          folder: _folderMode(),
-          server: Uri.parse('https://other.test'),
-        ),
-        throwsArgumentError,
-      );
     });
 
     test('a device that was never opened refuses to create a pool', () async {
@@ -168,21 +158,8 @@ void main() {
       b = await TestDevice.create(env, 'B');
     });
 
-    test('a peer offer needs the device-local folder', () async {
-      await expectLater(
-        b.sync.openOffer(adapter: b.adapter, peerHost: 'host.test'),
-        throwsArgumentError,
-      );
-    });
-
-    test('a peer recovery needs its folder', () async {
-      Matcher needsFolder() => throwsA(
-        isA<KodsyncException>().having(
-          (e) => e.message,
-          'message',
-          'a peer recovery needs its folder',
-        ),
-      );
+    test('a peer recovery needs the device folder', () async {
+      Matcher needsFolder() => throwsA(isA<FolderRequiredException>());
       await expectLater(
         b.sync.recover(poolId: kit.poolId, words: kit.wordsText, peer: true),
         needsFolder(),
@@ -242,8 +219,15 @@ void main() {
     'a folder pool reopened without its folder fails open() with a typed error',
     () async {
       final env = Env(Uri.parse('https://sync.test'), FakeServer().client);
-      final d = await TestDevice.create(env, 'A');
-      await d.sync.createPool(mode: PoolMode.folder, folder: _folderMode());
+      final d = await TestDevice.create(
+        env,
+        'A',
+        openFolder: openTestFolder(MemoryFeedArchive()),
+      );
+      await d.sync.createPool(
+        mode: PoolMode.folder,
+        folder: folderDescriptor(MemoryFolderStore()),
+      );
       final restarted = Kodsync(
         config: SyncConfig(
           appId: 'notes',

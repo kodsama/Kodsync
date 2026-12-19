@@ -110,13 +110,19 @@ class _WrapStore implements FolderReader {
   void put(String path, Uint8List bytes) => _files[path] = bytes;
 }
 
-/// A running peer server. Its [endpoint] is the address the device posts in
-/// its presence and the one other devices dial. [close] stops serving; sessions
-/// already running finish first.
+/// A running peer server. Its [endpoints] are the addresses the device posts
+/// in its presence and the ones other devices dial. [close] stops serving;
+/// sessions already running finish first.
 class PeerServer {
-  PeerServer._(this.endpoint, this._listener, this._onClose, this.relayToken);
+  PeerServer._(this.endpoints, this._listener, this._onClose, this.relayToken);
 
-  final String endpoint;
+  /// Every address the server listens at, IPv4 first. Empty when the device
+  /// has none another device can dial: then only the relay reaches it.
+  final List<String> endpoints;
+
+  /// The address a session names as this device's own: the first of
+  /// [endpoints], or empty.
+  String get endpoint => endpoints.firstOrNull ?? '';
 
   /// The token this server listens on at the relay. Presences posted while the
   /// server runs name it, so a peer that cannot reach [endpoint] can dial.
@@ -163,23 +169,33 @@ const int _tagOfferAnswer = 0x05;
 /// address the QR names, the certificate the members pin, the feed files it
 /// wrote, and the task serving it.
 class _PeerOffer {
-  _PeerOffer(this.listener, this.endpoint, this.identity);
+  _PeerOffer(this.listener, this.endpoints, this.identity);
 
   final PeerListener listener;
-  final String endpoint;
+
+  /// The addresses the QR names, each with the listener's port.
+  final List<String> endpoints;
 
   /// The joiner's certificate. Its fingerprint goes in the QR code.
   final TlsIdentity identity;
 
   Uint8List get fingerprint => keyFingerprint(identity.publicKey);
 
-  /// Feed files this offer wrote into the device's folder, removed when the
-  /// join is cancelled before it is accepted.
+  /// Feed files this offer received into its mailbox.
   final List<String> written = [];
+
+  /// The device folder the files moved to, and the ones new there, removed
+  /// when the join is cancelled before it is accepted.
+  FolderStore? movedTo;
+  final List<String> moved = [];
   Future<void>? pump;
 
   /// The session of the member being served, closed when the offer ends.
   PeerSession? session;
+
+  /// Why the member's session broke, which the join then reports instead of
+  /// waiting out the offer.
+  Object? failure;
 }
 
 /// Writes [bytes] at [path] once. Returns false when the same bytes were
@@ -216,67 +232,91 @@ Future<List<String>> _feedFiles(FolderStore store) async {
 }
 
 extension _PeerOffers on Kodsync {
-  /// New device: listens for the member that reads its QR code, posts the
-  /// endpoint under the offer topic, and starts serving the offer session. The
-  /// first post is awaited, so the QR is shown only once a member can find it.
-  Future<_PeerOffer> _startPeerOffer(
-    String host,
+  /// New device: listens for the member that reads its QR code at every
+  /// address this device has, posts those endpoints under the offer topic, and
+  /// starts serving the offer session. Null when this device has no address
+  /// another device can dial, or cannot listen: the offer's other routes still
+  /// carry it.
+  Future<_PeerOffer?> _startPeerOffer(
     OfferKeys keys,
     Uint8List helloBlob,
-    FolderMode folder,
-    SyncApi api,
+    FolderStore mailbox,
+    Uri server,
   ) async {
-    final listener = await _listenPeerAt(host, null);
-    final endpoint = '$host:${listener.port}';
+    final found = _peerHosts;
+    final PeerListener listener;
+    final List<String> hosts;
+    try {
+      hosts = await (found ?? localPeerHosts)();
+      if (hosts.isEmpty) return null;
+      // A test's hosts are loopback, where it listens alone. Production listens
+      // on every interface, as the addresses it found are on all of them.
+      listener = await _listenPeerAt(found == null ? null : hosts.first, null);
+    } on Object {
+      return null;
+    }
+    final endpoints = [
+      for (final h in hosts)
+        if (_dialable('$h:${listener.port}')) '$h:${listener.port}',
+    ].take(kQrEndpointsMax).toList();
+    if (endpoints.isEmpty) {
+      await listener.close();
+      return null;
+    }
     final identity = TlsIdentity.fromSeed(
       randomBytes(_random, kMlDsaSeedBytes),
     );
-    final peer = _PeerOffer(listener, endpoint, identity);
+    final peer = _PeerOffer(listener, endpoints, identity);
     _peerOffers[keys.offerId] = peer;
-    try {
-      await _postOfferBlob(api, keys, endpoint);
-    } on KodsyncException {
-      await _endPeerOffer(keys.offerId);
-      rethrow;
-    } on Object {
-      // The server is unreachable. The QR carries this endpoint, so the member
-      // dials it directly; the repost below keeps trying the server.
-    }
+    // The QR carries the endpoints, so a member dials them with no server, and
+    // the code is shown without waiting for the post. The post helps a member
+    // that cannot reach them; a server that is down or runs without
+    // rendezvous only leaves it out.
     unawaited(
-      _keepOfferPosted(api, keys, endpoint, _clock().add(kInviteWindow)),
+      _keepOfferPosted(
+        _apiFor(server),
+        keys,
+        endpoints,
+        _clock().add(kInviteWindow),
+      ),
     );
-    peer.pump = _serveOffer(peer, keys, helloBlob, folder.store);
+    peer.pump = _serveOffer(peer, keys, helloBlob, mailbox);
     return peer;
   }
 
-  Future<void> _postOfferBlob(
+  /// Posts the offer blob. False when the server refused it, which a repost
+  /// would not change; true when it took it or could not be reached.
+  Future<bool> _tryPostOfferBlob(
     SyncApi api,
     OfferKeys keys,
-    String endpoint,
+    List<String> endpoints,
   ) async {
-    await api.putPresence(
-      keys.peerTopic,
-      await sealOfferBlob(keys: keys, endpoint: endpoint, random: _random),
-    );
+    try {
+      await api.putPresence(
+        keys.peerTopic,
+        await sealOfferBlob(keys: keys, endpoints: endpoints, random: _random),
+      );
+      return true;
+    } on KodsyncException {
+      return false;
+    } on Object {
+      return true;
+    }
   }
 
-  /// New device: re-posts the offer blob while the offer is open, so the
-  /// server's presence lifetime never lapses inside the invite window.
+  /// New device: posts the offer blob, then re-posts it while the offer is
+  /// open, so the server's presence lifetime never lapses inside the invite
+  /// window. A server that refuses a post gets no more.
   Future<void> _keepOfferPosted(
     SyncApi api,
     OfferKeys keys,
-    String endpoint,
+    List<String> endpoints,
     DateTime deadline,
   ) async {
-    while (true) {
+    while (await _tryPostOfferBlob(api, keys, endpoints)) {
       await Future<void>.delayed(kOfferRepostEvery);
       if (!_peerOffers.containsKey(keys.offerId)) return;
       if (!_clock().isBefore(deadline)) return;
-      try {
-        await _postOfferBlob(api, keys, endpoint);
-      } on Object {
-        // A missed post is replaced by the next one, which is due in a minute.
-      }
     }
   }
 
@@ -289,7 +329,7 @@ extension _PeerOffers on Kodsync {
     _PeerOffer peer,
     OfferKeys keys,
     Uint8List helloBlob,
-    FolderStore store,
+    FolderStore mailbox,
   ) async {
     final deadline = _clock().add(kInviteWindow);
     final admitted =
@@ -349,14 +389,16 @@ extension _PeerOffers on Kodsync {
       final session = found.session;
       try {
         await session.send(helloBlob);
-        await _receiveAnswer(keys, session, store, deadline);
-        await _sendReveal(keys, session, store, deadline);
-        await _receiveSnapshot(peer, keys, session, store, deadline);
+        await _receiveAnswer(keys, session, mailbox, deadline);
+        await _sendReveal(keys, session, mailbox, deadline);
+        await _receiveSnapshot(peer, keys, session, mailbox, deadline);
       } finally {
         await session.close();
       }
-    } on Object {
-      // The listener closed or the offer expired: the join waits no longer.
+    } on Object catch (e) {
+      // The listener closed, the offer expired, or the member's session broke:
+      // the join reads why instead of waiting for a welcome that cannot come.
+      peer.failure = e;
     }
   }
 
@@ -392,14 +434,16 @@ extension _PeerOffers on Kodsync {
         : left;
   }
 
-  /// New device: writes the member's welcome and feed files into the device's
-  /// folder, where the folder join reads them. Feed files are signed by their
-  /// devices and read only through the pool's keys, so they hold no secret.
+  /// New device: writes a peer pool's feed files, then the welcome, into
+  /// [mailbox]. The files move to the device folder once the welcome names the
+  /// pool they belong to. Feed files are signed by their devices and read only
+  /// through the pool's keys, so they hold no secret. A folder pool's member sends the welcome alone: the new
+  /// device reads that pool from its shared folder.
   Future<void> _receiveSnapshot(
     _PeerOffer peer,
     OfferKeys keys,
     PeerSession session,
-    FolderStore store,
+    FolderStore mailbox,
     DateTime deadline,
   ) async {
     // The welcome is written last. The folder join reads it as the signal that
@@ -425,12 +469,12 @@ extension _PeerOffers on Kodsync {
             throw const PeerException('offer file outside the feeds');
           }
           checkFolderPath(path);
-          if (await _putOnce(store, path, body.sublist(2 + nameLen))) {
+          if (await _putOnce(mailbox, path, body.sublist(2 + nameLen))) {
             peer.written.add(path);
           }
         case _tagOfferEnd:
           if (welcome == null) throw const PeerException('no welcome');
-          await _putOnce(store, welcomePath(keys.offerId), welcome);
+          await _putOnce(mailbox, welcomePath(keys.offerId), welcome);
           return;
         default:
           throw const PeerException('unknown offer frame');
@@ -438,8 +482,8 @@ extension _PeerOffers on Kodsync {
     }
   }
 
-  /// New device: writes the member's answer into the device's folder, where
-  /// the folder join reads it, reveals the nonce and shows the digits.
+  /// New device: writes the member's answer into [store], the offer's
+  /// mailbox, where the join reads it, reveals the nonce and shows the digits.
   Future<void> _receiveAnswer(
     OfferKeys keys,
     PeerSession session,
@@ -482,24 +526,48 @@ extension _PeerOffers on Kodsync {
     }
   }
 
+  /// Throws why the member's session of this offer broke, if it did.
+  void _throwPeerOfferFailure(String offerId) {
+    final failure = _peerOffers[offerId]?.failure;
+    if (failure != null) throw failure;
+  }
+
   /// Ends a peer offer: stops listening and, when the join is cancelled, removes
   /// the feed files it wrote.
-  Future<void> _endPeerOffer(String offerId, {FolderStore? removeFrom}) async {
+  /// New device: moves the feed files offer [offerId] received from its
+  /// [mailbox] into [store], the device folder of the pool the welcome names.
+  Future<void> _movePeerOfferFiles(
+    String offerId,
+    FolderStore mailbox,
+    FolderStore store,
+  ) async {
+    final peer = _peerOffers[offerId];
+    if (peer == null) return;
+    peer.movedTo = store;
+    for (final path in peer.written) {
+      final bytes = await mailbox.read(path);
+      if (bytes != null && await _putOnce(store, path, bytes)) {
+        peer.moved.add(path);
+      }
+    }
+  }
+
+  Future<void> _endPeerOffer(String offerId, {bool removeFiles = false}) async {
     final peer = _peerOffers.remove(offerId);
     if (peer == null) return;
-    if (removeFrom != null) {
-      for (final path in peer.written) {
-        await removeFrom.delete(path);
+    if (removeFiles) {
+      for (final path in peer.moved) {
+        await peer.movedTo!.delete(path);
       }
     }
     await peer.listener.close();
     await peer.session?.close();
   }
 
-  /// Member: dials the QR's endpoints in order, then the endpoints the new
-  /// device posted under the offer topic, and runs the offer session on the
-  /// first that answers. The hello is written into the pool's folder, where the
-  /// folder read takes it.
+  /// Member: dials the QR's endpoints, then the endpoints the new device
+  /// posted under the offer topic on this pool's [server], and runs the offer
+  /// session on the first that answers. The hello is written into the pool's
+  /// folder, where the folder read takes it.
   Future<OfferPreview> _readPeerOffer(
     OfferKeys keys,
     List<String> endpoints,
@@ -509,13 +577,14 @@ extension _PeerOffers on Kodsync {
     final dialed =
         await _dialFirst(endpoints, keys.secret, fingerprint) ??
         await _dialFirst(
-          await _postedOfferEndpoints(keys, server),
+          (await _postedOfferEndpoints(
+            keys,
+            server,
+          )).where((e) => !endpoints.contains(e)).toList(),
           keys.secret,
           fingerprint,
         );
-    if (dialed == null) {
-      throw const KodsyncException('no address of the new device answers');
-    }
+    if (dialed == null) throw const DeviceUnreachableException();
     final session = dialed.session;
     try {
       final hello = await session.receive();
@@ -529,13 +598,12 @@ extension _PeerOffers on Kodsync {
   }
 
   /// The endpoints the new device posted under the offer topic. None when the
-  /// server cannot be reached: the QR's endpoints are the other route.
+  /// server cannot be reached or runs no rendezvous: the QR's endpoints are
+  /// the other route.
   Future<List<String>> _postedOfferEndpoints(OfferKeys keys, Uri server) async {
     final List<RendezvousEntry> entries;
     try {
       entries = await _apiFor(server).listPresences(keys.peerTopic);
-    } on KodsyncException {
-      rethrow;
     } on Object {
       return const [];
     }
@@ -546,29 +614,63 @@ extension _PeerOffers on Kodsync {
   }
 
   /// The first endpoint whose TLS session pins [fingerprint] and proves
-  /// [secret], or null when none does.
+  /// [secret], or null when none does. The endpoints are connected all at
+  /// once, as a device names addresses on networks the member may not share,
+  /// and only the first connection runs the handshake: the new device admits
+  /// the first session that proves the secret, so a second handshake would
+  /// race it.
   Future<({PeerSession session, String endpoint})?> _dialFirst(
     List<String> endpoints,
     Uint8List secret,
     Uint8List fingerprint,
   ) async {
-    for (final e in endpoints) {
+    final left = [...endpoints];
+    while (left.isNotEmpty) {
+      final connected = await _connectFirst(left);
+      if (connected == null) return null;
+      left.remove(connected.endpoint);
       try {
-        final (host, port) = _splitEndpoint(e);
         final tls = await dialOfferTls(
-          await dialPeer(host, port),
+          connected.channel,
           fingerprint: fingerprint,
           secret: secret,
         );
         return (
           session: PeerSession(tls, peerKey: tls.peerPublicKey),
-          endpoint: e,
+          endpoint: connected.endpoint,
         );
       } on Object {
-        continue;
+        await closeQuietly(connected.channel);
       }
     }
     return null;
+  }
+
+  /// Connects to every endpoint at once and keeps the first connection; the
+  /// others are closed as they land. Null when none connects.
+  Future<({PeerChannel channel, String endpoint})?> _connectFirst(
+    List<String> endpoints,
+  ) {
+    final first = Completer<({PeerChannel channel, String endpoint})?>();
+    var pending = endpoints.length;
+    for (final e in endpoints) {
+      Future<PeerChannel>(() {
+            final (host, port) = _splitEndpoint(e);
+            return dialPeer(host, port);
+          })
+          .then((channel) {
+            if (first.isCompleted) {
+              unawaited(closeQuietly(channel));
+            } else {
+              first.complete((channel: channel, endpoint: e));
+            }
+          }, onError: (Object _) {})
+          .whenComplete(() {
+            pending--;
+            if (pending == 0 && !first.isCompleted) first.complete(null);
+          });
+    }
+    return first.future;
   }
 
   /// Member: sends this member's answer over the offer session. Nothing to
@@ -620,7 +722,11 @@ extension _PeerOffers on Kodsync {
           welcome,
         ]),
       );
-      for (final path in await _feedFiles(store)) {
+      // A folder pool's new device reads the pool from the shared folder.
+      final files = _requirePool.peer
+          ? await _feedFiles(store)
+          : const <String>[];
+      for (final path in files) {
         final bytes = await store.read(path);
         if (bytes == null) continue;
         final frame = cat([
@@ -649,7 +755,7 @@ extension _PeerServing on Kodsync {
   /// it is not reachable; see docs/integration.md for when to serve.
   Future<PeerServer> serve({
     required SyncAdapter adapter,
-    required String host,
+    String? host,
     int? port,
   }) async {
     final p = _requirePool;
@@ -671,11 +777,23 @@ extension _PeerServing on Kodsync {
       } on Object {
         // Without the server, the relay route is off; direct endpoints still serve.
       }
-      final listener = await _listenPeerAt(host, port);
+      final hosts = host != null
+          ? [host]
+          : await (_peerHosts ?? localPeerHosts)();
+      // A test's hosts are loopback, where it listens alone. Production listens
+      // on every interface, as the addresses it found are on all of them.
+      final listener = await _listenPeerAt(
+        host ?? (_peerHosts == null ? null : hosts.firstOrNull),
+        port,
+      );
+      final endpoints = [
+        for (final h in hosts)
+          if (_dialable('$h:${listener.port}')) '$h:${listener.port}',
+      ].take(kPresenceEndpointsMax).toList();
       final token = Uint8List.fromList(
         List<int>.generate(32, (_) => _random.nextInt(256)),
       );
-      final server = PeerServer._('$host:${listener.port}', listener, (s) {
+      final server = PeerServer._(endpoints, listener, (s) {
         if (_peerServer == s) _peerServer = null;
       }, token);
       _peerServer = server;
@@ -695,7 +813,7 @@ extension _PeerServing on Kodsync {
   /// last listened on, so the endpoints members remember stay right across
   /// restarts and after pairing; on a free port when that one is taken. The
   /// port it got is kept for the next listen.
-  Future<PeerListener> _listenPeerAt(String host, int? port) async {
+  Future<PeerListener> _listenPeerAt(String? host, int? port) async {
     PeerListener? listener;
     final kept = await _secrets.read(_peerPortKey);
     if (port == null && kept != null) {
@@ -765,7 +883,7 @@ extension _PeerServing on Kodsync {
   Future<SyncReport> _syncPeer(SyncAdapter adapter) => _exclusive(() async {
     final server = _peerServer;
     final round = await exchangePresences([
-      if (server != null) server.endpoint,
+      ...?server?.endpoints,
     ], relay: server?.relayToken);
     final outcomes = await dialPeers(
       round,
@@ -916,7 +1034,7 @@ extension _PeerPunch on Kodsync {
       keys: p.keys,
       topic: topic,
       deviceId: _dev.id,
-      endpoints: [if (server != null) server.endpoint],
+      endpoints: [...?server?.endpoints],
       chainSeq: p.chain.head.seq,
       random: _random,
       relay: server?.relayToken,
@@ -1102,7 +1220,6 @@ extension _PeerRecovery on Kodsync {
                 store: staged,
                 archive: folder.archive,
                 limits: folder.limits,
-                descriptor: folder.descriptor,
               ),
               poolId,
               kitKey,

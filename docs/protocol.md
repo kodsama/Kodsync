@@ -12,7 +12,7 @@ Three version numbers exist. They move independently.
 | --- | --- | --- | --- |
 | API | URL path `/v1/` | 1 | an HTTP route or JSON field breaks. Additive changes stay in v1. |
 | Protocol | `pool.protocol`, every envelope's first byte, `kProtocolVersion` | 2 | anything a device must understand to read another device's bytes: keys, envelopes, offers, wraps. |
-| Library | `kodsync` semver, `client` and `library` strings | 1.0.0 | every release. A library supports a closed range of protocols. |
+| Library | `kodsync` semver, `client` and `library` strings | 1.1.0 | every release. A library supports a closed range of protocols. |
 
 ## Terms
 
@@ -434,7 +434,7 @@ the device id. Only a holder of a pool key can write one, so the server cannot a
 devices will trust. Body (JSON, UTF-8):
 
 ```json
-{"name": "Pixel Watch", "client": "notes/2.3.1", "library": "1.0.0", "protocols": [2, 2]}
+{"name": "Pixel Watch", "client": "notes/2.3.1", "library": "1.1.0", "protocols": [2, 2]}
 ```
 
 - The pool creator writes its own at creation. The approving member writes the new device's after
@@ -583,18 +583,24 @@ no typed code.
 - `offerId = b64u(derive(secret, "offer-id", app, L = 16))` (22 characters).
 - `K_hello = derive(secret, "offer-hello", app)`; `K_psk = derive(secret, "offer-psk", app)`
   (64 bytes each).
-- QR text: `kodsync:offer?v=2&app=<app>&s=<b64u secret>` and, when the new device uses a server
+- QR text: `kodsync:offer?v=3&app=<app>&s=<b64u secret>` and, when the new device uses a server
   other than the app's default, `&server=<percent-encoded origin>`.
-- A peer offer adds `&f=<b64u SHA-384 of the new device's raw ML-DSA-87 public key, 48 bytes>` and
-  `&e=<host:port>` for each address the new device listens on: at most 8, each
-  at most 256 bytes, percent-encoded. Other QR text has neither. `f` is present exactly when `e` is present. Every key but `e` appears at most once; a repeated one refuses the code. A code of another version is refused. See [modes.md](modes.md#peer-pools-and-pairing).
+- A new device that listens for a direct offer session adds `&f=<b64u SHA-384 of the new device's
+  raw ML-DSA-87 public key, 48 bytes>` and `&e=<host:port>` for each address it listens on: at most
+  8, each at most 256 bytes, percent-encoded. A device with no address it can listen on has neither. `f` is present exactly when `e` is present. Every key but `e` appears at most once; a repeated one refuses the code. A code of another version is refused. See [modes.md](modes.md#peer-pools-and-pairing).
 - A peer offer's rendezvous blob: topic `derive(secret, "peer-offer-topic", app, 32)`, posted with
   `PUT /v1/rendezvous/{topic}` as one presence. The presence is
-  `sealSym(K_blob, "peer-offer", context, framePadded(JSON {"endpoints": ["host:port"]}))` with
+  `sealSym(K_blob, "peer-offer", context, framePadded(JSON {"endpoints": ["host:port", ...]}))` with
   `K_blob = derive(secret, "peer-offer-blob", app)` and `context = "kodsync/2/peer-offer\n" || lp(topic)`.
   The new device re-posts it every 60 seconds until the offer ends. A member opens the presences under
   its topic with `K_blob` and drops the rest. The server sees a 32-byte topic and about 400 bytes.
-- The offer lives 10 minutes and is used once. A new one is made every time the screen opens.
+- One offer goes out on every route the new device has: posted on the server (below), served on
+  its direct listener, and written into the shared folders it reaches. The same sealed hello goes
+  on each, so the digits are the same whatever the route. The first answer on any route fixes the
+  route; the new device then withdraws the offer from the others. A hosted pool's member answers on
+  the server only, so the server's rules below hold for every hosted join.
+- The server keeps the offer 10 minutes; the direct and folder routes, 15. It is used once. A new
+  one is made every time the screen opens.
 
 The server sees `offerId`, never the secret, so it cannot open the hello or the welcome. A 256-bit
 secret means a recorded welcome still needs the secret even if every public-key scheme breaks.
@@ -675,7 +681,11 @@ and calls `admitDevice(approval)` only when the person confirmed that both scree
 new device's `waitForWelcome(offer, onDigits: ...)` reports its digits as soon as it revealed;
 the app shows them and asks the person whether the member shows the same. `acceptWelcome`
 takes the digits the person confirmed and refuses a mismatch (`DigitsMismatchException`).
-`joinPool(confirmDigits:)` and `addDevice(confirmDigits:)` run each side in one call.
+`joinPool(confirmDigits:)` and `addDevice(confirmDigits:)` run each side in one call. The new
+device names no mode; the welcome says the pool's: no `folder` for a hosted pool, `folder` with
+the shared folder's descriptor for a folder pool, and an empty `folder` with `"peer": true` for a
+peer pool. A welcome is refused when its kind does not fit the route it came on: the server
+carries only hosted pools, a shared folder only a folder pool.
 
 ### Welcome (member to new device)
 
@@ -886,7 +896,7 @@ that disagrees with the records it has seen is reported, not refused (see Withho
 
 - The pool has one protocol. Writers write it. The server refuses a record write whose
   `Kodsync-Protocol` header differs (`409 protocol_mismatch`).
-- A library supports one protocol, `kProtocolVersion` (2 in 1.0.0), which `kodsync.dart` exports.
+- A library supports one protocol, `kProtocolVersion` (2 in 1.1.0), which `kodsync.dart` exports.
   Its minimum is the same 2, so no older protocol is read yet.
 - A device can join a pool only when the pool's protocol is inside its supported range. The member
   checks before it seals; the server checks again when the welcome is posted; the new device
@@ -910,7 +920,7 @@ For an app's own export before it leaves a pool, or at any time.
 ```
 "KSBK" || u8(2) || u32(len(header)) || header || P3
 header = UTF-8 JSON, readable without a key:
-  {"format": 2, "protocol": 2, "library": "1.0.0", "app": "notes", "client": "notes/2.3.1",
+  {"format": 2, "protocol": 2, "library": "1.1.0", "app": "notes", "client": "notes/2.3.1",
    "schema": 7, "createdAtMs": 0, "pool": null | {"id", "keyword"}, "device": "<deviceId>"}
 plain   = framePadded(u8(flags: bit 0 = deflated) || body)
 context = every byte before the sealed part

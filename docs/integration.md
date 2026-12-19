@@ -17,13 +17,43 @@ final sync = Kodsync(
   ),
   secrets: FlutterSecretStore(),
   state: DriftSyncStateStore(db),
+  // Only for apps that offer folder or peer pools; see "Storage for every mode".
+  deviceFolder: FolderMode(
+    store: DirectoryStore('$appSupport/kodsync-peer'),
+    archive: DirectoryFeedArchive('$appSupport/kodsync-peer'),
+  ),
+  openFolder: (descriptor) => FolderMode(
+    store: WebDavStore(/* address and login from descriptor */),
+    archive: DirectoryFeedArchive('$appSupport/kodsync-folder'),
+  ),
 );
 await sync.open();
 ```
 
 `SyncConfig` throws `ArgumentError` naming the field when `appId`, `server`, `client`, `platform` or `deviceName` is one the server would refuse: `client` is 1 to 64 printable ASCII characters. An app with only folder or peer pools has no server but still passes a valid `server` URL, for example `https://localhost`; it is never contacted.
 
-Call `open()` once at start up, before any sync screen. On the first run it makes the device identity (the "generated when the app first starts" identity) and stores it under `kodsync.<app>.device`. Keep one `Kodsync` for the life of the app. Every other call before `open()` throws `StateError`, so a missed `open()` is not mistaken for "not in a pool". A folder or peer pool lives only in the `FolderMode` the app passes as `folder:` to the `Kodsync` constructor, so pass it on every start; `open()` throws `FolderRequiredException` when the stored pool is a folder or peer pool and none was given.
+Call `open()` once at start up, before any sync screen. On the first run it makes the device identity (the "generated when the app first starts" identity) and stores it under `kodsync.<app>.device`. Keep one `Kodsync` for the life of the app. Every other call before `open()` throws `StateError`, so a missed `open()` is not mistaken for "not in a pool".
+
+### Storage for every mode
+
+The person picks the pool's mode once, when the first device calls `createPool(mode: ...)`. Every
+device that joins later follows the pool it joins: it never picks hosted, folder or peer. So an
+app that offers several modes gives every `Kodsync` the storage each mode needs, up front:
+
+- `deviceFolder`: a folder only this device uses, kept across restarts. A peer pool keeps its copy
+  of the pool here, under `pools/<pool id>/`, so a device that moves to another peer pool keeps
+  the same folder. Without it the device cannot create, join or open a peer pool.
+- `openFolder`: opens a shared folder from its descriptor, the app's own map that says how to reach
+  it (a WebDAV address and login, a path). `createPool(mode: PoolMode.folder, folder: descriptor)`
+  takes the descriptor; the library keeps it with the pool's keys and calls `openFolder` on every
+  start. One archive serves every folder: the library keeps each pool's part apart. The descriptor reaches each new device sealed in its welcome, so nobody types it twice.
+  Without `openFolder` the device cannot create, join or open a folder pool.
+- `joinFolders` (optional): descriptors of shared folders this device reaches before it is in any
+  pool, such as the app's iCloud container. A new device writes its offer into each, so a member of
+  a pool kept there finds it with no network path between the two devices.
+
+`open()` throws `FolderRequiredException` when the stored pool needs storage this instance was not
+given, and a create or join that would need it throws the same.
 
 ### OpenSSL and trust anchors
 
@@ -235,7 +265,7 @@ Screens 3 to 5 use the low-level offer calls. They are the advanced path: `joinP
 
 Shown once, after `open()` while `sync.pool == null` and the person has not declined. Offer three choices:
 
-- Start syncing: `createPool()`, then the recovery screen below.
+- Start syncing: `createPool(mode: ...)` with the mode the person picks, then the recovery screen below. Offer only the modes the app gave storage for.
 - Join an existing set of devices: the new-device flow.
 - Not now: remember the choice, keep the entry in Settings.
 
@@ -254,19 +284,25 @@ Replacing a kit takes two calls. `newRecoveryKit()` makes the new words and retu
 
 ### 3. New device: showing the offer
 
-`openOffer(adapter: ...)` posts the hello. Show:
+`openOffer(adapter: ...)` opens the offer. The new device does not know which kind of pool it will join, so it never asks: the offer goes out on every route the device has, and the member's pool takes the one it uses.
+
+- Posted on the server (`SyncConfig.server`, or `server:` for a self-hosted one): a hosted pool's member reads it there.
+- Served on a listener at this device's network addresses, which the library finds itself and the QR names: a folder or peer pool's member dials it directly.
+- Written into each of `joinFolders`: a folder pool kept there reads it from the folder.
+
+A route that fails is left out: with the server down, the direct and folder routes still carry the offer. `openOffer` throws the server's error only when no route works. `offer.server` is null when the offer could not be posted there. Show:
 
 - the QR from `offer.qrText`, drawn with a QR package such as qr_flutter
-- the time left, from `offer.expiresAt` (10 minutes)
+- the time left, from `offer.expiresAt` (10 minutes when only the server carries it, 15 otherwise)
 - "Open the app on a device already syncing and scan this."
 
 There is no code to type: the QR carries a 256-bit secret. Do not offer a text fallback, and do not log or copy `offer.qrText`.
 
-Make a new offer every time the screen opens and call `cancelOffer` when it closes. Run `waitForWelcome(offer, cancelled: () => closed, onDigits: showDigits)` while it is open. Once a member answered, it calls `onDigits` with the six confirmation digits: show them at once, with "Does your other device show the same digits?" and Yes and No. The member's screen shows its own digits; the person compares the two. On No, call `cancelOffer`: a device that answered the QR in the member's place shows other digits, or the member shows none. If `waitForWelcome` returns null, the offer expired or was cancelled: offer a new one. A step that fails on the network can be called again with the same `offer`: the library resends the same bytes, which the server accepts again.
+Make a new offer every time the screen opens and call `cancelOffer` when it closes. Run `waitForWelcome(offer, cancelled: () => closed, onDigits: showDigits)` while it is open. The first answer on any route fixes the route, and the others close at once: only the member that answered can complete the join. Once a member answered, it calls `onDigits` with the six confirmation digits: show them at once, with "Does your other device show the same digits?" and Yes and No. The member's screen shows its own digits; the person compares the two. On No, call `cancelOffer`: a device that answered the QR in the member's place shows other digits, or the member shows none. If `waitForWelcome` returns null, the offer expired or was cancelled: offer a new one. A step that fails on the network can be called again with the same `offer`: the library resends the same bytes, which the server accepts again.
 
 ### 4. Member device: scanning
 
-Scan with a scanner package such as mobile_scanner and pass `barcode.rawValue` to `readOffer(qrText)`, which takes only the QR text. To explain a code before any request, read it first with `OfferCode.parse(text, expectedApp: appId)`: it gives the offer's `app`, its `server` (null for the app's default) and `isPeer`, and nothing secret. A code this app cannot use throws `InvalidCodeException` whose `code` says why: `not_a_code`, `other_app`, `unsupported_version`, `server_not_allowed` or `invalid_code`. Show the preview before anything is sent:
+Scan with a scanner package such as mobile_scanner and pass `barcode.rawValue` to `readOffer(qrText)`, which takes only the QR text. The member's pool picks the route: a hosted pool reads the offer from its server, a folder pool from its folder when the new device wrote it there, and otherwise a folder or peer pool dials the new device at the addresses the QR names. When no address answers, `readOffer` throws `DeviceUnreachableException`: the two devices are not on one network. To explain a code before any request, read it first with `OfferCode.parse(text, expectedApp: appId)`: it gives the offer's `app`, its `server` (null for the app's default) and `direct` (whether it names addresses of the new device), and nothing secret. A code this app cannot use throws `InvalidCodeException` whose `code` says why: `not_a_code`, `other_app`, `unsupported_version`, `server_not_allowed` or `invalid_code`. Show the preview before anything is sent:
 
 - the new device's `name` and `platform`
 - whether it `hasData`: "It has data. Joining erases it."
@@ -282,6 +318,7 @@ When `waitForWelcome` returns a welcome, show before accepting:
 - the digits `welcome.digits`, the same ones `onDigits` already showed: "These must match the digits on your other device." Ask the person to confirm. Someone who answered the QR first produces other digits.
 - the keyword `welcome.keyword`: "These must match the two words on your other device."
 - who invited it: `invitedByName`, and when (`invitedAtMs`)
+- where the pool keeps its data: `welcome.mode` (hosted, folder or peer), which `sync.pool!.mode` reports after the join
 - if `replacesPoolKeyword != null`: "You are leaving the pool with the words <that keyword>. Its data on this device will be erased." And, when the person asks, a checkbox "Delete that pool from the server if I am the last device" bound to `deleteOldPoolIfLast`.
 - if the adapter `hasData()`: offer a backup first (below)
 - Accept and Cancel. Cancel changes nothing. Enable Accept only after the person confirmed on this device that the digits match.
@@ -290,7 +327,7 @@ The welcome is accepted only if it comes from the pool and member that answered;
 
 `acceptWelcome(welcome, digits: ..., adapter: ..., deleteOldPoolIfLast: ...)` takes the digits the person confirmed and throws `DigitsMismatchException` on any difference, so it never accepts silently. It runs the four steps and the old data stays put if anything fails before the wipe. Show progress and a retry.
 
-Offer API in short: `JoinOffer` (from `openOffer`) has `qrText`, `offerId`, `expiresAt`, `owner`, `server` and `folder`; its other fields are library internals. An app that talks to the HTTP API itself follows [protocol.md](protocol.md). The QR text is version 2: it also carries the SHA-384 of the new device's TLS key, which the member pins.
+Offer API in short: `JoinOffer` (from `openOffer`) has `qrText`, `offerId`, `expiresAt` and `server`; its other fields are library internals. An app that talks to the HTTP API itself follows [protocol.md](protocol.md). The QR text is version 3: besides the secret it carries the new device's addresses and the SHA-384 of its TLS key, which the member pins. A 1.0 device answers a version 3 code with `unsupported_version`, so both devices of a join run 1.1 or later.
 
 ### 6. Backup offer
 
@@ -338,7 +375,7 @@ Also show `recordCount`, `bytes` against `limits`, and `notices` (versioning bel
 
 A field for the pool id and 24 words. The words give the kit's id, the library fetches the sealed kit package for it and opens it, so recovery needs the network.
 
-Recovery is two steps, with the server's wait between them (72 hours):
+Recovery is two steps, with the server's wait between them (72 hours). Unlike a join, the recovering device has only the words, so the person says where the pool lives: nothing for a hosted pool, `peer: true` for a peer pool (kept in `deviceFolder`), or `folder: descriptor` for a folder pool, which `openFolder` opens.
 
 1. `recover(poolId: ..., words: ...)` opens the attempt and returns a `RecoveryAttempt` (`deviceId`, `client`, `platform`, `startedAt`, `completesAt`). Nothing is wiped and the device gets no data. Tell the person the pool will open at `completesAt`.
 2. `completeRecovery(poolId: ..., words: ..., adapter: ...)` after `completesAt`, with the words again: the library keeps none. In a peer pool it throws until a member has countersigned the recovery. Calling it again is safe. It wipes this device's data, joins the pool and makes this device the owner. Show the returned `keyword` and ask the person to compare it with a device they trust, or with the kit they wrote down. Then `sync`. Before `completesAt` it throws `SyncApiException` with code `recovery_waiting`.
@@ -359,6 +396,7 @@ The shortest wait between a recovery's start and completion is 72 hours, measure
 | Source | Tell the person |
 | --- | --- |
 | `InvalidCodeException` | "That QR is not valid. Scan again, or make a new one on the other device." With `code == 'other_app'`: "That code is for another app." With `unsupported_version`: "That code is from another version. Update the app on both devices." |
+| `DeviceUnreachableException` from `readOffer` or `addDevice` | "Cannot reach the new device. Put both devices on the same network and try again." |
 | `DigitsMismatchException` from `acceptWelcome` | "The digits do not match. Cancel and start again on both devices. If you did not scan it yourself, someone else may have answered." |
 | `WrongRecoveryWordsException` (an `InvalidCodeException`) from `recover` or `completeRecovery` | "These words are not this pool's recovery kit." |
 | `SyncApiException` `recovery_waiting` from `completeRecovery` | "This recovery opens at `completesAt`. Come back then." |
@@ -367,7 +405,7 @@ The shortest wait between a recovery's start and completion is 72 hours, measure
 | `KodsyncException` with `code == 'no_recovery'` (folder pool) | "No recovery is open for this device. Start it again with the words." |
 | `KodsyncException` with `code == 'not_permitted'` | "Only the owner of this pool can do that." Hosted and folder pools: replacing the kit. Folder pools also: remove a device, delete the pool, transfer ownership. Hide these actions when `pool.isOwner` is false; `status().members` marks the owner with `isOwner`. |
 | `KodsyncException` with `code == 'no_member_answers'` (peer pool) | "No other device of this pool could be reached. Open the app on another device and try again." Not an error in the pool. |
-| `FolderRequiredException` from `open()` (`code == 'folder_required'`) | A bug in the app: the stored pool is a folder or peer pool and the constructor got no `folder:`. Rebuild the `FolderMode` and pass it. Do not show the first-launch prompt. |
+| `FolderRequiredException` (`code == 'folder_required'`) | From `open()`: a bug in the app, which gave the constructor no `deviceFolder` (peer pool) or `openFolder` (folder pool) for the stored pool. Pass it; do not show the first-launch prompt. From a join: "This version of the app cannot join that kind of pool." |
 | `UnreadableStateException` from `open()` (`code == 'unreadable_state'`) | The stored device key or pool is in a form this release cannot read, such as one an earlier build wrote or a damaged store. "Sync was reset on this device. Add it to your devices again." Call `resetDevice()`, then `open()`: the device gets a new identity and joins by offer. Local app data stays. |
 | `StateError` before `open()` | A bug in the app: call `open()` first. |
 | `OfferExpiredException` | "That QR expired. Make a new one on the other device." |
@@ -467,6 +505,8 @@ A sync with `rotated == true` means a device was removed since the last one and 
 
 A folder pool has no server, so each call reads the folder instead. Every call that a hosted pool makes is answered from the folder; nothing is written by a refused call.
 
+The first device creates it with `createPool(mode: PoolMode.folder, folder: descriptor)`, and the constructor's `openFolder` opens it from that descriptor on every device. A new device joins with the same `joinPool` as for any pool. The member reads its offer from the folder when the new device reaches the folder through `joinFolders`; otherwise it dials the new device's addresses, and the welcome carries the descriptor, so the new device opens the folder with no typing. A new device that neither reaches the folder nor shares a network with a member cannot join until one of the two holds.
+
 - `status()`: one folder read per call. `members`, `currentEpoch`, `singleActiveDevice` and `rotationDue`/`writesHeld` come from the verified chain. `refusals` and `silentMembers` come from that read. `recoveryAttempt` is the open recovery the chain names, with its start taken from the folder's time for the anchor file. `lastFullSync` is set by `sync`, not by `status`. `notices` and `serverWarnings` are empty. `limits` is null. `recordCount` and `bytes` describe the last read. Member `platform`, `joinedOn`, `lastSeenOn` and the joined fields are not in the folder: blank or null. `protocolMin`/`protocolMax` come from the member record each device publishes; 0 when the record is unverified or missing.
 - `SyncReport.refusals` and `status().refusals` carry `FolderRefusalKind.emptied` when the folder holds no feed while this device's archive does. Nothing is wiped and the refusal is not a rollback; restore the folder from a member's copy.
 - `members`: not a call of its own. Read it from `status().members`.
@@ -492,8 +532,8 @@ The recovering device needs a member reachable at a remembered or rendezvous add
 
 ### What the app must do
 
-- **A directory on each device.** Build a `FolderMode` from a folder the device owns, and keep it
-  across restarts. On the VM the package ships it:
+- **A directory on each device.** Give the constructor a `deviceFolder`: a `FolderMode` over a
+  folder the device owns, the same one on every start. On the VM the package ships it:
 
   ```dart
   import 'package:kodsync/directory.dart';
@@ -506,26 +546,28 @@ The recovering device needs a member reachable at a remembered or rendezvous add
   ```
 
   The archive is the device's record of what it verified. Losing it makes the folder look like a
-  rollback, which is refused. Pass the same `FolderMode` to `createPool` and `joinPool`.
-- **Create or join.** `sync.createPool(mode: PoolMode.peer, folder: folder)` makes the pool.
-  A new device joins with `joinPool(..., folder: folder, peerHost: host)`, where `host` is an
-  address of this device that the other device can reach. The QR code the new device shows carries
-  that address, and the device also posts it on the server's rendezvous, so a member that cannot
-  reach the QR's address still finds it. The server sees one sealed blob under a topic it cannot
-  link to the pool. With no server reachable, both calls still work, and the member reaches the new
-  device at the QR's address.
+  rollback, which is refused. The library keeps each pool's records apart in it, so the same
+  archive serves every pool the device is ever in.
+- **Create or join.** `sync.createPool(mode: PoolMode.peer)` makes the pool. A new device joins
+  with the same `joinPool` as for any pool. It listens on every interface for the offer, and the QR
+  code names each address it has, IPv4 first, up to eight. The device also posts them on the
+  server's rendezvous, so a member that cannot reach the QR's addresses still finds them. The server
+  sees one sealed blob under a topic it cannot link to the pool. With no server reachable, or one
+  that runs without rendezvous, the join still works: the member dials the QR's addresses, all at
+  once, and keeps the first that answers.
 - **Serve in the foreground.** A device answers peers only while it runs `servePeers`:
 
   ```dart
-  final server = await sync.servePeers(adapter: adapter, host: lanAddress);
+  final server = await sync.servePeers(adapter: adapter);
   // on background or exit:
   await server.close();
   ```
 
-  `servePeers` listens on `host` and the port this device last listened on, its offer included,
-  or a free port when that one is taken. Keeping the port lets members reach the device where they
-  last did. Pass `port: 0` for a free port every time. Its `endpoint` is what the device posts in
-  its presence. Only one server runs per device, and a second call throws.
+  `servePeers` finds this device's network addresses and listens on every interface, on the port
+  this device last listened on, its offer included, or a free port when that one is taken. Keeping
+  the port lets members reach the device where they last did. Pass `host:` to listen on one address
+  alone, and `port: 0` for a free port every time. Its `endpoints` are what the device posts in its
+  presence. Only one server runs per device, and a second call throws.
 - **Sync when it helps.** Call `sync(adapter)` when the app comes to the foreground, after a local
   change, and on a timer while the app is open. Each call posts this device's presence, dials up to
   four peers that the server or the device's memory names, merges what arrived and pushes
@@ -615,7 +657,7 @@ dependencies:
     git:
       url: https://github.com/kodsama/Kodsync.git
       path: kodsync
-      ref: v1.0.0
+      ref: v1.1.0
 ```
 
 `pubspec.lock` pins the commit, so every machine builds the same code. Upgrade by moving `ref` to a newer tag after reading `CHANGELOG.md`; a protocol or API break is listed there. 

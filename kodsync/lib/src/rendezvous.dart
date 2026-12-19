@@ -134,14 +134,10 @@ Future<List<RecoveryPresence>> openRecoveryPresences({
 /// comes from the offer secret, so only a party holding the QR code opens it.
 Future<Uint8List> sealOfferBlob({
   required OfferKeys keys,
-  required String endpoint,
+  required List<String> endpoints,
   required Random random,
 }) async {
-  final body = utf8.encode(
-    jsonEncode({
-      'endpoints': [endpoint],
-    }),
-  );
+  final body = utf8.encode(jsonEncode({'endpoints': endpoints}));
   return sealSym(
     key: keys.peerKey,
     label: 'peer-offer',

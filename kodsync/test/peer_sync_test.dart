@@ -10,6 +10,7 @@ import 'package:test/test.dart';
 
 import 'support/scenarios.dart';
 import 'support/memory_feed_archive.dart';
+import 'support/pool_layout.dart';
 
 FolderMode _folder() {
   final dir = Directory.systemTemp.createTempSync('kodsync-sync-');
@@ -63,11 +64,16 @@ void main() {
   test(
     'a peer segment that does not parse is refused and the sync goes on',
     () async {
-      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-      await a.sync.createPool(mode: PoolMode.peer, folder: _folder());
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
+      final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+      await a.sync.createPool(mode: PoolMode.peer);
       final archiveB = _TruncArchive(MemoryFeedArchive());
-      await pairDevices(a, b, _folderWith(archiveB));
+      final b = await TestDevice.create(
+        env,
+        'B',
+        deviceFolder: _folderWith(archiveB),
+        peerHosts: const ['127.0.0.1'],
+      );
+      await pairDevices(a, b);
       final serveA = await a.sync.servePeers(
         adapter: a.adapter,
         host: '127.0.0.1',
@@ -86,7 +92,10 @@ void main() {
         // hostile peer would.
         b.adapter.put('notes', 'n2', 'bye', modifiedMs: 2);
         await b.sync.sync(b.adapter);
-        archiveB.truncateFor = b.sync.device.id;
+        archiveB.truncateFor = archiveKey(
+          b.sync.pool!.poolId,
+          b.sync.device.id,
+        );
         final round = await a.sync.sync(a.adapter);
         expect(round.peers.single.error, isNull);
         expect(a.adapter.text('notes', 'n2'), isNull);
@@ -101,10 +110,15 @@ void main() {
   test(
     'a peer pool syncs over loopback and the server holds nothing',
     () async {
-      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-      await a.sync.createPool(mode: PoolMode.peer, folder: _folder());
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
-      await pairDevices(a, b, _folder());
+      final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+      await a.sync.createPool(mode: PoolMode.peer);
+      final b = await TestDevice.create(
+        env,
+        'B',
+        deviceFolder: _folder(),
+        peerHosts: const ['127.0.0.1'],
+      );
+      await pairDevices(a, b);
 
       final serveA = await a.sync.servePeers(
         adapter: a.adapter,

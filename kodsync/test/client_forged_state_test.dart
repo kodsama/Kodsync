@@ -280,18 +280,18 @@ void main() {
     () async {
       final a = await TestDevice.create(env, 'A');
       final kit = await a.sync.createPool();
-      final b = await TestDevice.create(env, 'B');
+      final b = await TestDevice.create(
+        env,
+        'B',
+        deviceFolder: FolderMode(
+          store: MemoryFolderStore(),
+          archive: MemoryFeedArchive(),
+        ),
+      );
       final words = kit.words.join(' ');
-      FolderMode folder() =>
-          FolderMode(store: MemoryFolderStore(), archive: MemoryFeedArchive());
 
       await expectLater(
-        b.sync.recover(
-          poolId: kit.poolId,
-          words: words,
-          folder: folder(),
-          peer: true,
-        ),
+        b.sync.recover(poolId: kit.poolId, words: words, peer: true),
         throwsA(isA<KodsyncException>()),
       );
       await expectLater(
@@ -299,7 +299,6 @@ void main() {
           poolId: kit.poolId,
           words: words,
           adapter: b.adapter,
-          folder: folder(),
           peer: true,
         ),
         throwsA(isA<KodsyncException>()),

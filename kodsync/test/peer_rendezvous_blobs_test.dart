@@ -161,7 +161,7 @@ void main() {
       ]);
       final good = await sealOfferBlob(
         keys: keys,
-        endpoint: '10.0.0.1:1',
+        endpoints: ['10.0.0.1:1'],
         random: Random(2),
       );
       expect(await openOfferEndpoints(keys: keys, blobs: [junk, good]), [

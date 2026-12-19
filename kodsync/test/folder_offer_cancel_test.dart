@@ -1,48 +1,30 @@
-import 'dart:math';
-
 import 'package:kodsync/kodsync.dart';
-import 'package:kodsync/testing.dart'
-    show MemoryAdapter, MemorySecretStore, MemorySyncStateStore;
+import 'package:kodsync/testing.dart' show MemoryAdapter;
 import 'package:test/test.dart';
 
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 
-import 'support/memory_feed_archive.dart';
-
-Kodsync _device(String name, int seed) => Kodsync(
-  config: SyncConfig(
-    appId: 'notes',
-    server: Uri.parse('https://sync.test'),
-    client: 'notes/1',
-    platform: 'test',
-    deviceName: name,
-  ),
-  secrets: MemorySecretStore(),
-  state: MemorySyncStateStore(),
-  random: Random(seed),
-  sleep: (_) async {},
-);
+import 'support/folder_group.dart';
 
 void main() {
   late MemoryFolderStore folder;
   late Kodsync a;
   late Kodsync b;
 
-  FolderMode mode() => FolderMode(store: folder, archive: MemoryFeedArchive());
   Iterable<String> offerFiles() =>
       folder.files.keys.where((p) => p.startsWith('offers/'));
 
   setUp(() async {
     folder = MemoryFolderStore();
-    a = _device('A', 1);
+    a = folderDevice('A', 1);
     await a.open();
-    await a.createPool(mode: PoolMode.folder, folder: mode());
-    b = _device('B', 2);
+    await a.createPool(mode: PoolMode.folder, folder: folderDescriptor(folder));
+    b = folderDevice('B', 2, folder: folder);
     await b.open();
   });
 
   test('cancelOffer deletes the offer files from the folder', () async {
-    final offer = await b.openOffer(adapter: MemoryAdapter(), folder: mode());
+    final offer = await b.openOffer(adapter: MemoryAdapter());
     expect(offerFiles(), isNotEmpty);
 
     await b.cancelOffer(offer);
@@ -57,7 +39,6 @@ void main() {
   test('joinPool cancelled while waiting clears the folder offer', () async {
     final joined = await b.joinPool(
       adapter: MemoryAdapter(),
-      folder: mode(),
       showQr: (_) => expect(offerFiles(), isNotEmpty),
       confirmDigits: (_) => fail('no member answered, so no digits are shown'),
       cancelled: () => true,
@@ -70,7 +51,7 @@ void main() {
   group('waitForJoin in a folder', () {
     late OfferPreview preview;
     setUp(() async {
-      final offer = await b.openOffer(adapter: MemoryAdapter(), folder: mode());
+      final offer = await b.openOffer(adapter: MemoryAdapter());
       preview = await a.readOffer(offer.qrText);
     });
 

@@ -46,7 +46,7 @@ Future<Kodsync> _restart(TestDevice d, Env env, FolderMode folder) async {
     state: d.state,
     httpClient: env.client,
     sleep: (_) async {},
-    folder: folder,
+    deviceFolder: folder,
   );
   await again.open();
   return again;
@@ -68,8 +68,8 @@ void main() {
 
   group('a peer pool with no server', () {
     test('a round runs and names the rendezvous as the failed route', () async {
-      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-      await a.sync.createPool(mode: PoolMode.peer, folder: _peerFolder());
+      final a = await TestDevice.create(env, 'A', deviceFolder: _peerFolder());
+      await a.sync.createPool(mode: PoolMode.peer);
 
       final round = await a.sync.exchangePresences(['127.0.0.1:1']);
       expect(round.peers, isEmpty);
@@ -80,10 +80,15 @@ void main() {
     });
 
     test('a device joins over the QR endpoint alone', () async {
-      final a = await TestDevice.create(env, 'A', sleep: (_) async {});
-      await a.sync.createPool(mode: PoolMode.peer, folder: _peerFolder());
-      final b = await TestDevice.create(env, 'B', sleep: (_) async {});
-      await pairDevices(a, b, _peerFolder());
+      final a = await TestDevice.create(env, 'A', deviceFolder: _peerFolder());
+      await a.sync.createPool(mode: PoolMode.peer);
+      final b = await TestDevice.create(
+        env,
+        'B',
+        deviceFolder: _peerFolder(),
+        peerHosts: const ['127.0.0.1'],
+      );
+      await pairDevices(a, b);
       expect(b.sync.pool!.poolId, a.sync.pool!.poolId);
     });
   });
@@ -97,10 +102,15 @@ void main() {
     setUp(() async {
       aFolder = _peerFolder();
       bFolder = _peerFolder();
-      a = await TestDevice.create(env, 'A', sleep: (_) async {});
-      await a.sync.createPool(mode: PoolMode.peer, folder: aFolder);
-      b = await TestDevice.create(env, 'B', sleep: (_) async {});
-      await pairDevices(a, b, bFolder);
+      a = await TestDevice.create(env, 'A', deviceFolder: aFolder);
+      await a.sync.createPool(mode: PoolMode.peer);
+      b = await TestDevice.create(
+        env,
+        'B',
+        deviceFolder: bFolder,
+        peerHosts: const ['127.0.0.1'],
+      );
+      await pairDevices(a, b);
     });
 
     test('sync both ways once paired', () async {

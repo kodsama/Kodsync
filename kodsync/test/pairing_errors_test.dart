@@ -87,18 +87,20 @@ void main() {
     );
   });
 
-  test('a server error listing the new device\'s addresses is raised, not read '
-      'as no address', () async {
+  test('a server that fails to list the new device\'s addresses leaves the '
+      'member with the unreachable device, not a server error', () async {
     final dir = Directory.systemTemp.createTempSync('kodsync-pair-');
     addTearDown(() => dir.deleteSync(recursive: true));
-    final peerOffer = await b.sync.openOffer(
-      adapter: b.adapter,
-      peerHost: '127.0.0.1',
-      folder: FolderMode(
+    final joiner = await TestDevice.create(
+      env,
+      'J',
+      deviceFolder: FolderMode(
         store: DirectoryStore(dir.path),
         archive: MemoryFeedArchive(),
       ),
+      peerHosts: const ['127.0.0.1'],
     );
+    final peerOffer = await joiner.sync.openOffer(adapter: joiner.adapter);
     // Point the QR's endpoint at a port nothing listens on, so the dial fails
     // and the posted addresses are the only route left.
     final endpoint = RegExp('e=[^&]+').firstMatch(peerOffer.qrText)!.group(0)!;
@@ -110,18 +112,24 @@ void main() {
         r.method == 'GET' && r.url.path.startsWith('/v1/rendezvous/')
         ? _err(500, 'internal')
         : null;
-    final member = await TestDevice.create(env, 'M');
-    await member.sync.createPool(
-      mode: PoolMode.peer,
-      folder: FolderMode(
-        store: DirectoryStore(dir.path),
+    final memberDir = Directory.systemTemp.createTempSync('kodsync-pair-');
+    addTearDown(() => memberDir.deleteSync(recursive: true));
+    final member = await TestDevice.create(
+      env,
+      'M',
+      deviceFolder: FolderMode(
+        store: DirectoryStore(memberDir.path),
         archive: MemoryFeedArchive(),
       ),
     );
+    await member.sync.createPool(mode: PoolMode.peer);
+    // The rendezvous only helps find the device; the person needs to hear
+    // that the device is out of reach, whatever the server said.
     await expectLater(
       member.sync.readOffer(unreachable),
-      throwsA(isA<SyncApiException>()),
+      throwsA(isA<DeviceUnreachableException>()),
     );
+    await joiner.sync.cancelOffer(peerOffer);
   });
 
   group('admitDevice maps server codes', () {

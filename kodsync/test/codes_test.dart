@@ -88,7 +88,7 @@ void main() {
 
     test('builds and parses with and without a server', () {
       final plain = buildQrText(app: 'notes', secret: _secret);
-      expect(plain, 'kodsync:offer?v=2&app=notes&s=$_secretText');
+      expect(plain, 'kodsync:offer?v=3&app=notes&s=$_secretText');
       final parsed = parseQrText(plain, expectedApp: 'notes');
       expect(parsed.secret, _secret);
       expect(parsed.server, isNull);
@@ -116,7 +116,7 @@ void main() {
       );
       expect(
         text,
-        'kodsync:offer?v=2&app=notes&s=$_secretText&f=$fingerprintText'
+        'kodsync:offer?v=3&app=notes&s=$_secretText&f=$fingerprintText'
         '&e=192.168.1.5%3A50123',
       );
       final parsed = parseQrText(text, expectedApp: 'notes');
@@ -164,15 +164,16 @@ void main() {
 
     test('rejects other apps, versions, servers and malformed text', () {
       for (final text in [
-        'kodsync:offer?v=2&app=photos&s=$_secretText',
+        'kodsync:offer?v=3&app=photos&s=$_secretText',
         'kodsync:offer?v=1&app=notes&s=$_secretText',
-        'kodsync:offer?v=3&app=notes&s=$_secretText',
-        'kodsync:offer?v=2&app=notes&s=AAEC',
-        'kodsync:offer?v=2&app=notes&s=$_secretText=',
-        'kodsync:offer?v=2&app=notes&code=ABCDEFGHJKMNPQRSTVWX',
-        'kodsync:offer?v=2&app=notes',
-        'kodsync:offer?v=2&app=notes&s=$_secretText&server=http%3A%2F%2Fevil.example',
-        'kodsync:offer?v=2&app=notes&s=$_secretText'
+        'kodsync:offer?v=2&app=notes&s=$_secretText',
+        'kodsync:offer?v=4&app=notes&s=$_secretText',
+        'kodsync:offer?v=3&app=notes&s=AAEC',
+        'kodsync:offer?v=3&app=notes&s=$_secretText=',
+        'kodsync:offer?v=3&app=notes&code=ABCDEFGHJKMNPQRSTVWX',
+        'kodsync:offer?v=3&app=notes',
+        'kodsync:offer?v=3&app=notes&s=$_secretText&server=http%3A%2F%2Fevil.example',
+        'kodsync:offer?v=3&app=notes&s=$_secretText'
             '&server=https%3A%2F%2Fuser%3Apw%40evil.example',
         'https://example.com/?s=$_secretText',
         'kodsync:offer?%zz',
@@ -189,13 +190,13 @@ void main() {
     test('rejects a peer offer whose fingerprint or endpoint is missing', () {
       for (final text in [
         // An endpoint without the fingerprint it must pin.
-        'kodsync:offer?v=2&app=notes&s=$_secretText&e=192.168.1.5%3A1',
+        'kodsync:offer?v=3&app=notes&s=$_secretText&e=192.168.1.5%3A1',
         // A fingerprint of the wrong length, with an endpoint.
-        'kodsync:offer?v=2&app=notes&s=$_secretText&f=AAEC&e=192.168.1.5%3A1',
+        'kodsync:offer?v=3&app=notes&s=$_secretText&f=AAEC&e=192.168.1.5%3A1',
         // A fingerprint with no endpoint to dial.
-        'kodsync:offer?v=2&app=notes&s=$_secretText&f=$fingerprintText',
+        'kodsync:offer?v=3&app=notes&s=$_secretText&f=$fingerprintText',
         // A fingerprint that is not base64url text.
-        'kodsync:offer?v=2&app=notes&s=$_secretText&f=%21%21%21%21&e=192.168.1.5%3A1',
+        'kodsync:offer?v=3&app=notes&s=$_secretText&f=%21%21%21%21&e=192.168.1.5%3A1',
       ]) {
         expect(
           () => parseQrText(text, expectedApp: 'notes'),
@@ -215,7 +216,7 @@ void main() {
     test('allows http servers on loopback only', () {
       expect(
         parseQrText(
-          'kodsync:offer?v=2&app=notes&s=$_secretText'
+          'kodsync:offer?v=3&app=notes&s=$_secretText'
           '&server=http%3A%2F%2F127.0.0.1%3A8080',
           expectedApp: 'notes',
         ).server,
