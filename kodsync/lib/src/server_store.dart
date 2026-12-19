@@ -120,6 +120,7 @@ class ServerMailbox implements FolderStore {
     try {
       return await call();
     } on SyncApiException catch (e) {
+      if (e.code == 'offer_gone') throw const OfferExpiredException();
       if (const {400, 409, 413}.contains(e.status)) rethrow;
       throw RouteUnavailableException('the server refused: ${e.message}');
     } on KodsyncException {

@@ -7,7 +7,7 @@ import 'support/folder_group.dart';
 import 'support/scenarios.dart';
 
 void main() {
-  group('hosted pool whose server is gone', () {
+  group('a pool whose only server is gone', () {
     late FakeServer server;
     late Env env;
     late TestDevice a;

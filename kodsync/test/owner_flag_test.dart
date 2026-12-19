@@ -6,7 +6,7 @@ import 'support/scenarios.dart';
 
 void main() {
   test(
-    'a hosted pool names its owner, and a transfer moves the flag',
+    'a pool on a server names its owner, and a transfer moves the flag',
     () async {
       final server = FakeServer();
       final env = Env(Uri.parse('https://sync.test'), server.client);

@@ -130,7 +130,21 @@ pub async fn get(
     .bind(crate::now())
     .fetch_optional(&state.db)
     .await?;
-    let data = data.ok_or_else(ApiError::not_found)?;
+    let Some(data) = data else {
+        // A file not written yet is `404`; an offer that ended, `410`.
+        let live: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM offer_files WHERE offer_id = $1 AND name = 'hello' AND expires_at > $2",
+        )
+        .bind(&offer_id)
+        .bind(crate::now())
+        .fetch_optional(&state.db)
+        .await?;
+        return Err(if live.is_some() {
+            ApiError::not_found()
+        } else {
+            ApiError::offer_gone()
+        });
+    };
     let mut response = data.into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,

@@ -39,7 +39,7 @@ bool _put(http.BaseRequest r, String suffix) =>
 void main() {
   group('a folder admission retried', _folderRetryTests);
 
-  group('a hosted join whose response is lost', () {
+  group('a join through a server whose response is lost', () {
     late FakeServer server;
     late _LossyClient wire;
     late Env env;
@@ -73,7 +73,7 @@ void main() {
       wire.lose = (r) => _put(r, '/answer');
       await expectLater(
         a.sync.approveOffer(preview),
-        throwsA(isA<http.ClientException>()),
+        throwsA(isA<RouteUnavailableException>()),
       );
       await finish(await a.sync.approveOffer(preview));
     });
@@ -85,7 +85,7 @@ void main() {
       wire.lose = (r) => _put(r, '/reveal');
       await expectLater(
         b.sync.waitForWelcome(offer),
-        throwsA(isA<http.ClientException>()),
+        throwsA(isA<RouteUnavailableException>()),
       );
       await finish(approval);
     });
@@ -95,12 +95,10 @@ void main() {
         await a.sync.readOffer(offer.qrText),
       );
       final digits = await revealOffer(a.sync, approval, b.sync, offer);
-      wire.lose = (r) =>
-          _put(r, '/offers/${offer.offerId}') &&
-          !r.url.path.contains('/v1/offers/');
+      wire.lose = (r) => _put(r, '/offers/${offer.offerId}/welcome');
       await expectLater(
         a.sync.admitDevice(approval),
-        throwsA(isA<http.ClientException>()),
+        throwsA(isA<RouteUnavailableException>()),
       );
       await a.sync.admitDevice(approval);
       final welcome = await b.sync.waitForWelcome(offer);

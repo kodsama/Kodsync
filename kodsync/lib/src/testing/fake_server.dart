@@ -361,7 +361,8 @@ class FakeServer {
     final held = offers[offerId];
     final live = held != null && held.expiresAt > _now();
     if (r.method == 'GET') {
-      final bytes = live ? held.files[name] : null;
+      if (!live) return _err(410, 'offer_gone');
+      final bytes = held.files[name];
       if (bytes == null) return _err(404, 'not_found');
       return http.Response.bytes(
         bytes,

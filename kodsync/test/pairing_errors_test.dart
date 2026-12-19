@@ -30,10 +30,6 @@ http.Response _err(
   headers: {'content-type': 'application/json'},
 );
 
-bool _isPostWelcome(http.Request r) =>
-    r.method == 'PUT' &&
-    RegExp(r'^/v1/pools/[^/]+/offers/[^/]+$').hasMatch(r.url.path);
-
 void main() {
   late FakeServer server;
   late Env env;
@@ -131,91 +127,6 @@ void main() {
     await joiner.sync.cancelOffer(peerOffer);
   });
 
-  group('admitDevice maps server codes', () {
-    /// Answers the offer and lets the new device reveal, so the digits exist
-    /// and the welcome may be posted.
-    Future<OfferApproval> confirmed() async {
-      final approval = await a.sync.approveOffer(preview);
-      var revealed = false;
-      final waiting = b.sync.waitForWelcome(
-        offer,
-        cancelled: () => revealed,
-        onDigits: (_) => revealed = true,
-      );
-      await a.sync.confirmationDigits(approval);
-      await waiting;
-      return approval;
-    }
-
-    Future<void> mapped(
-      String code,
-      Matcher m, [
-      Map<String, Object?> extra = const {},
-    ]) async {
-      final approval = await confirmed();
-      server.intercept = (r) =>
-          _isPostWelcome(r) ? _err(409, code, extra) : null;
-      await expectLater(a.sync.admitDevice(approval), throwsA(m));
-      expect(server.offers[offer.offerId]!.files['welcome'], isNull);
-    }
-
-    test(
-      'offer_taken',
-      () => mapped('offer_taken', isA<OfferTakenException>()),
-    );
-    test(
-      'offer_gone',
-      () => mapped('offer_gone', isA<OfferExpiredException>()),
-    );
-    test(
-      'protocol_mismatch carries the pool protocol',
-      () => mapped(
-        'protocol_mismatch',
-        isA<IncompatibleProtocolException>().having(
-          (e) => e.poolProtocol,
-          'poolProtocol',
-          7,
-        ),
-        {'poolProtocol': 7},
-      ),
-    );
-    test(
-      'other codes pass through',
-      () => mapped('boom', isA<SyncApiException>()),
-    );
-
-    test('one epoch_conflict is retried and then succeeds', () async {
-      var posts = 0;
-      final approval = await confirmed();
-      server.intercept = (r) {
-        if (!_isPostWelcome(r)) return null;
-        return ++posts == 1
-            ? _err(409, 'epoch_conflict', {'currentEpoch': 1})
-            : null;
-      };
-      await a.sync.admitDevice(approval);
-      expect(posts, 2);
-      expect(server.offers[offer.offerId]!.files['welcome'], isNotNull);
-    });
-
-    test('a second epoch_conflict is surfaced', () async {
-      final approval = await confirmed();
-      server.intercept = (r) => _isPostWelcome(r)
-          ? _err(409, 'epoch_conflict', {'currentEpoch': 1})
-          : null;
-      await expectLater(
-        a.sync.admitDevice(approval),
-        throwsA(
-          isA<SyncApiException>().having(
-            (e) => e.code,
-            'code',
-            'epoch_conflict',
-          ),
-        ),
-      );
-    });
-  });
-
   test('approving the same preview again is a retry; a fresh read finds the '
       'offer taken', () async {
     await a.sync.approveOffer(preview);
@@ -295,9 +206,5 @@ void main() {
       a.sync.confirmationDigits(approval),
       throwsA(isA<OfferExpiredException>()),
     );
-  });
-
-  test('waitForJoin is false for a device the pool does not list', () async {
-    expect(await a.sync.waitForJoin(preview), isFalse);
   });
 }

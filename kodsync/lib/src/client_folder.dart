@@ -882,9 +882,18 @@ extension _FolderPools on Kodsync {
       app: config.appId,
       now: DateTime.fromMillisecondsSinceEpoch(_nowMs),
     );
-    // A member answered already: only it may welcome the device.
-    if (await store.read(answerPath(keys.offerId)) != null) {
-      throw const OfferTakenException();
+    // Another member answered already: only it may welcome the device. This
+    // device's own answer is a retry, which goes on.
+    final answer = await store.read(answerPath(keys.offerId));
+    if (answer != null) {
+      final from = await openAnswer(
+        keys: keys,
+        app: config.appId,
+        blob: answer,
+      );
+      if (from.memberId != _dev.id || from.poolId != p.keys.poolId) {
+        throw const OfferTakenException();
+      }
     }
     return OfferPreview(
       hello: read.hello,
@@ -2515,6 +2524,12 @@ extension _FolderPools on Kodsync {
         RemovalCut(deviceId: _dev.id, seq: next.seq).encode(),
       ),
     ]);
+    // The removal must reach a route before this device forgets the pool, or
+    // the members would never see it leave.
+    final store = _requireFolder.store;
+    if (store is PoolStore && store.routes.isNotEmpty) {
+      await store.catchUp(strict: true, self: _dev.id);
+    }
     _members.remove(_dev.id);
     await _persistPool();
   }
@@ -2594,6 +2609,8 @@ extension _FolderPools on Kodsync {
         ),
       ),
     ]);
+    // Read back, so this device's own view of the owner moves now.
+    await _readFolderView(_requireFolder, poolId);
   }
 
   // ---- blobs -------------------------------------------------------------

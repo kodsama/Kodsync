@@ -487,11 +487,13 @@ class Kodsync {
             descriptor ?? (throw const FolderRequiredException()),
           ),
         ];
-      } else {
+      } else if (j['poolId'] is String) {
         // A 1.0 or 1.1 hosted pool: 1.2 keeps no records on a server, so the
         // pool is not carried over. The app makes a new one.
         await _forgetNow();
         return;
+      } else {
+        routes = const [];
       }
       final standIns = {
         for (final e in (j['standIns'] as List<Object?>?) ?? const [])
@@ -1756,14 +1758,11 @@ class Kodsync {
         final answer = await _routeAnswer(offer, route);
         read = true;
         if (answer != null) return (route: route, answer: answer);
-      } on SyncApiException catch (e, st) {
-        if (e.code == 'offer_gone') {
-          offer.routes.remove(route);
-          read = true;
-          continue;
-        }
-        failure ??= e;
-        stack ??= st;
+      } on OfferExpiredException {
+        // The route's offer ended, withdrawn or expired: it answers nobody.
+        offer.routes.remove(route);
+        read = true;
+        continue;
       } on Object catch (e, st) {
         failure ??= e;
         stack ??= st;

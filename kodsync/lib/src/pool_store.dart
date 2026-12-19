@@ -195,6 +195,8 @@ class PoolStore implements FolderStore {
   /// down, or one added later, catches up.
   Future<void> catchUp({bool strict = false, String? self}) async {
     for (final r in _up.toList()) {
+      // A strict catch-up reports what this call met, not an earlier failure.
+      if (strict) r.reset();
       final before = r.error;
       await _on(r, (s) async {
         for (final device in await replica.list('feeds')) {
