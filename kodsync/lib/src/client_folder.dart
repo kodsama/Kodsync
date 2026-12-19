@@ -338,21 +338,18 @@ extension _FolderPools on Kodsync {
     _recoveryKit = null;
     _recoveryUnsent = false;
     final keyword = await keys.keyword();
-    _pool =
-        _Pool(
-            keys,
-            config.server,
-            kProtocolVersion,
-            keyword,
-            await ChainState.replay(
-              app: config.appId,
-              poolId: poolId,
-              entries: [(raw: genesis, receivedAt: null)],
-              recoveryMinWait: kRecoveryMinWait,
-            ),
-          )
-          ..folder = true
-          ..routes = routes;
+    _pool = _Pool(
+      keys,
+      config.server,
+      kProtocolVersion,
+      keyword,
+      await ChainState.replay(
+        app: config.appId,
+        poolId: poolId,
+        entries: [(raw: genesis, receivedAt: null)],
+        recoveryMinWait: kRecoveryMinWait,
+      ),
+    )..routes = routes;
     await _persistPool();
     await _folderWriter(poolId).append([
       FeedEntry(FeedKind.chain, genesis),
@@ -850,8 +847,6 @@ extension _FolderPools on Kodsync {
       hello: read.hello,
       helloBlob: read.blob,
       keys: keys,
-      offerServer: null,
-      folder: true,
       currentPoolKeyword: read.hello.poolKeyword,
       currentPoolIsThisPool: read.hello.poolId == p.keys.poolId,
       compatibility: _offerCompatibility(read.hello, p),
@@ -1123,16 +1118,8 @@ extension _FolderPools on Kodsync {
     }
     final old = _pool;
     if (old != null) {
-      // Leaves the old pool before this one is kept, as the hosted welcome does.
-      if (old.folder) {
-        await _leaveFolderPool();
-      } else {
-        try {
-          await _leaveRemote(deleteIfLast: false);
-        } on DeviceRemovedException {
-          // The old pool already dropped this device.
-        }
-      }
+      // Leaves the old pool before this one is kept.
+      await _leaveFolderPool();
     }
     _folder = folder;
     _members = {};
@@ -1157,7 +1144,6 @@ extension _FolderPools on Kodsync {
               recoveryMinWait: kRecoveryMinWait,
             ),
           )
-          ..folder = true
           ..routes = incoming.routes
           ..standIns = incoming.standIns
           ..wipePending = true;
@@ -2407,7 +2393,6 @@ extension _FolderPools on Kodsync {
               recoveryMinWait: kRecoveryMinWait,
             ),
           )
-          ..folder = true
           ..routes = routes
           ..wipePending = true;
     await _persistPool();

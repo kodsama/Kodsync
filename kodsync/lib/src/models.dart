@@ -32,12 +32,10 @@ class PoolMembership {
   const PoolMembership({
     required this.poolId,
     required this.keyword,
-    required this.server,
     required this.protocol,
     required this.currentEpoch,
+    required this.routes,
     this.isOwner = false,
-    this.mode = PoolMode.hosted,
-    this.routes = const [],
   });
 
   /// 16 Crockford symbols, no dashes.
@@ -47,17 +45,10 @@ class PoolMembership {
   /// same pool.
   final String keyword;
 
-  /// The server of a hosted pool. A folder or peer pool keeps no data there;
-  /// this holds [SyncConfig.server], which a peer pool asks only to find its
-  /// devices.
-  final Uri server;
-
-  /// Where the pool keeps its data, chosen once by [Kodsync.createPool]. Every
-  /// other call follows it: a device joins, syncs and serves the pool the
-  /// same way whatever the mode.
-  final PoolMode mode;
-
-  /// Where the pool's files live off the device. Empty for a hosted pool.
+  /// Where the pool's files live off the devices: its servers, shared folders
+  /// and whether its members sync with each other directly. Every device
+  /// follows the same list; [Kodsync.addRoute] and [Kodsync.removeRoute]
+  /// change it.
   final List<PoolRoute> routes;
 
   /// The protocol version the pool runs.
@@ -232,7 +223,6 @@ class JoinOffer {
 class IncomingWelcome {
   IncomingWelcome({
     required this.welcome,
-    required this.server,
     required this.replacesPoolKeyword,
     required this.compatibility,
     required this.digits,
@@ -245,31 +235,18 @@ class IncomingWelcome {
   @internal
   final Welcome welcome;
 
-  /// The server the pool lives on. Null for a folder or peer pool.
-  final Uri? server;
-
   /// The folder the pool lives in, as this device reaches it. Null for a
   /// hosted pool. Library internals; not part of the contract.
   @internal
   final FolderMode? folder;
 
-  /// Where the pool's files live off the device, as this device reaches
-  /// them. Empty for a hosted pool. Library internals; not part of the
-  /// contract.
-  @internal
+  /// Where the pool's files live off the device, as the welcome lists them.
   final List<PoolRoute> routes;
 
   /// This device's own way to some of [routes]. Library internals; not part
   /// of the contract.
   @internal
   final Map<PoolRoute, PoolRoute> standIns;
-
-  /// Where the pool keeps its data.
-  PoolMode get mode => welcome.folder == null
-      ? PoolMode.hosted
-      : welcome.peer
-      ? PoolMode.peer
-      : PoolMode.folder;
 
   /// This device's current pool keyword, or null when it is in no pool.
   /// Accepting the welcome leaves that pool and erases the app's synced rows.
@@ -310,8 +287,6 @@ class OfferPreview {
     required this.hello,
     required this.helloBlob,
     required this.keys,
-    required this.offerServer,
-    required this.folder,
     required this.currentPoolKeyword,
     required this.currentPoolIsThisPool,
     required this.compatibility,
@@ -329,12 +304,6 @@ class OfferPreview {
   /// Library internals; not part of the contract.
   @internal
   final OfferKeys keys;
-
-  /// The server the offer is on. Null for an offer read from the folder.
-  final Uri? offerServer;
-
-  /// True when the offer was read from the folder, not the server.
-  final bool folder;
 
   /// The keyword of the pool the new device is in now, if any.
   final String? currentPoolKeyword;
@@ -795,11 +764,6 @@ class OfferApproval {
   @internal
   ({int seq, Uint8List entry, Uint8List welcome})? folderAdmission;
 }
-
-/// Where a pool's sealed data lives. Hosted pools keep it on the server.
-/// Folder pools keep it in a folder the person controls. Peer pools keep it in
-/// a device-local folder and move it only between devices, over peer sessions.
-enum PoolMode { hosted, folder, peer }
 
 /// A place off the device where a pool's files live. A pool lists one or
 /// more; each device keeps its own replica and syncs it with every route it

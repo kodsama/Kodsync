@@ -52,11 +52,8 @@ part 'client_peer.dart';
 part 'client_testing.dart';
 
 const int _pushBatchSize = 200;
-const int _pullPage = 500;
 // Bounds a sync that keeps answering more pages: at 500 records a page this
 // reads five million records, far past any real pool.
-const int _maxPullPages = 10000;
-const int _conflictRounds = 3;
 const int _blobRounds = 3;
 
 /// Segments a folder device writes between two snapshots of its feed.
@@ -150,62 +147,8 @@ class _DeviceKeys {
       build(id, drawSignSeed(random), drawKemSeed(random));
 }
 
-/// Reads the chain after [start] a page at a time and extends [start] with
-/// each entry; every entry must extend the head before it. With [upTo] the
-/// read stops at that sequence number. When the read reaches the end, the
-/// server's head must be the entry the read ended on: a server that rolls the
-/// chain back, or shows another chain, is refused.
-Future<ChainState> _readChain(
-  SyncApi api,
-  String token,
-  ChainState start, {
-  int? upTo,
-}) async {
-  var state = start;
-  for (;;) {
-    if (upTo != null && state.head.seq >= upTo) break;
-    final page = await api.chain(
-      start.poolId,
-      token,
-      after: state.head.seq < 0 ? null : state.head.seq,
-      limit: 50,
-    );
-    if (page.entries.isEmpty && page.more) {
-      throw const IntegrityException('the server sent an empty chain page');
-    }
-    for (final e in page.entries) {
-      if (upTo != null && state.head.seq >= upTo) break;
-      state = await state.extend(e.entry, receivedAt: e.receivedAt);
-    }
-    if (upTo != null && state.head.seq >= upTo) break;
-    // A page's head below what this device has verified is a server that
-    // forgot entries it had sent. Its own check below would catch it too, but
-    // with a message that does not say so.
-    if (page.head.seq < state.head.seq) {
-      throw const IntegrityException('the server rolled back the chain');
-    }
-    if (!page.more) {
-      if (state.head.seq != page.head.seq ||
-          !constantTimeEquals(state.head.hash, page.head.hash)) {
-        throw const IntegrityException(
-          'the server chain does not end on the entries it sent',
-        );
-      }
-      break;
-    }
-  }
-  if (upTo != null && state.head.seq < upTo) {
-    throw const IntegrityException('the chain does not reach the welcome head');
-  }
-  return state;
-}
-
 class _Pool {
   _Pool(this.keys, this.server, this.protocol, this.keyword, this.chain);
-
-  /// Folder pools have no server round trips; their state is read from the
-  /// folder, and [server] is only the app's default, kept for the membership.
-  bool folder = false;
 
   /// Where a feed pool's files live off this device. Empty for a hosted pool.
   List<PoolRoute> routes = const [];
@@ -295,15 +238,9 @@ class _Pool {
   PoolMembership membershipOf(String deviceId) => PoolMembership(
     poolId: keys.poolId,
     keyword: keyword,
-    server: server,
     protocol: protocol,
     currentEpoch: keys.currentEpoch,
     isOwner: chain.owner.isNotEmpty && chain.owner == deviceId,
-    mode: peer
-        ? PoolMode.peer
-        : folder
-        ? PoolMode.folder
-        : PoolMode.hosted,
     routes: List.unmodifiable(routes),
   );
 }
@@ -403,8 +340,6 @@ class Kodsync {
   /// that the old keys fail settles which ones the server holds.
   _DeviceKeys? _pendingKeys;
   _Pool? _pool;
-  String? _token;
-  int _tokenExpiresAt = 0;
   Map<String, MemberRecord> _members = {};
 
   /// The recovery keys the pool's members vouched for in `_ks.recovery`.
@@ -553,7 +488,10 @@ class Kodsync {
           ),
         ];
       } else {
-        routes = const [];
+        // A 1.0 or 1.1 hosted pool: 1.2 keeps no records on a server, so the
+        // pool is not carried over. The app makes a new one.
+        await _forgetNow();
+        return;
       }
       final standIns = {
         for (final e in (j['standIns'] as List<Object?>?) ?? const [])
@@ -563,15 +501,13 @@ class Kodsync {
       final folderArchive =
           j['folderArchive'] == true ||
           (listed == null && j['mode'] == 'folder' && j['peer'] != true);
-      _folder = j['mode'] == 'folder'
-          ? await _poolFolder(
-              j['poolId']! as String,
-              routes,
-              scoped: j['scoped'] == true,
-              folderArchive: folderArchive,
-              standIns: standIns,
-            )
-          : null;
+      _folder = await _poolFolder(
+        j['poolId']! as String,
+        routes,
+        scoped: j['scoped'] == true,
+        folderArchive: folderArchive,
+        standIns: standIns,
+      );
       final keys = PoolKeys(
         app: config.appId,
         poolId: j['poolId']! as String,
@@ -604,7 +540,6 @@ class Kodsync {
                       recoveryMinWait: kRecoveryMinWait,
                     ),
             )
-            ..folder = j['mode'] == 'folder'
             ..routes = routes
             ..standIns = standIns
             ..folderArchive = folderArchive
@@ -791,15 +726,15 @@ class Kodsync {
         'ackProven': p.ackProven.toList(),
         'folderSnapshotSeq': p.folderSnapshotSeq,
         'chain': p.chain.toJson(),
-        if (p.folder) 'mode': 'folder',
-        if (p.folder) 'routes': [for (final r in p.routes) r.toJson()],
+        'mode': 'folder',
+        'routes': [for (final r in p.routes) r.toJson()],
         if (p.folderArchive) 'folderArchive': true,
         if (p.standIns.isNotEmpty)
           'standIns': [
             for (final e in p.standIns.entries)
               {'route': e.key.toJson(), 'by': e.value.toJson()},
           ],
-        if (p.folder && p.scoped) 'scoped': true,
+        if (p.scoped) 'scoped': true,
         if (p.peerEndpoints.isNotEmpty) 'peerEndpoints': p.peerEndpoints,
         if (p.wipePending) 'wipePending': true,
         'forks': [for (final f in p.forks.values) _forkJson(f)],
@@ -859,7 +794,6 @@ class Kodsync {
     await _state.clear();
     _pool?.keys.dispose();
     _pool = null;
-    _token = null;
     _members = {};
     _recoveryKit = null;
     _recoveryUnsent = false;
@@ -878,44 +812,6 @@ class Kodsync {
         deviceMin: kProtocolMin,
         deviceMax: kProtocolMax,
       );
-    }
-  }
-
-  /// Signs in with the device key. A `signature_invalid` answer may mean the
-  /// server switched to the pending pair before this device saved it. Only the
-  /// verified [chain] can say which pair is current, so the pending pair is
-  /// installed only when the chain records its key; the answer alone is not
-  /// proof, since a server can send it at will.
-  Future<SessionGrant> _openSession(
-    Uri server,
-    String poolId, {
-    ChainState? chain,
-  }) async {
-    try {
-      return await _openSessionAs(server, poolId, _dev);
-    } on SyncApiException catch (e) {
-      final pending = _pendingKeys;
-      if (e.code != 'signature_invalid' || pending == null || chain == null) {
-        rethrow;
-      }
-      final grant = await _openSessionAs(server, poolId, pending);
-      final verified = await _readChain(
-        _apiFor(server),
-        grant.session.token,
-        chain,
-      );
-      final recorded = verified.devices[pending.id];
-      if (recorded == null ||
-          !recorded.active ||
-          !constantTimeEquals(recorded.signPub, pending.identity.signPub)) {
-        throw const IntegrityException(
-          'the server accepted a signing key the chain does not record',
-        );
-      }
-      _device = pending;
-      _pendingKeys = null;
-      await _persistDevice();
-      return grant;
     }
   }
 
@@ -959,19 +855,6 @@ class Kodsync {
     );
   }
 
-  Future<String> _ensureToken() async {
-    final p = _requirePool;
-    final token = _token;
-    if (token != null && _tokenExpiresAt - 60 > _nowSec) return token;
-    final grant = await _openSession(p.server, p.keys.poolId, chain: p.chain);
-    _token = grant.session.token;
-    _tokenExpiresAt = grant.session.expiresAt;
-    // The protocol comes from the verified chain. The server's word alone
-    // never moves it, so a grant that names a newer one is not honoured yet.
-    // Only a higher chain protocol is taken: the stored one is never lowered.
-    return grant.session.token;
-  }
-
   /// The entry this device signs after [head]. Every member action is one.
   Future<Uint8List> _entryAfter(
     ChainHead head,
@@ -989,114 +872,6 @@ class Kodsync {
     signer: _dev.sign,
     random: _random,
   );
-
-  /// Brings the verified chain of [p] up to the server's head. Nothing past
-  /// the last entry that verified is stored.
-  Future<void> _adoptChain(SyncApi api, _Pool p, String token) async {
-    final next = await _readChain(api, token, p.chain);
-    if (next.head.seq <= p.chain.head.seq) return;
-    p.chain = next;
-    // Raised only from the verified chain, never lowered.
-    if (p.chain.protocol > p.protocol) p.protocol = p.chain.protocol;
-    if (identical(p, _pool)) {
-      await _adoptTakenKit(p);
-      await _persistPool();
-    }
-  }
-
-  /// Runs [send] on the verified head of [p]. The chain is brought up to the
-  /// server's head first, so every entry extends what this device verified. A
-  /// conflict means another entry landed first: the chain is read again and
-  /// [send] runs once more, up to [_conflictRounds] times.
-  Future<T> _onHead<T>(
-    SyncApi api,
-    _Pool p,
-    String token,
-    Future<T> Function(ChainHead head) send,
-  ) async {
-    for (var round = 1; ; round++) {
-      try {
-        // A stale head is refused by the server as a conflict, so the read
-        // before each send is needed only after one.
-        final result = await send(p.chain.head);
-        await _adoptChain(api, p, token);
-        return result;
-      } on SyncApiException catch (e) {
-        if (e.code != 'chain_conflict' || round >= _conflictRounds) rethrow;
-        await _adoptChain(api, p, token);
-      }
-    }
-  }
-
-  /// Whether [encoded], the entry a `device_removed` answer carries, proves
-  /// this device's removal. A server cannot write an entry the owner or the
-  /// device signed, so a valid one proves it. It must be newer than the head
-  /// this device verified, name this device, and be signed by the owner or by
-  /// the device itself, under the key the verified chain holds for it.
-  Future<bool> _provesRemoval(_Pool p, Object? encoded) async {
-    if (encoded is! String) return false;
-    final ChainEntry entry;
-    final ChainBody body;
-    try {
-      entry = ChainEntry.parse(unb64u(encoded));
-      body = ChainBody.parse(entry.kind, entry.payload);
-    } on Object {
-      return false;
-    }
-    final signer = p.chain.devices[entry.actor];
-    if (entry.kind != ChainKind.remove ||
-        entry.seq <= p.chain.head.seq ||
-        body.deviceId != _dev.id ||
-        (entry.actor != p.chain.owner && entry.actor != _dev.id) ||
-        signer == null) {
-      return false;
-    }
-    return entry.verify(
-      app: config.appId,
-      poolId: p.keys.poolId,
-      actorSignPub: signer.signPub,
-    );
-  }
-
-  /// Runs [fn] with a session, signing in again once on `token_invalid`.
-  /// A `device_removed` answer drops the pool and throws
-  /// [DeviceRemovedException] only when the removal it carries is proven; see
-  /// [_provesRemoval]. Without a proof the keys stay and the answer is a fault.
-  Future<T> _call<T>(Future<T> Function(SyncApi api, String token) fn) async {
-    final p = _requirePool;
-    final api = _apiFor(p.server);
-    for (var attempt = 0; ; attempt++) {
-      try {
-        return await fn(api, await _ensureToken());
-      } on SyncApiException catch (e) {
-        if (e.code == 'device_removed') {
-          if (!await _provesRemoval(p, e.details['removal'])) {
-            throw const IntegrityException(
-              'the server reports this device removed, but no removal in the '
-              'chain proves it; the pool keys are kept',
-            );
-          }
-          await _forget();
-          throw const DeviceRemovedException();
-        }
-        if (e.code == 'token_invalid' && attempt == 0) {
-          _token = null;
-          continue;
-        }
-        if (e.code == 'protocol_unsupported') {
-          throw IncompatibleProtocolException(
-            poolProtocol: e.details['poolProtocol'] as int?,
-            deviceMin: kProtocolMin,
-            deviceMax: kProtocolMax,
-          );
-        }
-        if (e.code == 'owner_transfer_first') {
-          throw const OwnerTransferFirstException();
-        }
-        rethrow;
-      }
-    }
-  }
 
   // ---- pool creation and recovery ----------------------------------------
 
@@ -1619,9 +1394,10 @@ class Kodsync {
     } on FormatException {
       return false;
     }
-    final chainKitId = p.folder
-        ? (await _readFolderView(_requireFolder, p.keys.poolId)).chain.kitId
-        : p.chain.kitId;
+    final chainKitId = (await _readFolderView(
+      _requireFolder,
+      p.keys.poolId,
+    )).chain.kitId;
     return chainKitId != null &&
         constantTimeEquals(await kitIdOf(entropy), chainKitId);
   }
@@ -1708,82 +1484,6 @@ class Kodsync {
 
   // ---- member records ----------------------------------------------------
 
-  Future<void> _putMember(String localId, MemberRecord? record) async {
-    await _putRecord(
-      kMemberCollection,
-      localId,
-      record == null ? null : _json(record.toJson()),
-    );
-    if (record == null) {
-      _members.remove(localId);
-    } else {
-      _members[localId] = record;
-    }
-    await _persistPool();
-  }
-
-  /// A pending kit the chain names was taken by the server, though this device
-  /// may have died before it stored the kit. Its seeds rebuild the kit, so the
-  /// chain's kit is stored here rather than refused until someone confirms again.
-  Future<void> _adoptTakenKit(_Pool p) async {
-    final pending = _pendingKit;
-    if (pending == null || p.folder) return;
-    final kit = await _kitOf(pending);
-    if (!_sameKit(kit, p.chain)) return;
-    _recoveryKit = kit;
-    _recoveryUnsent = true;
-    _dropPendingEntropy();
-    await _persistPool();
-  }
-
-  Future<void> _putRecord(
-    String collection,
-    String localId,
-    Uint8List? body,
-  ) async {
-    final p = _requirePool;
-    final id = await p.keys.recordId(collection, localId);
-    for (var attempt = 0; attempt < 3; attempt++) {
-      final data = await sealRecordData(
-        keys: p.keys,
-        collection: collection,
-        localId: localId,
-        body: body,
-        modifiedMs: _nowMs,
-        schema: 0,
-        writerDeviceId: _dev.id,
-        writerHead: p.chain.head,
-        random: _random,
-      );
-      final baseRev = await _state.rev(id);
-      final result = await _call(
-        (api, t) => api.pushRecords(
-          p.keys.poolId,
-          t,
-          protocol: p.protocol,
-          records: [
-            RecordWrite(
-              id: id,
-              baseRev: baseRev,
-              deleted: body == null,
-              data: data,
-            ),
-          ],
-        ),
-      );
-      _checkAccepted({id: baseRev}, result.accepted);
-      _raiseRecordSeq(result.accepted);
-      if (result.accepted.isNotEmpty) {
-        await _state.setRevs({id: result.accepted.first.rev});
-        return;
-      }
-      final conflict = result.conflicts.first;
-      _sent({id: baseRev}, conflict.id);
-      await _state.setRevs({id: conflict.current?.rev ?? 0});
-    }
-    throw const KodsyncException('Could not write a reserved record.');
-  }
-
   MemberRecord _ownRecord() {
     final d = _descriptor;
     return MemberRecord(
@@ -1793,23 +1493,6 @@ class Kodsync {
       protocolMin: d.protocolMin,
       protocolMax: d.protocolMax,
     );
-  }
-
-  Future<void> _writeOwnMember() => _putMember(_dev.id, _ownRecord());
-
-  /// Rewrites the own name record when the name or an app version changed.
-  Future<void> _refreshOwnMember() async {
-    final mine = _members[_dev.id];
-    final now = _ownRecord();
-    if (mine != null &&
-        mine.name == now.name &&
-        mine.client == now.client &&
-        mine.library == now.library &&
-        mine.protocolMin == now.protocolMin &&
-        mine.protocolMax == now.protocolMax) {
-      return;
-    }
-    await _writeOwnMember();
   }
 
   // ---- offers: new device ------------------------------------------------
@@ -2229,7 +1912,6 @@ class Kodsync {
     if (await keys.keyword() != welcome.keyword) {
       throw const IntegrityException('keyword does not match the keys');
     }
-    Uri? server;
     FolderMode? folder;
     var routes = const <PoolRoute>[];
     var standIns = const <PoolRoute, PoolRoute>{};
@@ -2261,7 +1943,6 @@ class Kodsync {
     }
     return IncomingWelcome(
       welcome: welcome,
-      server: server,
       replacesPoolKeyword: _pool?.keyword,
       compatibility: compatibility,
       digits: digits,
@@ -2309,7 +1990,6 @@ class Kodsync {
     // Six digits give about 20 bits, so a second guess at the same offer would
     // be a real chance to pass. One try per offer; a new offer is a new join.
     final offer = [
-      welcome.server,
       welcome.welcome.poolId,
       welcome.welcome.deviceId,
       welcome.welcome.invitedAtMs,
@@ -2329,227 +2009,8 @@ class Kodsync {
         deviceMax: kProtocolMax,
       );
     }
-    final folder = welcome.folder;
-    if (folder != null) {
-      return _acceptFolderWelcome(welcome, folder, adapter: adapter);
-    }
-    final server = welcome.server!;
-    final w = welcome.welcome;
-    final grant = await _openSession(server, w.poolId);
-    final api = _apiFor(server);
-    final token = grant.session.token;
-    // The welcome is believed only as far as the chain it names. Its head must
-    // be on the chain, the inviter must have been a member there, and that
-    // entry must have admitted this device with its keys.
-    final atWelcome = await _readChain(
-      api,
-      token,
-      ChainState.empty(
-        app: config.appId,
-        poolId: w.poolId,
-        recoveryMinWait: kRecoveryMinWait,
-      ),
-      upTo: w.chainSeq,
-    );
-    if (!constantTimeEquals(atWelcome.head.hash, w.chainHash)) {
-      throw const IntegrityException('the welcome names another chain entry');
-    }
-    if (!atWelcome.isActive(w.invitedById)) {
-      throw const IntegrityException(
-        'the inviter was not a member when it welcomed this device',
-      );
-    }
-    final admitted = atWelcome.devices[_dev.id];
-    if (admitted == null ||
-        !admitted.active ||
-        !_descriptor.sameKeys(admitted.signPub, admitted.boxPub)) {
-      throw const IntegrityException(
-        'the welcome head does not admit this device',
-      );
-    }
-    final chain = await _readChain(api, token, atWelcome);
-    final held = <int, Uint8List>{};
-    final auths = <int, Uint8List>{};
-    Uint8List? naming;
-    for (final e in w.epochs.keys.toList()..sort()) {
-      await acceptEpoch(
-        app: config.appId,
-        poolId: w.poolId,
-        held: held,
-        wrap: w.epochs[e]!,
-        binding: chain.epochs[e],
-      );
-      auths[e] = w.epochs[e]!.auth;
-      naming = _commonNaming(naming, w.epochs[e]!.naming);
-    }
-    // The epoch the welcome names must be the one the chain had at its head:
-    // a welcome that names an older epoch would seat this device on keys the
-    // chain has moved past.
-    if (w.currentEpoch != atWelcome.currentEpoch) {
-      throw const IntegrityException(
-        'the welcome names another epoch than its chain entry',
-      );
-    }
-    if (naming == null || !held.containsKey(atWelcome.currentEpoch)) {
-      throw const IntegrityException('welcome epochs are incomplete');
-    }
-    // A key the chain carries wins. Hosted chains carry none: there the
-    // inviter's pinned key, sealed in the welcome, is the only source.
-    final newPool = _Pool(
-      PoolKeys(
-        app: config.appId,
-        poolId: w.poolId,
-        naming: naming,
-        epochs: held,
-        auths: auths,
-      ),
-      server,
-      chain.protocol,
-      w.keyword,
-      chain,
-    );
-
-    final old = _pool;
-    if (old != null) {
-      try {
-        await _leaveRemote(deleteIfLast: deleteOldPoolIfLast);
-      } on DeviceRemovedException {
-        // The old pool already dropped this device; nothing left to leave.
-      } on OwnerTransferFirstException {
-        // Refused before the old pool is touched. Undoing the join here would
-        // burn this device's id in the new pool; a retry after the transfer
-        // finishes the switch.
-        rethrow;
-      } on Object {
-        try {
-          await _onHead(
-            api,
-            newPool,
-            token,
-            (head) async => api.removeDevice(
-              w.poolId,
-              _dev.id,
-              token,
-              chain: await _entryAfter(
-                head,
-                w.poolId,
-                ChainKind.remove,
-                ChainPayload.remove(deviceId: _dev.id),
-              ),
-            ),
-          );
-        } on Object {
-          // Best effort: the invite also expires on its own.
-        }
-        rethrow;
-      }
-    }
-
-    // One stored body holds the pool, its members and its kit, so the switch
-    // to the new pool clears the old members and kit in the same write. A
-    // crash before it keeps the old pool whole; after it, the new one.
-    _members = {};
-    _recoveryKit = null;
-    _recoveryUnsent = false;
-    _dropPendingEntropy();
-    _pool = newPool..wipePending = true;
-    _token = grant.session.token;
-    _tokenExpiresAt = grant.session.expiresAt;
-    await _persistPool();
-    await _finishWipe(adapter);
-    await _pull(adapter);
-    await _refreshOwnMember();
-    // The join is already stored and the owner's add is on the chain. A failed
-    // ack is left for the next sync, whose re-seal posts it; failing here would
-    // report a join that happened as failed.
-    try {
-      await _ackOwnEpoch();
-    } on DeviceRemovedException {
-      rethrow;
-    } on Object {
-      // Retried by the next sync.
-    }
+    return _acceptFolderWelcome(welcome, welcome.folder!, adapter: adapter);
   });
-
-  /// Posts this device's signed ack of the current epoch. The owner keeps it as
-  /// proof of join, so a device that then goes quiet is not lapsed.
-  Future<void> _ackOwnEpoch() async {
-    final p = _requirePool;
-    final target = p.keys.currentEpoch;
-    final signature = await wireSign(
-      _dev.sign,
-      epochAckMessage(p.keys.app, p.keys.poolId, _dev.id, target),
-    );
-    await _call(
-      (api, t) => api.ackEpoch(p.keys.poolId, t, target, signature: signature),
-    );
-    if (p.ackedEpoch < target) p.ackedEpoch = target;
-    await _persistPool();
-  }
-
-  /// Leaves the current pool on the server, tombstoning this device's member
-  /// record first. Local keys and state stay until the caller drops them.
-  Future<void> _leaveRemote({required bool deleteIfLast}) async {
-    final p = _requirePool;
-    await _call((api, t) => _adoptChain(api, p, t));
-    final info = await _call((api, t) => api.poolInfo(p.keys.poolId, t));
-    // "Last" is read from the verified chain: the server's device list is not
-    // proof that no other device is still in the pool.
-    final last = p.chain.activeDeviceIds.every((id) => id == _dev.id);
-    if (deleteIfLast && last) {
-      await _deletePoolRemote(p.keys.poolId);
-      return;
-    }
-    // Checked before the member record is tombstoned, so a refused leave
-    // leaves no trace. The server enforces the same rule.
-    if (info.ownerId == _dev.id && info.devices.any((d) => d.id != _dev.id)) {
-      throw const OwnerTransferFirstException();
-    }
-    try {
-      await _putMember(_dev.id, null);
-    } on KodsyncException {
-      // The record is cosmetic once the server drops the device.
-    }
-    await _removeRemote(p, _dev.id);
-  }
-
-  /// A signature over a fresh challenge, which the server wants on top of the
-  /// token before it deletes a pool.
-  Future<Proof> _deleteProof(SyncApi api, String poolId) async {
-    final ch = await api.challenge();
-    final message = challengeMessage(
-      purpose: 'delete-pool',
-      app: config.appId,
-      challenge: ch.challenge,
-      poolId: poolId,
-      deviceId: _dev.id,
-    );
-    return Proof(ch.challenge, await wireSign(_dev.sign, message));
-  }
-
-  Future<void> _deletePoolRemote(String poolId) => _call(
-    (api, t) async =>
-        api.deletePool(poolId, t, await _deleteProof(api, poolId)),
-  );
-
-  Future<void> _removeRemote(_Pool p, String deviceId) => _call(
-    (api, t) => _onHead(
-      api,
-      p,
-      t,
-      (head) async => api.removeDevice(
-        p.keys.poolId,
-        deviceId,
-        t,
-        chain: await _entryAfter(
-          head,
-          p.keys.poolId,
-          ChainKind.remove,
-          ChainPayload.remove(deviceId: deviceId),
-        ),
-      ),
-    ),
-  );
 
   // ---- offers: existing member -------------------------------------------
 
@@ -2793,7 +2254,6 @@ class Kodsync {
     _pool?.keys.dispose();
     _pool = null;
     _poolSlot = null;
-    _token = null;
     _members = {};
     _recoveryKit = null;
     _recoveryUnsent = false;
@@ -3062,216 +2522,6 @@ class Kodsync {
   Future<SyncReport> sync(SyncAdapter adapter) => _exclusive(() async {
     return _syncPool(adapter);
   });
-
-  /// Raises the record high-water mark from the seq the server gave this
-  /// device's own write. The server's word is all there is for own writes, which
-  /// are not pulled back; a false seq only makes the head a warning, never a refusal.
-  void _raiseRecordSeq(List<Accepted> accepted) {
-    final p = _requirePool;
-    for (final a in accepted) {
-      p.maxRecordSeq = max(p.maxRecordSeq, a.seq);
-    }
-  }
-
-  Future<void> _fetchWraps() async {
-    final p = _requirePool;
-    await _call((api, t) => _adoptChain(api, p, t));
-    final blobs = await _call(
-      (api, t) => api.wraps(p.keys.poolId, t, after: p.keys.currentEpoch),
-    );
-    blobs.sort((a, b) => a.epoch - b.epoch);
-    var next = p.keys.currentEpoch + 1;
-    for (final w in blobs) {
-      if (w.epoch != next++) {
-        throw const IntegrityException('the server withheld a pool key wrap');
-      }
-      final wrap = await unwrapEpochKey(
-        app: config.appId,
-        poolId: p.keys.poolId,
-        recipient: _dev.id,
-        box: _dev.box,
-        chain: p.keys.key(w.epoch - 1),
-        epoch: w.epoch,
-        blob: w.blob,
-      );
-      await acceptEpoch(
-        app: config.appId,
-        poolId: p.keys.poolId,
-        held: p.keys.epochs,
-        wrap: wrap,
-        binding: p.chain.epochs[w.epoch],
-      );
-      p.keys.auths[w.epoch] = wrap.auth;
-      _commonNaming(p.keys.naming, wrap.naming);
-    }
-    if (blobs.isNotEmpty) await _persistPool();
-  }
-
-  bool _sameKit(_Kit kit, ChainState chain) =>
-      constantTimeEquals(kit.signPub, chain.kitSignPub) &&
-      constantTimeEquals(kit.boxPub, chain.kitBoxPub);
-
-  /// Pulls every record after the cursor. With [reservedOnly] it reads only the
-  /// library's own records (the kit record) and leaves the cursor and the
-  /// adapter alone.
-  Future<({int pulled, int held, int unreadable, List<ForkEvidence> forks})>
-  _pull(SyncAdapter adapter, {bool reservedOnly = false}) async {
-    final p = _requirePool;
-    var pulled = 0;
-    var held = 0;
-    var unreadable = 0;
-    final forks = <ForkEvidence>[];
-    var after = await _state.cursor();
-    for (var pages = 0; ; pages++) {
-      if (pages >= _maxPullPages) {
-        throw const IntegrityException(
-          'The pool has more pages than one sync reads.',
-        );
-      }
-      final from = after;
-      final page = await _call(
-        (api, t) =>
-            api.pullRecords(p.keys.poolId, t, after: from, limit: _pullPage),
-      );
-      _checkCursor(from, page);
-      final epochs = [for (final r in page.records) peekEpoch(r.data) ?? 0];
-      if (epochs.any((e) => e > p.keys.currentEpoch)) await _fetchWraps();
-      final changes = <IncomingChange>[];
-      final revs = <String, int>{};
-      var membersChanged = false;
-      int? parkedAt;
-      // The chain is read at most once per page for the fork checks below.
-      var chainRead = false;
-      for (final r in page.records) {
-        // A rev this device already holds was opened here before, or written
-        // here, so its seq is one the server really holds.
-        if (r.rev <= await _state.rev(r.id)) continue;
-        final OpenedRecord o;
-        try {
-          o = await openRecordData(keys: p.keys, recordId: r.id, data: r.data);
-        } on IntegrityException {
-          // A record under an epoch the chain carries but this device has not
-          // been given yet is read once the wrap arrives: the cursor stops
-          // before it, and the rest of the pull waits for the next sync.
-          if (_awaitsWrap(p, r.data)) {
-            parkedAt = r.seq - 1;
-            break;
-          }
-          // One record nobody can open must not stop every device from
-          // syncing. It is skipped, not stored; the cursor moves past it.
-          unreadable++;
-          continue;
-        }
-        p.maxRecordSeq = max(p.maxRecordSeq, r.seq);
-        // Checked before anything is applied: a record written on another chain
-        // is kept as it is, and its rev is not stored, so it is never applied.
-        if (!chainRead && o.writerHead.seq > p.chain.head.seq) {
-          await _call((api, t) => _adoptChain(api, p, t));
-          chainRead = true;
-        }
-        final fork = await _forkOf(p, r.id, o);
-        if (fork != null) {
-          forks.add(fork);
-          p.forks[fork.recordId] = fork;
-          continue;
-        }
-        if (isReservedCollection(o.collection)) {
-          revs[r.id] = r.rev;
-          if (o.collection == kRecoveryCollection && o.localId == kRecoveryId) {
-            membersChanged = true;
-            _recoveryUnsent = false;
-            if (o.deleted) {
-              _recoveryKit = null;
-            } else {
-              try {
-                final j =
-                    jsonDecode(utf8.decode(o.body)) as Map<String, Object?>;
-                _recoveryKit = _kitFromJson(j);
-              } on Object {
-                // Vouches for nothing; rotation stays refused.
-                _recoveryKit = null;
-                unreadable++;
-              }
-            }
-          }
-          if (o.collection == kMemberCollection) {
-            membersChanged = true;
-            if (o.deleted) {
-              _members.remove(o.localId);
-            } else {
-              MemberRecord? m;
-              try {
-                m = MemberRecord.fromJson(
-                  jsonDecode(utf8.decode(o.body)) as Map<String, Object?>,
-                );
-              } on Object {
-                m = null;
-              }
-              // A record that does not parse names nobody: the device shows unnamed.
-              if (m == null) {
-                _members.remove(o.localId);
-                unreadable++;
-              } else {
-                _members[o.localId] = m;
-              }
-            }
-          }
-          continue;
-        }
-        if (reservedOnly) continue;
-        if (await runAppCallback(
-          () => adapter.hasPendingChange(o.collection, o.localId),
-        )) {
-          // Applying would drop an edit not pushed yet. Its rev stays old, so
-          // the next push meets this as a conflict and resolve decides.
-          held++;
-          continue;
-        }
-        revs[r.id] = r.rev;
-        changes.add(
-          IncomingChange(
-            collection: o.collection,
-            id: o.localId,
-            body: o.deleted ? null : o.body,
-            deleted: o.deleted,
-            modifiedMs: o.modifiedMs,
-            schema: o.schema,
-            writerDeviceId: o.writerDeviceId,
-          ),
-        );
-      }
-      if (changes.isNotEmpty) {
-        await runAppCallback(() => adapter.applyRemote(changes));
-      }
-      if (revs.isNotEmpty) await _state.setRevs(revs);
-      if (membersChanged) await _persistPool();
-      pulled += changes.length;
-      after = parkedAt ?? page.cursor;
-      if (!reservedOnly) await _state.setCursor(after);
-      if (parkedAt != null || !page.more) break;
-    }
-    return (pulled: pulled, held: held, unreadable: unreadable, forks: forks);
-  }
-
-  /// Checks the writer head [o] names against this device's verified chain. A
-  /// head past this chain is read after a fetch: the server may simply be
-  /// ahead of a stale device. Only a head the chain still does not reach, or
-  /// one that differs at its sequence, is a fork.
-  Future<ForkEvidence?> _forkOf(
-    _Pool p,
-    String recordId,
-    OpenedRecord o,
-  ) async {
-    final w = o.writerHead;
-    if (p.chain.holds(w)) return null;
-    return ForkEvidence(
-      recordId: recordId,
-      writerDeviceId: o.writerDeviceId,
-      writerSeq: w.seq,
-      writerHash: w.hash,
-      ourHash: p.chain.hashAt(w.seq),
-    );
-  }
 }
 
 Map<String, Object?> _forkJson(ForkEvidence f) => {
@@ -3289,50 +2539,3 @@ ForkEvidence _forkFromJson(Map<String, Object?> j) => ForkEvidence(
   writerHash: unb64u(j['writerHash']! as String),
   ourHash: j['ourHash'] == null ? null : unb64u(j['ourHash']! as String),
 );
-
-/// Checks a push answer against the writes sent with it. The server assigns
-/// each accepted write its base rev plus one, and it accepts only ids that
-/// were sent. An answer that breaks either rule is refused before any rev or
-/// pushed mark is stored.
-void _checkAccepted(Map<String, int> baseRevs, List<Accepted> accepted) {
-  for (final a in accepted) {
-    final base = baseRevs[a.id];
-    if (base == null || a.rev != base + 1) {
-      throw const IntegrityException(
-        'The server accepted a write that was not sent, or at a rev it cannot have.',
-      );
-    }
-  }
-}
-
-/// Whether [data] is sealed under an epoch the verified chain carries that this
-/// device holds no key for yet. Epochs below the held keys were dropped on
-/// purpose, so they are not waited for.
-bool _awaitsWrap(_Pool p, Uint8List data) {
-  final e = peekEpoch(data);
-  return e != null &&
-      e > p.keys.lowestEpoch &&
-      e <= p.chain.currentEpoch &&
-      !p.keys.epochs.containsKey(e);
-}
-
-/// A page that says more must move the cursor forward. Without that a server
-/// that repeats one cursor would keep a sync going forever.
-void _checkCursor(int from, PullResult page) {
-  if (page.cursor < from || (page.more && page.cursor == from)) {
-    throw const IntegrityException(
-      'The server did not move the pull cursor forward.',
-    );
-  }
-}
-
-/// The record a conflict answer names must be one this device sent.
-T _sent<T>(Map<String, T> sent, String id) {
-  final v = sent[id];
-  if (v == null) {
-    throw const IntegrityException(
-      'The server named a record that was not sent.',
-    );
-  }
-  return v;
-}
