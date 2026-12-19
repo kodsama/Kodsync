@@ -216,7 +216,7 @@ Future<_Pair> _paired({
     archive: archiveA,
   );
   await a.open();
-  await a.createPool(mode: PoolMode.folder, folder: folderDescriptor(folder));
+  await a.createPool(routes: [PoolRoute.folder(folderDescriptor(folder))]);
   final b = _device('BAAAAAAAAAAAAAAAAAAAAA', 2, join: joinerStore ?? folder);
   await b.open();
   final adA = MemoryAdapter(resolver: resolverA);
@@ -364,10 +364,7 @@ void main() {
         archive: archive,
       );
       await a.open();
-      await a.createPool(
-        mode: PoolMode.folder,
-        folder: folderDescriptor(folder),
-      );
+      await a.createPool(routes: [PoolRoute.folder(folderDescriptor(folder))]);
       final ad = MemoryAdapter();
       ad.put('notes', 'n1', 'v1', modifiedMs: 1);
       await a.sync(ad);

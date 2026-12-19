@@ -65,7 +65,7 @@ void main() {
     'a peer segment that does not parse is refused and the sync goes on',
     () async {
       final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
-      await a.sync.createPool(mode: PoolMode.peer);
+      await a.sync.createPool(routes: const [PoolRoute.peers()]);
       final archiveB = _TruncArchive(MemoryFeedArchive());
       final b = await TestDevice.create(
         env,
@@ -111,7 +111,7 @@ void main() {
     'a peer pool syncs over loopback and the server holds nothing',
     () async {
       final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
-      await a.sync.createPool(mode: PoolMode.peer);
+      await a.sync.createPool(routes: const [PoolRoute.peers()]);
       final b = await TestDevice.create(
         env,
         'B',

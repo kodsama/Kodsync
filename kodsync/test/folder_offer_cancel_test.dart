@@ -18,7 +18,7 @@ void main() {
     folder = MemoryFolderStore();
     a = folderDevice('A', 1);
     await a.open();
-    await a.createPool(mode: PoolMode.folder, folder: folderDescriptor(folder));
+    await a.createPool(routes: [PoolRoute.folder(folderDescriptor(folder))]);
     b = folderDevice('B', 2, folder: folder);
     await b.open();
   });

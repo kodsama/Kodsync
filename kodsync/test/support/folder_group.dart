@@ -273,8 +273,7 @@ Future<FolderGroup> folderGroup(
   );
   await owner.open();
   final kit = await owner.createPool(
-    mode: PoolMode.folder,
-    folder: folderDescriptor(store),
+    routes: [PoolRoute.folder(folderDescriptor(store))],
   );
   final devices = [owner];
   final adapters = [MemoryAdapter()];

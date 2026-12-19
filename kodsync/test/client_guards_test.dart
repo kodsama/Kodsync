@@ -34,17 +34,14 @@ void main() {
     test('a folder pool refuses a server or an entitlement', () async {
       await expectLater(
         d.sync.createPool(
-          mode: PoolMode.folder,
-          folder: folderDescriptor(MemoryFolderStore()),
-          server: Uri.parse('https://other.test'),
+          routes: [PoolRoute.folder(folderDescriptor(MemoryFolderStore()))],
         ),
         throwsArgumentError,
       );
       await expectLater(
         d.sync.createPool(
-          mode: PoolMode.folder,
-          folder: folderDescriptor(MemoryFolderStore()),
           entitlement: (id, origin) async => 'x',
+          routes: [PoolRoute.folder(folderDescriptor(MemoryFolderStore()))],
         ),
         throwsArgumentError,
       );
@@ -53,13 +50,10 @@ void main() {
 
     test('a folder pool needs a folder, a hosted pool refuses one', () async {
       await expectLater(
-        d.sync.createPool(mode: PoolMode.folder),
+        d.sync.createPool(routes: const [PoolRoute.folder({})]),
         throwsArgumentError,
       );
-      await expectLater(
-        d.sync.createPool(folder: folderDescriptor(MemoryFolderStore())),
-        throwsArgumentError,
-      );
+      await expectLater(d.sync.createPool(), throwsArgumentError);
       expect(d.sync.pool, isNull);
     });
 
@@ -161,7 +155,11 @@ void main() {
     test('a peer recovery needs the device folder', () async {
       Matcher needsFolder() => throwsA(isA<FolderRequiredException>());
       await expectLater(
-        b.sync.recover(poolId: kit.poolId, words: kit.wordsText, peer: true),
+        b.sync.recover(
+          poolId: kit.poolId,
+          words: kit.wordsText,
+          route: const PoolRoute.peers(),
+        ),
         needsFolder(),
       );
       await expectLater(
@@ -169,7 +167,7 @@ void main() {
           poolId: kit.poolId,
           words: kit.wordsText,
           adapter: b.adapter,
-          peer: true,
+          route: const PoolRoute.peers(),
         ),
         needsFolder(),
       );
@@ -226,8 +224,7 @@ void main() {
         deviceFolder: replicaOf(),
       );
       await d.sync.createPool(
-        mode: PoolMode.folder,
-        folder: folderDescriptor(MemoryFolderStore()),
+        routes: [PoolRoute.folder(folderDescriptor(MemoryFolderStore()))],
       );
       final restarted = Kodsync(
         config: SyncConfig(

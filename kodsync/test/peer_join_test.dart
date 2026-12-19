@@ -93,7 +93,7 @@ void main() {
     env = Env(Uri.parse('https://sync.test'), fake.client);
     storeA = _store();
     a = await _peer(env, 'A', store: storeA);
-    await a.sync.createPool(mode: PoolMode.peer);
+    await a.sync.createPool(routes: const [PoolRoute.peers()]);
   });
 
   group('a peer pool join', () {
@@ -163,7 +163,7 @@ void main() {
       );
       // The new device listens no more, so the old QR reaches nobody.
       final c = await _peer(env, 'C');
-      await c.sync.createPool(mode: PoolMode.peer);
+      await c.sync.createPool(routes: const [PoolRoute.peers()]);
       await expectLater(
         c.sync.readOffer(offer.qrText),
         throwsA(isA<KodsyncException>()),
@@ -241,7 +241,7 @@ void main() {
           clock: clock.call,
           sleep: _yield,
         );
-        await owner.sync.createPool(mode: PoolMode.peer);
+        await owner.sync.createPool(routes: const [PoolRoute.peers()]);
         final b = await _peer(env, 'B', sleep: _yield);
 
         // Admitted after the digits, but the new device never accepts.

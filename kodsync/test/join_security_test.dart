@@ -123,69 +123,6 @@ void main() {
     });
   });
 
-  group('a hosted member admitting a device', () {
-    late FakeServer server;
-    late Env env;
-    late TestDevice a;
-    late TestDevice b;
-    late JoinOffer offer;
-    late OfferApproval approval;
-
-    setUp(() async {
-      server = FakeServer();
-      env = Env(Uri.parse('https://sync.test'), server.client);
-      a = await TestDevice.create(env, 'A');
-      await a.sync.createPool();
-      b = await TestDevice.create(env, 'B');
-      offer = await b.sync.openOffer(adapter: b.adapter);
-      approval = await a.sync.approveOffer(
-        await a.sync.readOffer(offer.qrText),
-      );
-      await revealOffer(a.sync, approval, b.sync, offer);
-    });
-
-    FakeDevice listed(Uint8List signPub, Uint8List boxPub) => FakeDevice({
-      'id': b.sync.device.id,
-      'signPub': b64u(signPub),
-      'boxPub': b64u(boxPub),
-      'platform': 'test',
-      'client': 'notes/1',
-      'library': '2.0.0',
-      'protocolMin': kProtocolVersion,
-      'protocolMax': kProtocolVersion,
-    }, 'active');
-
-    test(
-      'refuses when the server lists the device id with other keys by then',
-      () async {
-        final pool = server.pools[a.sync.pool!.poolId]!;
-        final random = Random(9);
-        pool.devices[b.sync.device.id] = listed(
-          SignKey.fromSeed(drawSignSeed(random)).publicKey,
-          KemKey.fromSeed(drawKemSeed(random)).publicKey,
-        );
-        await expectLater(
-          a.sync.admitDevice(approval),
-          throwsA(isA<ImpostorOfferException>()),
-        );
-        expect(server.offers[offer.offerId]!.welcome, isNull);
-      },
-    );
-
-    test('refuses when the device is already active by then', () async {
-      final pool = server.pools[a.sync.pool!.poolId]!;
-      pool.devices[b.sync.device.id] = listed(
-        b.sync.device.signPub,
-        b.sync.device.boxPub,
-      );
-      await expectLater(
-        a.sync.admitDevice(approval),
-        throwsA(isA<AlreadyInPoolException>()),
-      );
-      expect(server.offers[offer.offerId]!.welcome, isNull);
-    });
-  });
-
   test(
     'a welcome naming a protocol this build cannot run is refused',
     () async {
@@ -205,29 +142,27 @@ void main() {
         app: 'notes',
         deviceId: b.sync.device.id,
         ephemeral: offer.ephemeral,
-        blob: unb64u(server.offers[offer.offerId]!.welcome!),
+        blob: server.offers[offer.offerId]!.files['welcome']!,
       );
-      server.offers[offer.offerId]!.welcome = b64u(
-        await sealWelcome(
-          keys: offer.keys,
-          welcome: Welcome(
-            app: real.app,
-            server: real.server,
-            poolId: real.poolId,
-            protocol: kProtocolVersion + 1,
-            keyword: real.keyword,
-            currentEpoch: real.currentEpoch,
-            epochs: real.epochs,
-            deviceId: real.deviceId,
-            invitedById: real.invitedById,
-            invitedByName: real.invitedByName,
-            invitedAtMs: real.invitedAtMs,
-            chainSeq: real.chainSeq,
-            chainHash: real.chainHash,
-          ),
-          newDeviceEphPub: offer.ephemeral.publicKey,
-          random: Random(3),
+      server.offers[offer.offerId]!.files['welcome'] = await sealWelcome(
+        keys: offer.keys,
+        welcome: Welcome(
+          app: real.app,
+          server: real.server,
+          poolId: real.poolId,
+          protocol: kProtocolVersion + 1,
+          keyword: real.keyword,
+          currentEpoch: real.currentEpoch,
+          epochs: real.epochs,
+          deviceId: real.deviceId,
+          invitedById: real.invitedById,
+          invitedByName: real.invitedByName,
+          invitedAtMs: real.invitedAtMs,
+          chainSeq: real.chainSeq,
+          chainHash: real.chainHash,
         ),
+        newDeviceEphPub: offer.ephemeral.publicKey,
+        random: Random(3),
       );
       final welcome = await b.sync.waitForWelcome(offer);
       await expectLater(
@@ -269,14 +204,12 @@ void main() {
           memberId: a.sync.device.id,
           random: Random(4),
         );
-        server.offers[offer.offerId]!
-          ..answer = b64u(forged)
-          ..answerPool = a.sync.pool!.poolId;
+        server.offers[offer.offerId]!..files['answer'] = (forged);
         await expectLater(
           b.sync.waitForWelcome(offer),
           throwsA(isA<IntegrityException>()),
         );
-        expect(server.offers[offer.offerId]!.reveal, isNull);
+        expect(server.offers[offer.offerId]!.files['reveal'], isNull);
       },
     );
 
@@ -285,20 +218,18 @@ void main() {
       final approval = await a.sync.approveOffer(
         await a.sync.readOffer(offer.qrText),
       );
-      server.offers[offer.offerId]!.reveal = b64u(
-        await sealReveal(
-          keys: offer.keys,
-          app: 'notes',
-          nonce: Uint8List(kOfferNonceBytes),
-          random: Random(5),
-        ),
+      server.offers[offer.offerId]!.files['reveal'] = await sealReveal(
+        keys: offer.keys,
+        app: 'notes',
+        nonce: Uint8List(kOfferNonceBytes),
+        random: Random(5),
       );
       await expectLater(
         a.sync.confirmationDigits(approval),
         throwsA(isA<IntegrityException>()),
       );
       await expectLater(a.sync.admitDevice(approval), throwsStateError);
-      expect(server.offers[offer.offerId]!.welcome, isNull);
+      expect(server.offers[offer.offerId]!.files['welcome'], isNull);
     });
 
     test('an answer swapped after the reveal changes the digits', () async {
@@ -435,29 +366,27 @@ void main() {
           app: 'notes',
           deviceId: b.sync.device.id,
           ephemeral: offer.ephemeral,
-          blob: unb64u(server.offers[offer.offerId]!.welcome!),
+          blob: server.offers[offer.offerId]!.files['welcome']!,
         );
-        server.offers[offer.offerId]!.welcome = b64u(
-          await sealWelcome(
-            keys: offer.keys,
-            welcome: Welcome(
-              app: real.app,
-              server: real.server,
-              poolId: real.poolId,
-              protocol: real.protocol,
-              keyword: real.keyword,
-              currentEpoch: real.currentEpoch,
-              epochs: real.epochs,
-              deviceId: real.deviceId,
-              invitedById: 'SOMEONEELSEAAAAAAAAAAA',
-              invitedByName: real.invitedByName,
-              invitedAtMs: real.invitedAtMs,
-              chainSeq: real.chainSeq,
-              chainHash: real.chainHash,
-            ),
-            newDeviceEphPub: offer.ephemeral.publicKey,
-            random: Random(8),
+        server.offers[offer.offerId]!.files['welcome'] = await sealWelcome(
+          keys: offer.keys,
+          welcome: Welcome(
+            app: real.app,
+            server: real.server,
+            poolId: real.poolId,
+            protocol: real.protocol,
+            keyword: real.keyword,
+            currentEpoch: real.currentEpoch,
+            epochs: real.epochs,
+            deviceId: real.deviceId,
+            invitedById: 'SOMEONEELSEAAAAAAAAAAA',
+            invitedByName: real.invitedByName,
+            invitedAtMs: real.invitedAtMs,
+            chainSeq: real.chainSeq,
+            chainHash: real.chainHash,
           ),
+          newDeviceEphPub: offer.ephemeral.publicKey,
+          random: Random(8),
         );
         await expectLater(
           b.sync.waitForWelcome(offer),

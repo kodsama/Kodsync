@@ -40,7 +40,7 @@ void main() {
         archive: MemoryFeedArchive(),
       ),
     );
-    await a.sync.createPool(mode: PoolMode.peer);
+    await a.sync.createPool(routes: const [PoolRoute.peers()]);
     _serve = await a.sync.servePeers(adapter: a.adapter, host: '127.0.0.1');
     addTearDown(() async {
       for (final s in _dialed) {

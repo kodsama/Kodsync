@@ -40,7 +40,7 @@ void main() {
     final folder = MemoryFolderStore();
     a = folderDevice('AAAAAAAAAAAAAAAAAAAAAA', 1);
     await a.open();
-    await a.createPool(mode: PoolMode.folder, folder: folderDescriptor(folder));
+    await a.createPool(routes: [PoolRoute.folder(folderDescriptor(folder))]);
     b = folderDevice('BAAAAAAAAAAAAAAAAAAAAA', 2, folder: folder);
     await b.open();
     adA = MemoryAdapter();

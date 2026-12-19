@@ -32,10 +32,20 @@ void main() {
 
     FakePool pool() => server.pools[poolId]!;
 
+    /// Blob [id]'s chunks as the server stores them, by index.
+    Map<int, Uint8List> chunks(String? id) => {
+      for (final e in pool().files.entries)
+        if (e.key.startsWith('blobs/$id/'))
+          int.parse(e.key.split('/').last.split('.').first): e.value.bytes,
+    };
+
+    void put(String id, int index, Uint8List bytes) =>
+        pool().files['blobs/$id/$index.chunk'] = (bytes: bytes, writtenMs: 0);
+
     test('a tampered chunk is refused', () async {
       final data = _file(kBlobChunkBytes);
       final ref = await a.sync.putBlob(data);
-      pool().blobs[ref.id]![0]![100] ^= 1;
+      chunks(ref.id)[0]![100] ^= 1;
       await expectLater(
         a.sync.getBlob(ref),
         throwsA(isA<IntegrityException>()),
@@ -45,10 +55,9 @@ void main() {
     test('a chunk moved to another index is refused', () async {
       final data = _file(2 * kBlobChunkBytes);
       final ref = await a.sync.putBlob(data);
-      final chunks = pool().blobs[ref.id]!;
-      final first = chunks[0]!;
-      chunks[0] = chunks[1]!;
-      chunks[1] = first;
+      final held = chunks(ref.id);
+      put(ref.id, 0, held[1]!);
+      put(ref.id, 1, held[0]!);
       await expectLater(
         a.sync.getBlob(ref),
         throwsA(isA<IntegrityException>()),
@@ -58,7 +67,7 @@ void main() {
     test('a truncated blob is refused', () async {
       final data = _file(2 * kBlobChunkBytes);
       final ref = await a.sync.putBlob(data);
-      pool().blobs[ref.id]!.remove(1);
+      pool().files.remove('blobs/${ref.id}/1.chunk');
       await expectLater(
         a.sync.getBlob(ref),
         throwsA(
@@ -73,7 +82,7 @@ void main() {
 
     test('a chunk stored at the wrong size is refused', () async {
       final ref = await a.sync.putBlob(_file(10));
-      pool().blobs[ref.id]![0] = Uint8List(kBlobSealedBytes - 1);
+      put(ref.id, 0, Uint8List(kBlobSealedBytes - 1));
       await expectLater(
         a.sync.getBlob(ref),
         throwsA(isA<IntegrityException>()),
@@ -131,8 +140,8 @@ void main() {
         final data = _file(3 * kBlobChunkBytes);
         final ref = await a.sync.putBlob(data, sensitivity: Sensitivity.high);
         expect(ref.chunks, 4);
-        expect(pool().blobs[ref.id]!.keys, [0, 1, 2, 3]);
-        for (final sealed in pool().blobs[ref.id]!.values) {
+        expect(chunks(ref.id).keys, [0, 1, 2, 3]);
+        for (final sealed in chunks(ref.id).values) {
           expect(sealed.length, kBlobSealedBytes);
         }
         expect(await a.sync.getBlob(ref), data);
@@ -149,7 +158,7 @@ void main() {
           sensitivity: Sensitivity.high,
         );
         expect(ref.chunks, 4);
-        expect(pool().blobs[ref.id]!.keys, [0, 1, 2, 3]);
+        expect(chunks(ref.id).keys, [0, 1, 2, 3]);
         expect(await a.sync.getBlob(ref), data);
       },
     );
@@ -163,7 +172,7 @@ void main() {
         server.intercept = (r) {
           if (r.method == 'PUT' && r.url.path.contains('/chunks/')) {
             puts++;
-            if (!failed && r.url.path.endsWith('/chunks/1')) {
+            if (!failed && r.url.path.endsWith('/1.chunk')) {
               failed = true;
               return http.Response('', 503);
             }
@@ -188,9 +197,7 @@ void main() {
         final data = _file(3 * kBlobChunkBytes);
         var failed = false;
         server.intercept = (r) {
-          if (r.method == 'PUT' &&
-              r.url.path.endsWith('/chunks/1') &&
-              !failed) {
+          if (r.method == 'PUT' && r.url.path.endsWith('/1.chunk') && !failed) {
             failed = true;
             return http.Response('', 503);
           }
@@ -220,9 +227,7 @@ void main() {
         final data = _file(3 * kBlobChunkBytes);
         var failed = false;
         server.intercept = (r) {
-          if (r.method == 'PUT' &&
-              r.url.path.endsWith('/chunks/1') &&
-              !failed) {
+          if (r.method == 'PUT' && r.url.path.endsWith('/1.chunk') && !failed) {
             failed = true;
             return http.Response('', 503);
           }
@@ -251,24 +256,24 @@ void main() {
       final data = _file(3 * kBlobChunkBytes);
       String? started;
       server.intercept = (r) {
-        if (r.method == 'PUT' && r.url.path.endsWith('/chunks/2')) {
+        if (r.method == 'PUT' && r.url.path.endsWith('/2.chunk')) {
           return http.Response('', 503);
         }
         return null;
       };
       await expectLater(
         a.sync.putBlob(data, onStart: (id) => started = id),
-        throwsA(isA<SyncApiException>()),
+        throwsA(isA<KodsyncException>()),
       );
       server.intercept = null;
       expect(started, isNotNull);
-      expect(pool().blobs[started], anyOf(isNull, isEmpty));
+      expect(chunks(started), isEmpty);
     });
 
     test('a streamed upload that fails deletes its chunks too', () async {
       String? started;
       server.intercept = (r) {
-        if (r.method == 'PUT' && r.url.path.endsWith('/chunks/1')) {
+        if (r.method == 'PUT' && r.url.path.endsWith('/1.chunk')) {
           return http.Response('', 400);
         }
         return null;
@@ -280,17 +285,17 @@ void main() {
           length: data.length,
           onStart: (id) => started = id,
         ),
-        throwsA(isA<SyncApiException>()),
+        throwsA(isA<KodsyncException>()),
       );
       server.intercept = null;
-      expect(pool().blobs[started], anyOf(isNull, isEmpty));
+      expect(chunks(started), isEmpty);
     });
 
     test('chunks left by a crash are freed by id', () async {
       String? started;
       server.intercept = (r) {
         if (r.method == 'DELETE') return http.Response('', 503);
-        if (r.method == 'PUT' && r.url.path.endsWith('/chunks/1')) {
+        if (r.method == 'PUT' && r.url.path.endsWith('/1.chunk')) {
           return http.Response('', 400);
         }
         return null;
@@ -298,12 +303,12 @@ void main() {
       final data = _file(2 * kBlobChunkBytes);
       await expectLater(
         a.sync.putBlob(data, onStart: (id) => started = id),
-        throwsA(isA<SyncApiException>()),
+        throwsA(isA<KodsyncException>()),
       );
       server.intercept = null;
-      expect(pool().blobs[started], isNotEmpty);
+      expect(chunks(started), isNotEmpty);
       await a.sync.deleteBlobId(started!);
-      expect(pool().blobs[started], anyOf(isNull, isEmpty));
+      expect(chunks(started), isEmpty);
     });
   });
 

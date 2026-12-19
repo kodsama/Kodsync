@@ -69,7 +69,7 @@ void main() {
   group('a peer pool with no server', () {
     test('a round runs and names the rendezvous as the failed route', () async {
       final a = await TestDevice.create(env, 'A', deviceFolder: _peerFolder());
-      await a.sync.createPool(mode: PoolMode.peer);
+      await a.sync.createPool(routes: const [PoolRoute.peers()]);
 
       final round = await a.sync.exchangePresences(['127.0.0.1:1']);
       expect(round.peers, isEmpty);
@@ -81,7 +81,7 @@ void main() {
 
     test('a device joins over the QR endpoint alone', () async {
       final a = await TestDevice.create(env, 'A', deviceFolder: _peerFolder());
-      await a.sync.createPool(mode: PoolMode.peer);
+      await a.sync.createPool(routes: const [PoolRoute.peers()]);
       final b = await TestDevice.create(
         env,
         'B',
@@ -103,7 +103,7 @@ void main() {
       aFolder = _peerFolder();
       bFolder = _peerFolder();
       a = await TestDevice.create(env, 'A', deviceFolder: aFolder);
-      await a.sync.createPool(mode: PoolMode.peer);
+      await a.sync.createPool(routes: const [PoolRoute.peers()]);
       b = await TestDevice.create(
         env,
         'B',

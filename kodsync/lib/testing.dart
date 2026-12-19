@@ -15,5 +15,5 @@ import 'kodsync.dart' show Kodsync;
 export 'src/codes.dart' show buildQrText;
 export 'src/config.dart' show MemorySecretStore, MemorySyncStateStore;
 export 'src/testing/fake_server.dart'
-    show FakeChainEntry, FakeDevice, FakeOffer, FakePool, FakeRec, FakeServer;
+    show FakeDevice, FakeFile, FakeOffer, FakePool, FakeServer;
 export 'src/testing/memory_adapter.dart' show MemoryAdapter, MemoryRow;

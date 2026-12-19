@@ -24,8 +24,9 @@ Future<({Kodsync a, Kodsync b, MemoryFolderStore folder})> _paired({
   final a = folderDevice('A', 1);
   await a.open();
   await a.createPool(
-    mode: PoolMode.folder,
-    folder: {...folderDescriptor(folder), ...?descriptor},
+    routes: [
+      PoolRoute.folder({...folderDescriptor(folder), ...?descriptor}),
+    ],
   );
   final b = folderDevice('B', 2, folder: folder);
   await b.open();
@@ -40,7 +41,6 @@ void main() {
       expect(offer.server, isNull);
 
       final preview = await a.readOffer(offer.qrText);
-      expect(preview.folder, isTrue);
       expect(preview.compatibility, Compatibility.ok);
 
       final approval = await a.approveOffer(preview);
@@ -120,10 +120,7 @@ void main() {
         openFolder: openTestFolder(MemoryFeedArchive()),
       );
       await a.open();
-      await a.createPool(
-        mode: PoolMode.folder,
-        folder: folderDescriptor(folder),
-      );
+      await a.createPool(routes: [PoolRoute.folder(folderDescriptor(folder))]);
       final b = folderDevice('B', 2, folder: folder);
       await b.open();
       final offer = await b.openOffer(adapter: MemoryAdapter());

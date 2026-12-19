@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
@@ -14,8 +15,6 @@ OfferPreview _with(OfferPreview p, Compatibility c) => OfferPreview(
   hello: p.hello,
   helloBlob: p.helloBlob,
   keys: p.keys,
-  offerServer: p.offerServer,
-  folder: false,
   currentPoolKeyword: p.currentPoolKeyword,
   currentPoolIsThisPool: p.currentPoolIsThisPool,
   compatibility: c,
@@ -56,7 +55,7 @@ void main() {
   group('approveOffer refuses before touching the server', () {
     Future<void> refused(Compatibility c, Matcher m) async {
       await expectLater(a.sync.approveOffer(_with(preview, c)), throwsA(m));
-      expect(server.offers[offer.offerId]!.welcome, isNull);
+      expect(server.offers[offer.offerId]!.files['welcome'], isNull);
     }
 
     test(
@@ -122,7 +121,7 @@ void main() {
         archive: MemoryFeedArchive(),
       ),
     );
-    await member.sync.createPool(mode: PoolMode.peer);
+    await member.sync.createPool(routes: const [PoolRoute.peers()]);
     // The rendezvous only helps find the device; the person needs to hear
     // that the device is out of reach, whatever the server said.
     await expectLater(
@@ -157,7 +156,7 @@ void main() {
       server.intercept = (r) =>
           _isPostWelcome(r) ? _err(409, code, extra) : null;
       await expectLater(a.sync.admitDevice(approval), throwsA(m));
-      expect(server.offers[offer.offerId]!.welcome, isNull);
+      expect(server.offers[offer.offerId]!.files['welcome'], isNull);
     }
 
     test(
@@ -196,7 +195,7 @@ void main() {
       };
       await a.sync.admitDevice(approval);
       expect(posts, 2);
-      expect(server.offers[offer.offerId]!.welcome, isNotNull);
+      expect(server.offers[offer.offerId]!.files['welcome'], isNotNull);
     });
 
     test('a second epoch_conflict is surfaced', () async {
@@ -264,12 +263,8 @@ void main() {
     test('a hello sealed for another offer is an invalid code', () async {
       final other = await TestDevice.create(env, 'C');
       final o2 = await other.sync.openOffer(adapter: other.adapter);
-      final old = server.offers[offer.offerId]!;
-      server.offers[offer.offerId] = FakeOffer(
-        old.app,
-        server.offers[o2.offerId]!.hello,
-        old.owner,
-      );
+      server.offers[offer.offerId]!.files['hello'] =
+          server.offers[o2.offerId]!.files['hello']!;
       await expectLater(
         a.sync.readOffer(offer.qrText),
         throwsA(isA<InvalidCodeException>()),
@@ -277,8 +272,7 @@ void main() {
     });
 
     test('a malformed hello is an invalid code', () async {
-      final old = server.offers[offer.offerId]!;
-      server.offers[offer.offerId] = FakeOffer(old.app, 'AAAA', old.owner);
+      server.offers[offer.offerId]!.files['hello'] = Uint8List(3);
       await expectLater(
         a.sync.readOffer(offer.qrText),
         throwsA(isA<InvalidCodeException>()),

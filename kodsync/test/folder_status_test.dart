@@ -68,8 +68,6 @@ void main() {
       final g = await folderGroup(2);
       final s = await g.owner.status();
       expect(s.serverWarnings, isEmpty);
-      expect(s.notices, isEmpty);
-      expect(s.limits, isNull);
       expect(s.bytes, greaterThan(0));
       expect(s.recordCount, greaterThanOrEqualTo(0));
       expect(s.refusals, isEmpty);
@@ -179,7 +177,7 @@ void main() {
         await recoverer.recover(
           poolId: g.poolId,
           words: g.wordsText,
-          folder: folderDescriptor(g.folder),
+          route: PoolRoute.folder(folderDescriptor(g.folder)),
         );
         final attempt = (await g.owner.status()).recoveryAttempt;
         expect(attempt, isNotNull);

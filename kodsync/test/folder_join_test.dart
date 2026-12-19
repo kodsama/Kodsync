@@ -42,10 +42,7 @@ Kodsync _device(
 
 Future<Kodsync> _createPool(Kodsync device, FolderStore store) async {
   await device.open();
-  await device.createPool(
-    mode: PoolMode.folder,
-    folder: folderDescriptor(store),
-  );
+  await device.createPool(routes: [PoolRoute.folder(folderDescriptor(store))]);
   return device;
 }
 
@@ -342,7 +339,6 @@ void main() {
             chainHash: Uint8List(64),
             folder: w.folder,
           ),
-          server: inc.server,
           replacesPoolKeyword: inc.replacesPoolKeyword,
           compatibility: inc.compatibility,
           digits: inc.digits,
@@ -393,7 +389,6 @@ void main() {
             chainHash: w.chainHash,
             folder: w.folder,
           ),
-          server: inc.server,
           replacesPoolKeyword: inc.replacesPoolKeyword,
           compatibility: inc.compatibility,
           digits: inc.digits,

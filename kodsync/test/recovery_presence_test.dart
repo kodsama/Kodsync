@@ -24,7 +24,7 @@ void main() {
       'A',
       deviceFolder: FolderMode(store: store, archive: MemoryFeedArchive()),
     );
-    final kit = await a.sync.createPool(mode: PoolMode.peer);
+    final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
     final serve = await a.sync.servePeers(
       adapter: a.adapter,
       host: '127.0.0.1',
@@ -63,7 +63,7 @@ void main() {
       'A',
       deviceFolder: FolderMode(store: store, archive: MemoryFeedArchive()),
     );
-    final kit = await a.sync.createPool(mode: PoolMode.peer);
+    final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
     final again = folderDevice(
       'A',
       3,

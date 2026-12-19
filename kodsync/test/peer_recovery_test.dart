@@ -116,7 +116,7 @@ void main() {
   group('a peer pool recovery topic', () {
     test('a kit holder finds the members without the naming key', () async {
       final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
-      final kit = await a.sync.createPool(mode: PoolMode.peer);
+      final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
       await a.sync.exchangePresences(['127.0.0.1:4000']);
 
       final found = await a.sync.recoveryPeerEndpoints(
@@ -129,11 +129,13 @@ void main() {
 
     test('words of another pool find no member', () async {
       final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
-      await a.sync.createPool(mode: PoolMode.peer);
+      await a.sync.createPool(routes: const [PoolRoute.peers()]);
       await a.sync.exchangePresences(['127.0.0.1:4000']);
 
       final other = await TestDevice.create(env, 'O', deviceFolder: _folder());
-      final otherKit = await other.sync.createPool(mode: PoolMode.peer);
+      final otherKit = await other.sync.createPool(
+        routes: const [PoolRoute.peers()],
+      );
       final found = await a.sync.recoveryPeerEndpoints(
         poolId: otherKit.poolId,
         words: otherKit.words.join(" "),
@@ -146,7 +148,7 @@ void main() {
     test('a presence sealed under the kit id whose package does not open is '
         'skipped for the next one', () async {
       final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
-      final kit = await a.sync.createPool(mode: PoolMode.peer);
+      final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
       final poolId = normalizePoolId(kit.poolId)!;
       final kitId = await kitIdOf(await decodeBip39(kit.words.join(' ')));
       final topic = await recoveryTopic(
@@ -185,9 +187,9 @@ void main() {
       'a member of another pool is refused for the words of this one',
       () async {
         final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
-        final kitA = await a.sync.createPool(mode: PoolMode.peer);
+        final kitA = await a.sync.createPool(routes: const [PoolRoute.peers()]);
         final x = await TestDevice.create(env, 'X', deviceFolder: _folder());
-        await x.sync.createPool(mode: PoolMode.peer);
+        await x.sync.createPool(routes: const [PoolRoute.peers()]);
         final serveX = await x.sync.servePeers(
           adapter: x.adapter,
           host: '127.0.0.1',
@@ -233,7 +235,7 @@ void main() {
 
     test('a joiner with the words takes the pool snapshot', () async {
       final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
-      final kit = await a.sync.createPool(mode: PoolMode.peer);
+      final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
       final serve = await a.sync.servePeers(
         adapter: a.adapter,
         host: '127.0.0.1',
@@ -255,7 +257,7 @@ void main() {
 
     test('a snapshot over the joiner byte budget is refused', () async {
       final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
-      final kit = await a.sync.createPool(mode: PoolMode.peer);
+      final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
       final serve = await a.sync.servePeers(
         adapter: a.adapter,
         host: '127.0.0.1',
@@ -280,7 +282,7 @@ void main() {
       'a kit-key session before the complete takes no epoch wraps',
       () async {
         final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
-        final kit = await a.sync.createPool(mode: PoolMode.peer);
+        final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
         final serve = await a.sync.servePeers(
           adapter: a.adapter,
           host: '127.0.0.1',
@@ -304,7 +306,7 @@ void main() {
 
     test('a joiner without the kit key is refused at the handshake', () async {
       final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
-      await a.sync.createPool(mode: PoolMode.peer);
+      await a.sync.createPool(routes: const [PoolRoute.peers()]);
       final serve = await a.sync.servePeers(
         adapter: a.adapter,
         host: '127.0.0.1',
@@ -390,7 +392,7 @@ void main() {
       if (serverDown) {
         fake.intercept = (_) => http.Response('', 503);
       }
-      final kit = await a.sync.createPool(mode: PoolMode.peer);
+      final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
       fake.intercept = null;
       final serve = await a.sync.servePeers(
         adapter: a.adapter,
@@ -407,8 +409,7 @@ void main() {
       final attempt = await b.sync.recover(
         poolId: kit.poolId,
         words: words,
-        server: waitEnv.server,
-        peer: true,
+        route: const PoolRoute.peers(),
       );
       // The member first sees the start now, on its own clock.
       await a.sync.sync(a.adapter);
@@ -464,8 +465,7 @@ void main() {
         poolId: r.kit.poolId,
         words: r.words,
         adapter: r.b.adapter,
-        server: waitEnv.server,
-        peer: true,
+        route: const PoolRoute.peers(),
       );
     }
 
@@ -570,7 +570,7 @@ void main() {
           archive: MemoryFeedArchive(),
         ),
       );
-      final kit = await a.sync.createPool(mode: PoolMode.peer);
+      final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
       final serve = await a.sync.servePeers(
         adapter: a.adapter,
         host: '127.0.0.1',
@@ -581,8 +581,7 @@ void main() {
       await b.sync.recover(
         poolId: kit.poolId,
         words: kit.words.join(' '),
-        server: waitEnv.server,
-        peer: true,
+        route: const PoolRoute.peers(),
       );
       // The joiner's start is now in the member's folder. The complete is
       // signed by the kit and pushed beside it, with no countersign.

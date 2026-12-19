@@ -30,7 +30,7 @@ void main() {
         archive: MemoryFeedArchive(),
       ),
     );
-    await a.sync.createPool(mode: PoolMode.peer);
+    await a.sync.createPool(routes: const [PoolRoute.peers()]);
   });
 
   test(

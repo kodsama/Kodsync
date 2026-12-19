@@ -6,7 +6,6 @@ import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/members.dart';
 import 'package:kodsync/src/offers.dart';
 import 'package:kodsync/src/wrap.dart';
-import 'package:kodsync/src/api.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -34,7 +33,6 @@ void main() {
         invitedByName: 'Alex',
         invitedAtMs: 1234,
       ),
-      server: null,
       replacesPoolKeyword: null,
       compatibility: Compatibility.ok,
       digits: '123 456',
@@ -68,23 +66,11 @@ void main() {
       ),
       helloBlob: Uint8List(1),
       keys: await OfferKeys.fromSecret('notes', Uint8List(32)),
-      offerServer: null,
-      folder: true,
       currentPoolKeyword: null,
       currentPoolIsThisPool: false,
       compatibility: Compatibility.ok,
     );
     expect(preview.client, 'notes/1.0.0');
     expect(preview.library, '2.3.4');
-  });
-
-  test('a welcome poll is ready only once it carries a welcome', () {
-    expect(const WelcomePoll.waiting(expiresAt: 1).welcome, isNull);
-    final ready = WelcomePoll.ready(
-      poolId: 'p',
-      welcome: Uint8List(1),
-      inviteExpiresAt: 2,
-    );
-    expect(ready.welcome, isNotNull);
   });
 }

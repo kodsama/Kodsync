@@ -159,7 +159,7 @@ void main() {
     fake = FakeServer()..relay = true;
     env = Env(relay.url, fake.client);
     a = await TestDevice.create(env, 'A', deviceFolder: _folder());
-    await a.sync.createPool(mode: PoolMode.peer);
+    await a.sync.createPool(routes: const [PoolRoute.peers()]);
     b = await TestDevice.create(
       env,
       'B',
@@ -363,7 +363,7 @@ void main() {
           final fake = FakeServer()..relay = true;
           final env = Env(relay.url, fake.client);
           final (a, b) = await _orderedPair(env, aIsClient: aIsClient);
-          await a.sync.createPool(mode: PoolMode.peer);
+          await a.sync.createPool(routes: const [PoolRoute.peers()]);
           await pairDevices(a, b);
           final c = await TestDevice.create(
             env,
@@ -413,7 +413,7 @@ void main() {
         final fake = FakeServer()..relay = true;
         final env = Env(relay.url, fake.client);
         final (a, b) = await _orderedPair(env, aIsClient: false);
-        await a.sync.createPool(mode: PoolMode.peer);
+        await a.sync.createPool(routes: const [PoolRoute.peers()]);
         await pairDevices(a, b);
         final c = await TestDevice.create(
           env,

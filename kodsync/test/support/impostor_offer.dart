@@ -43,10 +43,10 @@ Future<String> postImpostorOffer({
     createdAtMs: 1,
     commit: await offerCommit(randomBytes(random, kOfferNonceBytes)),
   );
-  await SyncApi(server, client: client).putOffer(
+  await SyncApi(server, client: client).putOfferFile(
     keys.offerId,
-    app: app,
-    hello: await sealHello(keys: keys, hello: hello, random: random),
+    'hello',
+    await sealHello(keys: keys, hello: hello, random: random),
     owner: b64u(randomBytes(random, kKeyBytes)),
   );
   return buildQrText(app: app, secret: secret, defaultServer: server);

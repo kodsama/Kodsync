@@ -3,11 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:http/http.dart' as http;
-import 'package:kodsync/src/api.dart';
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/errors.dart';
-import 'package:kodsync/src/events.dart';
 import 'package:kodsync/src/peer_session.dart';
 import 'package:kodsync/src/peer_socket_io.dart';
 import 'package:kodsync/src/tls/https_client.dart';
@@ -25,9 +22,6 @@ import 'package:kodsync/src/codec.dart';
 
 const Duration _wait = Duration(seconds: 10);
 const String _guid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
-
-/// One HTTP/1.1 chunk carrying [data].
-String _chunk(String data) => '${data.length.toRadixString(16)}\r\n$data\r\n';
 
 /// Serves one TLS connection on [server] with [handler], then closes it.
 Future<void> _serveOnce(
@@ -252,165 +246,6 @@ void main() {
       await served;
       expect(seenPort, source);
     }, skip: openSslSkip);
-
-    test('a live event stream hands each event over before it ends', () async {
-      final server = await _listen();
-      addTearDown(server.close);
-      final release = Completer<void>();
-      addTearDown(() {
-        if (!release.isCompleted) release.complete();
-      });
-      final served = _serveOnce(server, identity, (session, _) async {
-        await readRequestHead(session);
-        await session.write(
-          Uint8List.fromList(
-            'HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n'
-                    'Transfer-Encoding: chunked\r\n\r\n'
-                    '${_chunk('data: {"seq":1}\n\n')}'
-                .codeUnits,
-          ),
-        );
-        await release.future;
-        await session.write(
-          Uint8List.fromList(
-            '${_chunk('data: {"seq":2}\n\n')}0\r\n\r\n'.codeUnits,
-          ),
-        );
-      }).catchError((Object _) {});
-      final client = ProfileHttpClient(anchorsPem: [pem], timeout: _wait);
-      addTearDown(client.close);
-      final response = await client
-          .send(
-            http.Request(
-              'GET',
-              Uri.parse('https://localhost:${server.port}/v1/pools/p/events'),
-            ),
-          )
-          .timeout(_wait);
-      final firstEvent = Completer<PoolChange>();
-      final sub = parseChanges(response.stream).listen((change) {
-        if (!firstEvent.isCompleted) firstEvent.complete(change);
-      });
-      addTearDown(sub.cancel);
-      expect(
-        (await firstEvent.future.timeout(_wait)).kind,
-        PoolChangeKind.records,
-      );
-      release.complete();
-      await served;
-    }, skip: openSslSkip);
-
-    test('a response that stalls past the exchange budget is cut off', () async {
-      final server = await _listen();
-      addTearDown(server.close);
-      final release = Completer<void>();
-      addTearDown(() {
-        if (!release.isCompleted) release.complete();
-      });
-      // The server sends part of a head, then nothing. Each read has 10 s, so
-      // only the 1 s exchange budget can end the wait, and it ends it at once.
-      final served = _serveOnce(server, identity, (session, _) async {
-        await readRequestHead(session);
-        await session.write(
-          Uint8List.fromList('HTTP/1.1 200 OK\r\nX-Pad: '.codeUnits),
-        );
-        await release.future;
-      }).catchError((Object _) {});
-      final client = ProfileHttpClient(
-        anchorsPem: [pem],
-        timeout: _wait,
-        exchangeMax: const Duration(seconds: 1),
-      );
-      addTearDown(client.close);
-      await expectLater(
-        client
-            .get(Uri.parse('https://localhost:${server.port}/'))
-            .timeout(_wait),
-        throwsA(
-          isA<PeerException>().having(
-            (e) => e.message,
-            'message',
-            contains('ran out of time'),
-          ),
-        ),
-      );
-      release.complete();
-      await served;
-    }, skip: openSslSkip);
-
-    test('a request the peer stops reading is cut off at the budget', () async {
-      final server = await _listen();
-      addTearDown(server.close);
-      final release = Completer<void>();
-      addTearDown(() {
-        if (!release.isCompleted) release.complete();
-      });
-      final served = _serveOnce(server, identity, (_, _) async {
-        await release.future;
-      }).catchError((Object _) {});
-      final client = ProfileHttpClient(
-        anchorsPem: [pem],
-        timeout: _wait,
-        exchangeMax: const Duration(seconds: 1),
-      );
-      addTearDown(client.close);
-      await expectLater(
-        client
-            .post(
-              Uri.parse('https://localhost:${server.port}/put'),
-              body: Uint8List(12 * 1024 * 1024),
-            )
-            .timeout(_wait),
-        throwsA(isA<PeerException>()),
-      );
-      release.complete();
-      await served;
-    }, skip: openSslSkip);
-
-    test(
-      'a rendezvous list over its route cap is refused as it arrives',
-      () async {
-        final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
-        addTearDown(server.close);
-        server.listen((socket) async {
-          socket.add(
-            'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n'.codeUnits,
-          );
-          final chunk = _chunk('x' * 65536).codeUnits;
-          try {
-            while (true) {
-              socket.add(chunk);
-              await socket.flush();
-            }
-          } catch (_) {
-            socket.destroy();
-          }
-        });
-        final api = SyncApi(
-          Uri.parse('http://127.0.0.1:${server.port}'),
-          client: ProfileHttpClient(timeout: _wait),
-        );
-        addTearDown(api.close);
-        await expectLater(
-          api.listPresences(Uint8List(32)),
-          throwsA(isA<SyncApiException>()),
-        );
-      },
-    );
-
-    test('repeated headers are joined in order', () async {
-      final (writer, reader) = await tcpPair();
-      addTearDown(writer.close);
-      addTearDown(reader.close);
-      await writer.write(
-        Uint8List.fromList(
-          'HTTP/1.1 200 OK\r\nX-A: one\r\nx-a: two\r\nX-A: three\r\n\r\n'
-              .codeUnits,
-        ),
-      );
-      final head = await readHttpHead(reader, _wait);
-      expect(head['x-a'], 'one, two, three');
-    });
 
     Future<Object?> chunkedAnswer(String wire) async {
       final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);

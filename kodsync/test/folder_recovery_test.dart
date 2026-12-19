@@ -74,7 +74,7 @@ void main() {
         await r.recover(
           poolId: g.poolId,
           words: g.wordsText,
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         );
         await _memberCountersigns(g, clock);
 
@@ -83,7 +83,7 @@ void main() {
           poolId: g.poolId,
           words: g.wordsText,
           adapter: adapter,
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         );
         expect(r.pool, isNotNull);
         final report = await r.sync(adapter);
@@ -99,7 +99,7 @@ void main() {
         await r.recover(
           poolId: g.poolId,
           words: g.wordsText,
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         );
         await g.devices[0].vetoRecovery(r.device.id);
         await g.devices[0].removeDevice(g.devices[1].device.id);
@@ -120,7 +120,7 @@ void main() {
         await r.recover(
           poolId: g.poolId,
           words: g.wordsText,
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         );
         await _memberCountersigns(g, clock);
         final adapter = MemoryAdapter();
@@ -128,7 +128,7 @@ void main() {
           poolId: g.poolId,
           words: g.wordsText,
           adapter: adapter,
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         );
         final fresh = await r.pendingRecoveryKit();
         expect(fresh, isNotNull);
@@ -141,7 +141,7 @@ void main() {
           again.recover(
             poolId: g.poolId,
             words: g.wordsText,
-            folder: _folderOf(g),
+            route: PoolRoute.folder(_folderOf(g)),
           ),
           throwsA(isA<KodsyncException>()),
         );
@@ -153,7 +153,7 @@ void main() {
         final attempt = await again.recover(
           poolId: g.poolId,
           words: fresh.wordsText,
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         );
         expect(attempt.deviceId, again.device.id);
       },
@@ -165,7 +165,7 @@ void main() {
       await r.recover(
         poolId: g.poolId,
         words: g.wordsText,
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
       await g.devices[1].sync(g.adapters[1]);
       clock.ms += const Duration(hours: 71).inMilliseconds;
@@ -175,7 +175,7 @@ void main() {
           poolId: g.poolId,
           words: g.wordsText,
           adapter: MemoryAdapter(),
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         ),
         throwsA(isA<KodsyncException>()),
       );
@@ -186,7 +186,7 @@ void main() {
         poolId: g.poolId,
         words: g.wordsText,
         adapter: MemoryAdapter(),
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
       expect(r.pool, isNotNull);
     });
@@ -199,7 +199,7 @@ void main() {
         await r.recover(
           poolId: g.poolId,
           words: g.wordsText,
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         );
         final startName = g.folder.files.keys.singleWhere(
           (k) => k.startsWith('recover/') && k.endsWith('.start'),
@@ -217,7 +217,7 @@ void main() {
           poolId: g.poolId,
           words: g.wordsText,
           adapter: adapter,
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         );
         expect(r.pool, isNotNull);
       },
@@ -229,7 +229,7 @@ void main() {
       await r.recover(
         poolId: g.poolId,
         words: g.wordsText,
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
       await _memberCountersigns(g, clock);
       final withheld = g.folder.files.keys
@@ -243,7 +243,7 @@ void main() {
           poolId: g.poolId,
           words: g.wordsText,
           adapter: MemoryAdapter(),
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         ),
         throwsA(isA<IntegrityException>()),
       );
@@ -269,7 +269,7 @@ void main() {
       await r.recover(
         poolId: g.poolId,
         words: g.wordsText,
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
       await g.devices[1].sync(g.adapters[1]);
       final attests = _attests(g);
@@ -283,7 +283,7 @@ void main() {
           poolId: g.poolId,
           words: g.wordsText,
           adapter: MemoryAdapter(),
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         ),
         throwsA(isA<KodsyncException>()),
       );
@@ -304,7 +304,7 @@ void main() {
       await r.recover(
         poolId: g.poolId,
         words: g.wordsText,
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
       // The member first sees the start now. Before its wait has run on its
       // own clock it has nothing to countersign, so the recovery stays open.
@@ -317,7 +317,7 @@ void main() {
           poolId: g.poolId,
           words: g.wordsText,
           adapter: MemoryAdapter(),
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         ),
         throwsA(isA<KodsyncException>()),
       );
@@ -329,7 +329,7 @@ void main() {
         poolId: g.poolId,
         words: g.wordsText,
         adapter: MemoryAdapter(),
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
       expect(r.pool, isNotNull);
     });
@@ -346,7 +346,7 @@ void main() {
       await r.recover(
         poolId: g.poolId,
         words: g.wordsText,
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
       await g.devices[1].sync(g.adapters[1]);
       clock.ms += _after(_wait).inMilliseconds;
@@ -371,7 +371,7 @@ void main() {
       await r.recover(
         poolId: g.poolId,
         words: g.wordsText,
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
       await _memberCountersigns(g, clock);
       final startSeq = await storedHeadSeq(g.secrets[1]);
@@ -382,7 +382,7 @@ void main() {
         poolId: g.poolId,
         words: g.wordsText,
         adapter: adapter,
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
       await g.devices[1].sync(g.adapters[1]);
       expect(await storedHeadSeq(g.secrets[1]), greaterThan(startSeq));
@@ -411,7 +411,7 @@ void main() {
       await r.recover(
         poolId: g.poolId,
         words: g.wordsText,
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
       await _memberCountersigns(g, clock);
       clock.ms += _after(minWait - _wait).inMilliseconds;
@@ -420,7 +420,7 @@ void main() {
         poolId: g.poolId,
         words: g.wordsText,
         adapter: adapter,
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
 
       // Only the owner deletes a folder pool, so the completed device must be it.
@@ -441,7 +441,7 @@ void main() {
       await r.recover(
         poolId: g.poolId,
         words: g.wordsText,
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
       await _memberCountersigns(g, clock);
       clock.ms += _after(minWait - _wait).inMilliseconds;
@@ -450,7 +450,7 @@ void main() {
         poolId: g.poolId,
         words: g.wordsText,
         adapter: adapter,
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
 
       // The recovered device has not synced since it completed. Its stored chain
@@ -474,7 +474,7 @@ void main() {
       await r.recover(
         poolId: g.poolId,
         words: g.wordsText,
-        folder: _folderOf(g),
+        route: PoolRoute.folder(_folderOf(g)),
       );
       await expectLater(
         g.devices[1].newRecoveryKit(),
@@ -528,14 +528,14 @@ void main() {
         await r.recover(
           poolId: g.poolId,
           words: fresh.wordsText,
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         );
         await _memberCountersigns(g, clock);
         await r.completeRecovery(
           poolId: g.poolId,
           words: fresh.wordsText,
           adapter: MemoryAdapter(),
-          folder: _folderOf(g),
+          route: PoolRoute.folder(_folderOf(g)),
         );
         expect(r.pool, isNotNull);
       },

@@ -48,8 +48,7 @@ void main() {
         final a = _device('A', 1, archive: archive);
         await a.open();
         final kit = await a.createPool(
-          mode: PoolMode.folder,
-          folder: folderDescriptor(folder),
+          routes: [PoolRoute.folder(folderDescriptor(folder))],
         );
         final me = a.device.id;
         final poolId = normalizePoolId(kit.poolId)!;
@@ -93,8 +92,7 @@ void main() {
       final a = _device('A', 2);
       await a.open();
       final kit = await a.createPool(
-        mode: PoolMode.folder,
-        folder: folderDescriptor(folder),
+        routes: [PoolRoute.folder(folderDescriptor(folder))],
       );
       final poolId = normalizePoolId(kit.poolId)!;
       final view = await readFeeds(
@@ -139,13 +137,11 @@ void main() {
         final a = _device('A', 3);
         await a.open();
         await a.createPool(
-          mode: PoolMode.folder,
-          folder: folderDescriptor(MemoryFolderStore()),
+          routes: [PoolRoute.folder(folderDescriptor(MemoryFolderStore()))],
         );
         await expectLater(
           a.createPool(
-            mode: PoolMode.folder,
-            folder: folderDescriptor(MemoryFolderStore()),
+            routes: [PoolRoute.folder(folderDescriptor(MemoryFolderStore()))],
           ),
           throwsA(isA<AlreadyInPoolException>()),
         );

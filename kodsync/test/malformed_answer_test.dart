@@ -29,48 +29,28 @@ final _routes = <({String route, Future<Object?> Function(SyncApi api) call})>[
       protocolMax: 1,
     ),
   ),
-  (route: 'GET /v1/pools/{poolId}', call: (a) => a.poolInfo('p', 't')),
-  (route: 'GET /v1/pools/{poolId}/chain/head', call: (a) => a.chainHead('p')),
-  (route: 'GET /v1/pools/{poolId}/chain', call: (a) => a.chain('p', 't')),
   (
-    route: 'GET /v1/pools/{poolId}/records',
-    call: (a) => a.pullRecords('p', 't', after: 0),
-  ),
-  (
-    route: 'POST /v1/pools/{poolId}/records',
-    call: (a) => a.pushRecords('p', 't', protocol: 1, records: const []),
-  ),
-  (
-    route: 'GET /v1/pools/{poolId}/epoch-acks',
-    call: (a) => a.epochAcks('p', 't'),
-  ),
-  (
-    route: 'GET /v1/pools/{poolId}/wraps',
-    call: (a) => a.wraps('p', 't', after: 0),
-  ),
-  (
-    route: 'POST /v1/pools/{poolId}/epochs',
-    call: (a) => a.postEpoch(
-      'p',
-      't',
-      epoch: 1,
-      wraps: const [],
-      recoveryBoxPub: _bytes,
+    route: 'POST /v1/feed-pools',
+    call: (a) => a.createFeedPool(
+      poolId: 'p',
+      app: 'a',
+      protocol: 1,
+      device: DeviceIn(
+        id: 'd',
+        signPub: _bytes,
+        boxPub: _bytes,
+        platform: 'test',
+        client: 'cli',
+        library: 'lib',
+        protocolMin: 1,
+        protocolMax: 1,
+      ),
       chain: _bytes,
     ),
   ),
   (
-    route: 'PUT /v1/offers/{offerId}',
-    call: (a) => a.putOffer('o', app: 'a', hello: _bytes, owner: 'x'),
-  ),
-  (route: 'GET /v1/offers/{offerId}', call: (a) => a.getOffer('o')),
-  (
-    route: 'GET /v1/offers/{offerId}/welcome',
-    call: (a) => a.getWelcome('o', 'x'),
-  ),
-  (
-    route: 'GET /v1/pools/{poolId}/blobs/{blobId}',
-    call: (a) => a.blobChunks('p', 't', blobId: 'b'),
+    route: 'GET /v1/pools/{poolId}/files',
+    call: (a) => a.listFiles('p', 'feeds', 't'),
   ),
 ];
 

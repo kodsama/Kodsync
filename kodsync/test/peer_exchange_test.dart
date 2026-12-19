@@ -252,7 +252,7 @@ Future<_Pair> _pair() async {
   final archiveA = _TamperArchive(MemoryFeedArchive());
   final a = _device('AAAAAAAAAAAAAAAAAAAAAA', 1, archive: archiveA);
   await a.open();
-  await a.createPool(mode: PoolMode.folder, folder: folderDescriptor(folder));
+  await a.createPool(routes: [PoolRoute.folder(folderDescriptor(folder))]);
   final bSecrets = MemorySecretStore();
   final guardB = _GuardedFolder(folder);
   final archiveB = MemoryFeedArchive();
@@ -424,8 +424,7 @@ void main() {
       a = _device('AAAAAAAAAAAAAAAAAAAAAA', 1, archive: archiveA);
       await a.open();
       await a.createPool(
-        mode: PoolMode.folder,
-        folder: folderDescriptor(DirectoryStore(dirA.path)),
+        routes: [PoolRoute.folder(folderDescriptor(DirectoryStore(dirA.path)))],
       );
       b = _device(
         'BAAAAAAAAAAAAAAAAAAAAA',

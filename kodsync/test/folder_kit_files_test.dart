@@ -28,7 +28,7 @@ void main() {
       final attempt = await r.recover(
         poolId: g.poolId,
         words: g.wordsText,
-        folder: folderDescriptor(folder),
+        route: PoolRoute.folder(folderDescriptor(folder)),
       );
       expect(attempt.deviceId, r.device.id);
       expect(kitFiles(), isEmpty);
@@ -48,7 +48,7 @@ void main() {
           old.recover(
             poolId: g.poolId,
             words: g.wordsText,
-            folder: folderDescriptor(folder),
+            route: PoolRoute.folder(folderDescriptor(folder)),
           ),
           throwsA(isA<WrongRecoveryWordsException>()),
         );
@@ -58,7 +58,7 @@ void main() {
         final attempt = await fresh.recover(
           poolId: g.poolId,
           words: next.wordsText,
-          folder: folderDescriptor(folder),
+          route: PoolRoute.folder(folderDescriptor(folder)),
         );
         expect(attempt.deviceId, fresh.device.id);
       },

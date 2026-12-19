@@ -1,7 +1,6 @@
 import 'dart:math';
 
 import 'package:kodsync/kodsync.dart';
-import 'package:kodsync/src/codec.dart';
 import 'package:kodsync/src/members.dart';
 import 'package:kodsync/src/offers.dart';
 import 'package:kodsync/testing.dart';
@@ -44,8 +43,7 @@ Future<void> _forgeHello(
     hello: hello,
     random: Random(7),
   );
-  final old = server.offers[offer.offerId]!;
-  server.offers[offer.offerId] = FakeOffer(old.app, b64u(blob), old.owner);
+  server.offers[offer.offerId]!.files['hello'] = blob;
 }
 
 void main() {
@@ -71,6 +69,6 @@ void main() {
       a.sync.approveOffer(preview),
       throwsA(isA<ImpostorOfferException>()),
     );
-    expect(server.offers[offer.offerId]!.welcome, isNull);
+    expect(server.offers[offer.offerId]!.files['welcome'], isNull);
   });
 }

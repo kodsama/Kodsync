@@ -32,11 +32,11 @@ void main() {
       // Both screens show the digits, and nothing sealed to the new device
       // has left the member: no welcome, no invited device, no add entry.
       expect(digits, offer.digits);
-      expect(server.offers[offer.offerId]!.welcome, isNull);
+      expect(server.offers[offer.offerId]!.files['welcome'], isNull);
       expect(pool.devices.containsKey(b.sync.device.id), isFalse);
 
       await a.sync.admitDevice(approval);
-      expect(server.offers[offer.offerId]!.welcome, isNotNull);
+      expect(server.offers[offer.offerId]!.files['welcome'], isNotNull);
       expect(pool.devices[b.sync.device.id]?.status, 'invited');
     });
 
@@ -46,7 +46,7 @@ void main() {
         await a.sync.readOffer(offer.qrText),
       );
       await expectLater(a.sync.admitDevice(approval), throwsStateError);
-      expect(server.offers[offer.offerId]!.welcome, isNull);
+      expect(server.offers[offer.offerId]!.files['welcome'], isNull);
     });
 
     test('a relay that answers first takes the offer, so the member never '
@@ -75,7 +75,7 @@ void main() {
       );
       await joiner;
       expect(added, isFalse);
-      expect(server.offers[offer.offerId]!.welcome, isNull);
+      expect(server.offers[offer.offerId]!.files['welcome'], isNull);
     });
   });
 

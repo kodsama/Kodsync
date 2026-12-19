@@ -5,39 +5,13 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
 import '../tls/support/tls_support.dart';
 import 'admit.dart';
-
-/// Removes [removed] while the server refuses the rotation that follows. The
-/// chain then says a rotation is due, and it stays due until a sync lands one,
-/// as a removal does when its rotation fails.
-Future<void> removeWithRotationRefused(
-  FakeServer server,
-  TestDevice remover,
-  TestDevice removed,
-) async {
-  final saved = server.intercept;
-  server.intercept = (r) => r.url.path.endsWith('/epochs')
-      ? http.Response(
-          jsonEncode({
-            'error': {'code': 'recovery_changed', 'message': 'x'},
-          }),
-          409,
-          headers: {'content-type': 'application/json'},
-        )
-      : null;
-  try {
-    await expectLater(
-      remover.sync.removeDevice(removed.sync.device.id),
-      throwsA(isA<KodsyncException>()),
-    );
-  } finally {
-    server.intercept = saved;
-  }
-}
+import 'memory_feed_archive.dart';
 
 /// Recovers into a pool as an app does: the device opens the attempt, then
 /// completes it once the fake server's clock has passed the recovery wait.
@@ -153,7 +127,10 @@ class TestDevice {
       sleep: sleep,
       clock: clock,
       random: random,
-      deviceFolder: deviceFolder,
+      // Every pool keeps a replica on the device.
+      deviceFolder:
+          deviceFolder ??
+          FolderMode(store: MemoryFolderStore(), archive: MemoryFeedArchive()),
       openFolder: openFolder,
       joinFolders: joinFolders,
       // No address by default, so a hosted test opens no listener; a direct

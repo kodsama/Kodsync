@@ -67,7 +67,7 @@ void main() {
         sleep: (_) async {},
         deviceFolder: _peerFolder(),
       );
-      await a.sync.createPool(mode: PoolMode.peer);
+      await a.sync.createPool(routes: const [PoolRoute.peers()]);
       expect(a.sync.pool, isNotNull);
     });
 
@@ -78,7 +78,7 @@ void main() {
         sleep: (_) async {},
         deviceFolder: _peerFolder(),
       );
-      await a.sync.createPool(mode: PoolMode.peer);
+      await a.sync.createPool(routes: const [PoolRoute.peers()]);
       Future<Object> serve() => a.sync
           .servePeers(adapter: a.adapter, host: '127.0.0.1', port: 0)
           .then<Object>((s) => s, onError: (Object e) => e);
@@ -96,7 +96,7 @@ void main() {
         sleep: (_) async {},
         deviceFolder: _peerFolder(),
       );
-      await a.sync.createPool(mode: PoolMode.peer);
+      await a.sync.createPool(routes: const [PoolRoute.peers()]);
       expect(fake.pools, isEmpty);
       expect(fake.offers, isEmpty);
     });

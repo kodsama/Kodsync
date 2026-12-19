@@ -59,7 +59,7 @@ void main() {
     env = Env(Uri.parse('https://sync.test'), fake.client);
     storeA = _store();
     a = await TestDevice.create(env, 'A', deviceFolder: _folder(storeA));
-    await a.sync.createPool(mode: PoolMode.peer);
+    await a.sync.createPool(routes: const [PoolRoute.peers()]);
   });
 
   test('a seen vector that is not UTF-8 is a PeerException', () {

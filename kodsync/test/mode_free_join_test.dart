@@ -105,19 +105,24 @@ void main() {
 
   setUp(() => fake = FakeServer());
 
-  Future<_Device> poolOf(PoolMode mode) async {
+  Future<_Device> poolOf(_Kind kind) async {
     final member = await _Device.create(fake, 'member');
     await member.sync.createPool(
-      mode: mode,
-      folder: mode == PoolMode.folder
-          ? folderDescriptor(MemoryFolderStore())
-          : null,
+      routes: [
+        switch (kind) {
+          _Kind.server => const PoolRoute.server(),
+          _Kind.folder => PoolRoute.folder(
+            folderDescriptor(MemoryFolderStore()),
+          ),
+          _Kind.peers => const PoolRoute.peers(),
+        },
+      ],
     );
     return member;
   }
 
   group('one join call for any pool', () {
-    for (final mode in PoolMode.values) {
+    for (final mode in _Kind.values) {
       test(
         'a new device joins a ${mode.name} pool without naming it',
         () async {
@@ -125,7 +130,7 @@ void main() {
           final joiner = await _Device.create(fake, 'joiner');
           final (membership, added) = await _join(member, joiner);
           expect(added, isTrue);
-          expect(membership!.mode, mode);
+          expect(membership!.routes.kind, mode);
           expect(membership.poolId, member.sync.pool!.poolId);
           // The joined device reads the pool where the pool keeps it: the
           // server, the shared folder it opened from the welcome, or the copy
@@ -140,13 +145,13 @@ void main() {
 
     test('a folder pool reopens its folder from the stored descriptor on '
         'each start, and says so when it cannot', () async {
-      final member = await poolOf(PoolMode.folder);
+      final member = await poolOf(_Kind.folder);
       final again = await _Device.create(
         fake,
         'member',
         secrets: member.secrets,
       );
-      expect(again.sync.pool!.mode, PoolMode.folder);
+      expect(again.sync.pool!.routes.kind, _Kind.folder);
       expect((await again.sync.status()).members, hasLength(1));
       await expectLater(
         _Device.create(
@@ -162,8 +167,8 @@ void main() {
 
   group('the first answer fixes the route', () {
     test('a hosted answer closes the direct listener', () async {
-      final hosted = await poolOf(PoolMode.hosted);
-      final peerMember = await poolOf(PoolMode.peer);
+      final hosted = await poolOf(_Kind.server);
+      final peerMember = await poolOf(_Kind.peers);
       final joiner = await _Device.create(fake, 'joiner');
       final qr = Completer<String>();
       final joined = joiner.sync.joinPool(
@@ -177,7 +182,7 @@ void main() {
         await hosted.sync.addDevice(text, confirmDigits: (_) => true),
         isTrue,
       );
-      expect((await joined)!.mode, PoolMode.hosted);
+      expect((await joined)!.routes.kind, _Kind.server);
       await expectLater(
         peerMember.sync.readOffer(text),
         throwsA(isA<DeviceUnreachableException>()),
@@ -185,7 +190,7 @@ void main() {
     });
 
     test('a direct answer withdraws the offer from the server', () async {
-      final member = await poolOf(PoolMode.peer);
+      final member = await poolOf(_Kind.peers);
       final joiner = await _Device.create(fake, 'joiner');
       final offer = await joiner.sync.openOffer(adapter: joiner.adapter);
       expect(offer.server, Uri.parse('https://sync.test'));
@@ -208,23 +213,23 @@ void main() {
         digits: welcome.digits,
         adapter: joiner.adapter,
       );
-      expect(joiner.sync.pool!.mode, PoolMode.peer);
+      expect(joiner.sync.pool!.routes.kind, _Kind.peers);
     });
   });
 
   group('a route that fails leaves the others', () {
     test('a server that is down still lets a peer pool add a device', () async {
-      final member = await poolOf(PoolMode.peer);
+      final member = await poolOf(_Kind.peers);
       fake.intercept = (r) => throw http.ClientException('server down', r.url);
       final joiner = await _Device.create(fake, 'joiner');
       final (membership, added) = await _join(member, joiner);
       expect(added, isTrue);
-      expect(membership!.mode, PoolMode.peer);
+      expect(membership!.routes.kind, _Kind.peers);
     });
 
     test('a server that runs no rendezvous still lets a peer pool add a '
         'device, and is asked once', () async {
-      final member = await poolOf(PoolMode.peer);
+      final member = await poolOf(_Kind.peers);
       var posts = 0;
       fake.intercept = (r) {
         if (!r.url.path.startsWith('/v1/rendezvous/')) return null;
@@ -234,7 +239,7 @@ void main() {
       final joiner = await _Device.create(fake, 'joiner');
       final (membership, added) = await _join(member, joiner);
       expect(added, isTrue);
-      expect(membership!.mode, PoolMode.peer);
+      expect(membership!.routes.kind, _Kind.peers);
       expect(posts, 1);
     });
 
@@ -257,7 +262,7 @@ void main() {
 
     test('a peer pool member reading a code with no address hears that the '
         'device is out of reach', () async {
-      final member = await poolOf(PoolMode.peer);
+      final member = await poolOf(_Kind.peers);
       final joiner = await _Device.create(fake, 'joiner', peerHosts: const []);
       final offer = await joiner.sync.openOffer(adapter: joiner.adapter);
       expect(
@@ -272,7 +277,7 @@ void main() {
   });
 
   group('the welcome', () {
-    for (final mode in PoolMode.values) {
+    for (final mode in _Kind.values) {
       test('names a ${mode.name} pool before it is accepted', () async {
         final member = await poolOf(mode);
         final joiner = await _Device.create(fake, 'joiner');
@@ -286,7 +291,7 @@ void main() {
           joiner.sync,
           offer,
         );
-        expect(welcome!.mode, mode);
+        expect(welcome!.routes.kind, mode);
       });
     }
   });
@@ -324,7 +329,7 @@ void main() {
 
   test('a member dials every address of the code at once and keeps the '
       'first that answers', () async {
-    final member = await poolOf(PoolMode.peer);
+    final member = await poolOf(_Kind.peers);
     final joiner = await _Device.create(
       fake,
       'joiner',
@@ -332,12 +337,12 @@ void main() {
     );
     final (membership, added) = await _join(member, joiner);
     expect(added, isTrue);
-    expect(membership!.mode, PoolMode.peer);
+    expect(membership!.routes.kind, _Kind.peers);
   });
 
   test('serving peers with no host listens on the addresses the device '
       'found', () async {
-    final member = await poolOf(PoolMode.peer);
+    final member = await poolOf(_Kind.peers);
     final server = await member.sync.servePeers(adapter: member.adapter);
     addTearDown(server.close);
     expect(server.endpoint, startsWith('127.0.0.1:'));
@@ -347,8 +352,8 @@ void main() {
     test(
       'a device that moves from one peer pool to another joins it',
       () async {
-        final first = await poolOf(PoolMode.peer);
-        final second = await poolOf(PoolMode.peer);
+        final first = await poolOf(_Kind.peers);
+        final second = await poolOf(_Kind.peers);
         final joiner = await _Device.create(fake, 'joiner');
         await _join(first, joiner);
         joiner.adapter.put('notes', 'n1', 'first pool', modifiedMs: 1);
@@ -365,7 +370,7 @@ void main() {
     test('a pool a 1.0 device made keeps its files where they are', () async {
       final store = MemoryFolderStore();
       final member = await _Device.create(fake, 'member', deviceStore: store);
-      await member.sync.createPool(mode: PoolMode.peer);
+      await member.sync.createPool(routes: const [PoolRoute.peers()]);
       final poolId = member.sync.pool!.poolId;
       // The 1.0 layout: the pool's files at the root, and no scope flag.
       final prefix = 'pools/$poolId/';
@@ -393,7 +398,7 @@ void main() {
   group('storage the app did not give', () {
     test('an app with hosted pools only opens no listener and puts no address '
         'in the code', () async {
-      final member = await poolOf(PoolMode.hosted);
+      final member = await poolOf(_Kind.server);
       final joiner = await _Device.create(
         fake,
         'joiner',
@@ -419,13 +424,13 @@ void main() {
         digits: welcome.digits,
         adapter: joiner.adapter,
       );
-      expect(joiner.sync.pool!.mode, PoolMode.hosted);
+      expect(joiner.sync.pool!.routes.kind, _Kind.server);
     });
 
     test(
       'a device with no device folder refuses a peer pool, and says why',
       () async {
-        final member = await poolOf(PoolMode.peer);
+        final member = await poolOf(_Kind.peers);
         final joiner = await _Device.create(
           fake,
           'joiner',
@@ -448,7 +453,7 @@ void main() {
 
     test('a device that cannot open shared folders refuses a folder pool, '
         'and says why', () async {
-      final member = await poolOf(PoolMode.folder);
+      final member = await poolOf(_Kind.folder);
       final joiner = await _Device.create(fake, 'joiner', openFolder: false);
       final qr = Completer<String>();
       final joined = joiner.sync.joinPool(
@@ -472,18 +477,17 @@ void main() {
         openFolder: false,
       );
       await expectLater(
-        bare.sync.createPool(mode: PoolMode.peer),
+        bare.sync.createPool(routes: const [PoolRoute.peers()]),
         throwsA(isA<FolderRequiredException>()),
       );
       await expectLater(
         bare.sync.createPool(
-          mode: PoolMode.folder,
-          folder: folderDescriptor(MemoryFolderStore()),
+          routes: [PoolRoute.folder(folderDescriptor(MemoryFolderStore()))],
         ),
         throwsA(isA<FolderRequiredException>()),
       );
       await expectLater(
-        bare.sync.createPool(mode: PoolMode.folder),
+        bare.sync.createPool(routes: const [PoolRoute.folder({})]),
         throwsA(isA<ArgumentError>()),
       );
       expect(bare.sync.pool, isNull);
@@ -571,4 +575,16 @@ void main() {
       );
     },
   );
+}
+
+/// What a test pool keeps its files on: a server, a shared folder, or its
+/// members alone.
+enum _Kind { server, folder, peers }
+
+extension on List<PoolRoute> {
+  _Kind get kind => switch (single) {
+    ServerPoolRoute() => _Kind.server,
+    FolderPoolRoute() => _Kind.folder,
+    PeersPoolRoute() => _Kind.peers,
+  };
 }

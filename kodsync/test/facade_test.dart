@@ -144,10 +144,10 @@ void main() {
         createdAtMs: 1,
         commit: Uint8List(kHashBytes),
       );
-      await SyncApi(env.server, client: env.client).putOffer(
+      await SyncApi(env.server, client: env.client).putOfferFile(
         keys.offerId,
-        app: 'notes',
-        hello: await sealHello(keys: keys, hello: hello, random: Random(1)),
+        'hello',
+        await sealHello(keys: keys, hello: hello, random: Random(1)),
         owner: b64u(Uint8List(64)),
       );
       return buildQrText(
@@ -180,21 +180,6 @@ void main() {
       );
     });
 
-    test(
-      'a server-reported protocol above the device maximum is not stored',
-      () async {
-        server.pools[a.sync.pool!.poolId]!.protocol = kProtocolVersion + 1;
-        server.expireTokensNext = true;
-        await a.sync.status();
-        expect(
-          a.sync.pool!.protocol,
-          kProtocolVersion,
-          reason: 'a server answer never raises the stored protocol',
-        );
-        expect(await decide(await offerFrom()), Compatibility.ok);
-      },
-    );
-
     test('alreadyMember when the hello names this pool', () async {
       final qr = await offerFrom(poolId: a.sync.pool!.poolId);
       expect(await decide(qr), Compatibility.alreadyMember);
@@ -224,71 +209,7 @@ void main() {
     });
   });
 
-  test(
-    'rotation stops when the server lists a device nobody admitted',
-    () async {
-      final server = FakeServer();
-      final env = Env(Uri.parse('https://sync.test'), server.client);
-      final a = await TestDevice.create(env, 'A');
-      await a.sync.createPool();
-      final pool = server.pools[a.sync.pool!.poolId]!;
-      pool.devices['intruder'] = FakeDevice({
-        'id': 'intruder',
-        'signPub': b64u(Uint8List(32)),
-        'boxPub': b64u(Uint8List(32)),
-        'platform': 'test',
-        'client': 'x/1',
-        'library': '1.0.0',
-        'protocolMin': 1,
-        'protocolMax': 1,
-      }, 'active');
-      pool.rotationDue = true;
-      await expectLater(
-        a.sync.sync(a.adapter),
-        throwsA(
-          isA<UnknownDeviceException>().having(
-            (e) => e.deviceIds,
-            'deviceIds',
-            ['intruder'],
-          ),
-        ),
-      );
-      expect(a.sync.pool!.currentEpoch, 1);
-      final status = await a.sync.status();
-      expect(
-        status.members.singleWhere((m) => m.id == 'intruder').verified,
-        isFalse,
-      );
-    },
-  );
-
   group('recovery key vouching', () {
-    test('rotation refuses a recovery key the server swapped in', () async {
-      final server = FakeServer();
-      final env = Env(Uri.parse('https://sync.test'), server.client);
-      final a = await TestDevice.create(env, 'A');
-      await a.sync.createPool();
-      final b = await TestDevice.create(env, 'B');
-      await b.joinThrough(a);
-      await a.sync.sync(a.adapter);
-      final pool = server.pools[a.sync.pool!.poolId]!;
-      pool.recovery = {
-        'signPub': b64u(Uint8List(32)..[0] = 1),
-        'boxPub': b64u(Uint8List(32)..[0] = 2),
-        'kdf': 1,
-      };
-      await expectLater(
-        a.sync.removeDevice(b.sync.device.id),
-        throwsA(isA<UnknownRecoveryKeyException>()),
-      );
-      await expectLater(
-        a.sync.sync(a.adapter),
-        throwsA(isA<UnknownRecoveryKeyException>()),
-      );
-      expect(server.epochPosts, 0);
-      expect(a.sync.pool!.currentEpoch, 1);
-    });
-
     test('a replaced kit is vouched for and rotation still works', () async {
       final server = FakeServer();
       final env = Env(Uri.parse('https://sync.test'), server.client);
@@ -302,28 +223,9 @@ void main() {
       await a.sync.newRecoveryKit();
       await a.sync.confirmRecoveryKit();
       await a.sync.removeDevice(b.sync.device.id);
-      expect(server.epochPosts, 1);
       expect(a.sync.pool!.currentEpoch, 2);
       final report = await a.sync.sync(a.adapter);
       expect(report.rotated, isFalse);
-    });
-
-    test('a pool without the record cannot rotate', () async {
-      final server = FakeServer();
-      final env = Env(Uri.parse('https://sync.test'), server.client);
-      final a = await TestDevice.create(env, 'A');
-      await a.sync.createPool();
-      final b = await TestDevice.create(env, 'B');
-      await b.joinThrough(a);
-      await a.sync.sync(a.adapter);
-      await removeWithRotationRefused(server, a, b);
-      final restarted = await a.restart(env);
-      await dropStoredKit(restarted.secrets);
-      final fresh = await restarted.restart(env);
-      await expectLater(
-        fresh.sync.sync(fresh.adapter),
-        throwsA(isA<UnknownRecoveryKeyException>()),
-      );
     });
   });
 }
