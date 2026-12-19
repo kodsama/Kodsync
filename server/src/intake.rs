@@ -11,8 +11,7 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{FromRequestParts, Request, State};
-use axum::http::HeaderValue;
-use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
+use axum::http::header::CONTENT_LENGTH;
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
@@ -23,7 +22,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::error::ApiError;
 use crate::feed::SEGMENT_MAX_BYTES;
-use crate::protocol::BLOB_SEALED_BYTES;
 use crate::ratelimit::ClientIp;
 use crate::state::AppState;
 
@@ -74,12 +72,6 @@ pub async fn admit(State(state): State<AppState>, request: Request, next: Next) 
     // The slot stays with the body until it is sent, so a response that waits on
     // a slow reader holds memory only while it is still in use.
     let (head, body) = response.into_parts();
-    // A stream lasts as long as its session. Its own caps bound it, so it must
-    // not hold a slot for that long: `max_streams` would then starve every route.
-    if head.headers.get(CONTENT_TYPE) == Some(&HeaderValue::from_static("text/event-stream")) {
-        drop(slot);
-        return Response::from_parts(head, body);
-    }
     let sent = body.into_data_stream().map(move |chunk| {
         let _held = &slot;
         chunk
@@ -87,11 +79,10 @@ pub async fn admit(State(state): State<AppState>, request: Request, next: Next) 
     Response::from_parts(head, Body::from_stream(sent))
 }
 
-/// The most a route reads, and the refusal for a body past it: a blob chunk
+/// The most a route reads, and the refusal for a body past it: a pool file
 /// takes its own limit and code, every other route the JSON limit.
 fn read_limit(parts: &Parts) -> (usize, ApiError) {
     let segments: Vec<&str> = parts.uri.path().split('/').collect();
-    let is_chunk = segments.len() == 8 && segments[4] == "blobs" && segments[6] == "chunks";
     let is_file = segments.len() > 5 && segments[2] == "pools" && segments[4] == "files";
     if parts.method == Method::PUT && is_file {
         (
@@ -100,15 +91,6 @@ fn read_limit(parts: &Parts) -> (usize, ApiError) {
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "file_too_large",
                 "A pool file is at most 8 MiB.",
-            ),
-        )
-    } else if parts.method == Method::PUT && is_chunk {
-        (
-            BLOB_SEALED_BYTES,
-            ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "chunk_too_large",
-                "A chunk is a CMS envelope of at most 4198400 bytes.",
             ),
         )
     } else {

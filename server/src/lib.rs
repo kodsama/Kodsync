@@ -10,7 +10,6 @@ pub mod db;
 pub mod docs;
 pub mod entitlement;
 pub mod error;
-pub mod events;
 pub mod feed;
 pub mod intake;
 pub mod json;

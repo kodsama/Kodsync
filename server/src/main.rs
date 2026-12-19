@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use kodsync::config::{self, Config};
-use kodsync::{AppState, events, maintenance, routes};
+use kodsync::{AppState, maintenance, routes};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -34,9 +34,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         max_pools = config.max_pools,
         "settings"
     );
-    if let Some(message) = config::recovery_wait_warning(config.recovery_wait_hours) {
-        tracing::warn!("{message}");
-    }
     if config.backend() == kodsync::db::Backend::Sqlite && !config.binds_loopback() {
         tracing::warn!(
             addr = %addr,
@@ -52,7 +49,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let state = AppState::open(config).await?;
-    events::spawn_relay(&state).await;
     tokio::spawn(maintenance::run(state.clone()));
     if let Some(admin_addr) = admin_addr {
         let bound = routes::serve_admin(state.clone(), &admin_addr).await?;

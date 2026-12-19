@@ -1,46 +1,52 @@
 openapi: 3.1.0
 info:
   title: Kodsync API
-  version: 1.1.1
+  version: 1.2.0
   description: |
     Zero-knowledge sync for Kodsync pools. The server stores public keys,
-    sealed bytes and counters. It never derives or opens anything.
+    signed and sealed files, and the counters it needs to order and limit them.
+    It never derives or opens anything.
 
     The behaviour and the cryptography are specified in `docs/protocol.md`.
     This document is the field-level reference.
 
     Conventions: JSON bodies, camelCase fields, binary as base64url without
-    padding (`b64u`). Every response carries `Kodsync-Api: 1`. Bodies over
-    1 MiB answer `413 body_too_large`, except a blob chunk, which takes 4 MiB.
-    Rate limits answer `429 rate_limited` with `Retry-After` in seconds, and
-    failed admin logins are limited the same way. One device may make 2048
-    writes a minute across its pools; past that its writes answer `429`. Caps on challenges, offers and pools, and a server at its concurrency
+    padding (`b64u`). Every response carries `Kodsync-Api: 1`. A JSON body over
+    1 MiB answers `413 body_too_large`; a pool file over 8 MiB answers
+    `413 file_too_large`. Rate limits answer `429 rate_limited` with
+    `Retry-After` in seconds, and failed admin logins are limited the same way.
+    Caps on challenges, offers and pools, and a server at its concurrency
     limit, answer `503 server_busy` with `Retry-After`.
+
+    Every pool is a feed pool. Devices write signed feed segments and other
+    files under `/v1/pools/{poolId}/files/...`; the server stores each file once
+    and checks only who may write it. A segment is written to the feed of the
+    device that signed it, and carries the chain entries that change membership.
+    The server reads those entries to learn who may write: an entry applies only
+    when its signer holds the authority its kind needs (the owner alone may make
+    an owner, a kit or a removal of another device).
 
     A session or a pool deletion spends a challenge from `POST /v1/challenges`.
     The signed message is the UTF-8 text
     `kodsync/2/<purpose>\n<challenge>\n<poolId>\n<deviceId>` with
-    purpose `session` or `delete-pool`. Every membership change carries a
-    chain entry instead: a signed, hash-linked record that the server checks
-    and stores in the same write.
+    purpose `session` or `delete-pool`.
     The profile is CNSA 2.0 only: ML-DSA-87 (FIPS 204) for signatures,
     ML-KEM-1024 (FIPS 203) for KEM, AES-256-GCM, SHA-512, HMAC-SHA-512 and
     HKDF-SHA-512. Public keys are raw: ML-DSA-87 2592 bytes, ML-KEM-1024 1568 bytes,
     with no suite byte.
-    Signed objects (chain entries, entitlement tokens) and
-    sealed objects (wraps, chunks, kit packages) are CMS containers (RFC 5652,
-    RFC 9882, RFC 5083, RFC 9629, RFC 9936); see `Signature` and `Wrap`. A device
-    moves to new keys with `POST /v1/pools/{poolId}/devices/{deviceId}/keys`.
+    Signed objects (feed segments, chain entries, entitlement tokens) and sealed
+    objects (kit packages, offer files) are CMS containers (RFC 5652, RFC 9882,
+    RFC 5083, RFC 9629, RFC 9936); see `Signature`.
 servers:
   - url: /
 tags:
   - name: Meta
   - name: Sessions
   - name: Pools
-  - name: Rendezvous
+  - name: Files
   - name: Offers
-  - name: Records
-  - name: Blobs
+  - name: Kits
+  - name: Rendezvous
   - name: Admin
 paths:
   /healthz:
@@ -55,6 +61,7 @@ paths:
               schema: { type: string, example: ok }
         "503":
           $ref: "#/components/responses/Error"
+
   /v1/meta:
     get:
       tags: [Meta]
@@ -70,6 +77,7 @@ paths:
                 api: 1
                 protocol: { min: 2, max: 2, recommended: 2 }
                 notices: []
+
   /v1/challenges:
     post:
       tags: [Sessions]
@@ -83,36 +91,7 @@ paths:
               schema: { $ref: "#/components/schemas/Challenge" }
         "429": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
-  /v1/pools:
-    post:
-      tags: [Sessions]
-      summary: Create a pool with its first device
-      description: >
-        The genesis chain entry, signed by the device's own key, is the proof
-        of the pool's creation. 10 an hour and 20 a day per site (IPv6: per /48). `protocol` must be
-        one the server supports (`426 protocol_unsupported` otherwise) and inside the device's range.
-        A server with entitlement keys set needs `entitlement`
-        (`403 entitlement_required` otherwise). A server with no keys and no
-        `KODSYNC_OPEN_POOL_CREATION` refuses with `403 pool_creation_closed`.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/CreatePool" }
-      responses:
-        "201":
-          description: Pool created, device active.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/PoolCreated" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "413": { $ref: "#/components/responses/Error" }
-        "426": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }
-        "503": { $ref: "#/components/responses/Error" }
+
   /v1/sessions:
     post:
       tags: [Sessions]
@@ -121,7 +100,7 @@ paths:
         Signed with purpose `session`. Activates an invited device and updates
         the versions it reports. `410 device_removed` when the device was
         removed, carrying `removal`: the signed chain entry that removed it,
-        base64url. `410 invite_expired` when its invite lapsed. An unknown pool
+        base64url. An unknown pool
         or device answers `401 signature_invalid`, as a bad signature does. 30 a
         minute per address.
       requestBody:
@@ -140,658 +119,7 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "410": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-    get:
-      tags: [Pools]
-      summary: Pool info
-      description: Removed devices are not listed.
-      security: [{ session: [] }]
-      responses:
-        "200":
-          description: The pool.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/PoolInfo" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-    delete:
-      tags: [Pools]
-      summary: Delete the pool and everything in it
-      description: >
-        Needs a fresh signature on top of the token: purpose `delete-pool`,
-        `deviceId` the caller's own id. A leaked token alone cannot delete.
-      security: [{ session: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/Proof" }
-      responses:
-        "204": { description: Deleted. }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/devices/{deviceId}:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-      - $ref: "#/components/parameters/DeviceId"
-    delete:
-      tags: [Pools]
-      summary: Remove a device, the caller included
-      description: >
-        Its sessions and wraps end. `rotationDue` is set while active or
-        invited devices remain. Removing the last device keeps the pool.
-        The body is a remove chain entry signed by the caller's key. Only the
-        owner removes another device; any device may remove itself (`403
-        not_permitted` otherwise). The owner may remove itself only when no
-        other active or invited device remains (`409 owner_transfer_first`):
-        it transfers ownership first. Removing a device twice answers `204`
-        again and writes no entry.
-      security: [{ session: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/ChainIn" }
-      responses:
-        "204": { description: Removed. }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/devices/{deviceId}/keys:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-      - $ref: "#/components/parameters/DeviceId"
-    post:
-      tags: [Pools]
-      summary: Replace this device's keys
-      description: >
-        For a move to a new algorithm suite or after a suspected key leak.
-        Only the device itself. The rekey chain entry is signed by the old key
-        and carries the new keys, signed by the new key over the entry's
-        position (`kodsync/2/chain-rekey`). Sets `rotationDue` while other
-        devices remain, since the old keys may have leaked. A device may rekey
-        8 times a day (`429 rate_limited` past it). While 16 epochs past the
-        record floor are unacknowledged, a rekey answers `409 rotation_pending`.
-        The entry is not counted toward `KODSYNC_POOL_BYTES`.
-      security: [{ session: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/ChainIn" }
-      responses:
-        "204": { description: Replaced. }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/epochs:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-    post:
-      tags: [Pools]
-      summary: Rotate the pool key
-      description: >
-        `epoch` must be the current epoch plus one. Recipients must be exactly
-        every active and invited device plus `recovery`. Every wrap is a CMS envelope to the device's ML-KEM-1024 key with 196 bytes of content.
-        Clears `rotationDue`. The pool must be due (`409 rotation_not_due`
-        otherwise): a removal or a rekey makes it due. The rotate chain entry
-        names the epoch. Only the owner, or the device whose removal or rekey made
-        the pool due, may rotate (`403 not_permitted` otherwise). Neither the backlog
-        nor `KODSYNC_POOL_BYTES` refuses a rotation, so the rotation for a
-        removal always lands. A rekey waits on the backlog instead.
-      security: [{ session: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/Rotate" }
-      responses:
-        "201":
-          description: Rotated.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [currentEpoch]
-                properties:
-                  currentEpoch: { type: integer, example: 2 }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "507": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/wraps:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-    get:
-      tags: [Pools]
-      summary: The caller's wraps above an epoch
-      security: [{ session: [] }]
-      parameters:
-        - name: after
-          in: query
-          schema: { type: integer, minimum: 0, default: 0 }
-      responses:
-        "200":
-          description: Wraps, ascending by epoch.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [wraps]
-                properties:
-                  wraps:
-                    type: array
-                    items: { $ref: "#/components/schemas/EpochWrap" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/epoch-acks:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-    get:
-      tags: [Pools]
-      summary: The signed epoch acknowledgements of the active devices
-      description: >
-        Clients check these before they drop an epoch key on a record floor
-        the server reports.
-      security: [{ session: [] }]
-      responses:
-        "200":
-          description: One entry per active device that has acknowledged an epoch.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [acks]
-                properties:
-                  acks:
-                    type: array
-                    items: { $ref: "#/components/schemas/EpochAck" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/epochs/{epoch}/ack:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-      - name: epoch
-        in: path
-        required: true
-        schema: { type: integer, minimum: 1 }
-    post:
-      tags: [Pools]
-      summary: Acknowledge the current epoch after re-sealing
-      description: >
-        Sent once the device has re-sealed every record it can read under older
-        epochs and dropped those keys. The body is the device's signature over
-        the acknowledgement (see docs/protocol.md, Forward secrecy). When every
-        active device has acknowledged the current epoch, the pool raises its
-        record floor: writes sealed under older epochs are refused after the
-        grace period, and every wrap for an older epoch is deleted, the recovery
-        kit's included.
-      security: [{ session: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [signature]
-              properties:
-                signature: { type: string, description: Unpadded base64url of a P1 CMS SignedData over the epoch-ack message (see Signature). }
-      responses:
-        "204": { description: Acknowledged. }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/recovery:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-    put:
-      tags: [Pools]
-      summary: Replace the recovery kit
-      description: >
-        Needs exactly one wrap per epoch from the record floor to the current epoch, and a kit
-        chain entry signed by the owner. Owner only, spent kit or not: `403
-        not_permitted` for any other device. The kit entry's payload carries the new kit's id and package
-        (see Kit payload below); on acceptance the old kit id stops answering
-        `GET /v1/kits/{kitId}`.
-      security: [{ session: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/PutRecovery" }
-      responses:
-        "204": { description: Replaced. }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/recover:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-    post:
-      tags: [Sessions]
-      summary: Open a recovery with the recovery kit
-      description: >
-        The body is a recover-start chain entry signed by the recovery key,
-        naming the device being recovered. The device is not activated: it gets
-        no session and no wraps until `recover/complete` succeeds after
-        `KODSYNC_RECOVERY_WAIT_HOURS`. Members see the attempt in `PoolInfo`
-        and may veto it. Refused while another recovery is open (`409
-        recovery_open`) or while the kit is spent (`409 kit_spent`). 10 an hour
-        per address. Per pool, 10 an hour counted only once the signature
-        verifies, so a stranger who knows the pool id cannot lock its owner
-        out.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/Recover" }
-      responses:
-        "201":
-          description: Recovery open. The device waits.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Recovering" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "426": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/recover/complete:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-    post:
-      tags: [Sessions]
-      summary: Complete an open recovery after its wait
-      description: >
-        The body is a recover-complete chain entry signed by the recovery key.
-        The server refuses it until the wait has passed by its own clock
-        (`409 recovery_waiting`, with `completesAt`). The payload is the device id
-        only: a hosted wait is the server's alone.
-        On success the device becomes active and gets its session and wraps.
-        A replay of the entry is refused: it is in the chain, readable by every
-        member, and mints no session. A device whose reply was lost resumes with
-        its own session, and while its completed recovery is the newest entry it
-        reads the kit's wraps from `GET /v1/pools/{poolId}/wraps`.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/RecoverComplete" }
-      responses:
-        "201":
-          description: Device active.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Recovered" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/recover/{deviceId}/cancel:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-      - $ref: "#/components/parameters/DeviceId"
-    post:
-      tags: [Pools]
-      summary: Veto an open recovery
-      description: >
-        A recover-cancel chain entry signed by the active member making the
-        call. The device is refused and the pool's kit is due for replacement:
-        until a kit entry lands, the pool starts no recovery and any active
-        member may replace the kit.
-      security: [{ session: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/ChainIn" }
-      responses:
-        "204": { description: Vetoed. }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/chain/head:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-    get:
-      tags: [Pools]
-      summary: The head of the membership chain
-      description: >
-        Public: it carries no secret, and a device that holds only the recovery
-        kit needs it to sign a recover-start entry. Its own address budget
-        (120 a minute), so it neither spends nor is limited by recovery.
-      responses:
-        "200":
-          description: The last entry.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ChainHead" }
-        "400": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/chain:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-    get:
-      tags: [Pools]
-      summary: Entries of the membership chain, in order, one page at a time
-      description: >
-        The entries with a sequence number above `after` (exclusive), from
-        genesis when `after` is absent, up to `limit`. `more` is true when
-        entries follow the page: read on from the last `seq` returned. `head`
-        is the chain's head at the time of the read. Members only.
-      security: [{ session: [] }]
-      parameters:
-        - name: after
-          in: query
-          required: false
-          schema: { type: integer, minimum: 0 }
-        - name: limit
-          in: query
-          required: false
-          description: Entries per page. Absent means 20.
-          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
-      responses:
-        "200":
-          description: The entries and the head they lead to.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [entries, head]
-                properties:
-                  entries:
-                    type: array
-                    items:
-                      type: object
-                      required: [seq, entry]
-                      properties:
-                        seq: { type: integer, minimum: 0 }
-                        entry: { type: string, description: The entry's bytes as b64u. }
-                        receivedAt: { type: integer, nullable: true, description: The server's receipt time, Unix seconds. Null only for entries stored before receipt times were kept. }
-                  head: { $ref: "#/components/schemas/ChainHead" }
-                  more: { type: boolean }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/owner:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-    post:
-      tags: [Pools]
-      summary: Hand the owner role to another device
-      description: >
-        The body is an owner chain entry signed by the caller, whose payload
-        names the new owner. Only the current owner may transfer (`403
-        not_permitted`). The new owner must be an active device other than the
-        caller (`409 owner_target_invalid`). The owner role moves with the
-        entry, in one transaction.
-      security: [{ session: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/ChainIn" }
-      responses:
-        "204": { description: Transferred. }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-  /v1/offers/{offerId}:
-    parameters:
-      - $ref: "#/components/parameters/OfferId"
-    put:
-      tags: [Offers]
-      summary: Publish an offer (the new device)
-      description: >
-        The hello decodes to at most 16384 bytes. Lives 10 minutes. 5 an hour
-        per address. The bearer token is the owner token: 64 random bytes the
-        new device makes and keeps. Only it may cancel the offer or collect its
-        welcome.
-      security: [{ offerOwner: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [app, hello]
-              properties:
-                app: { $ref: "#/components/schemas/App" }
-                hello: { $ref: "#/components/schemas/B64u" }
-      responses:
-        "201":
-          description: Stored.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [expiresAt]
-                properties:
-                  expiresAt: { type: integer, description: Unix seconds. }
-        "400": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "413": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }
-        "503": { $ref: "#/components/responses/Error" }
-    get:
-      tags: [Offers]
-      summary: Read an offer (the member)
-      description: 120 a minute per address.
-      responses:
-        "200":
-          description: The offer.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [app, hello, expiresAt, state]
-                properties:
-                  app: { $ref: "#/components/schemas/App" }
-                  hello: { $ref: "#/components/schemas/B64u" }
-                  expiresAt: { type: integer }
-                  state: { type: string, enum: [waiting, welcomed, collected] }
-                  answer:
-                    description: The member's sealed nonce once it answered, else null.
-                    nullable: true
-                    allOf: [{ $ref: "#/components/schemas/B64u" }]
-                  reveal:
-                    description: The new device's sealed nonce once revealed, else null.
-                    nullable: true
-                    allOf: [{ $ref: "#/components/schemas/B64u" }]
-        "400": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }
-    delete:
-      tags: [Offers]
-      summary: Cancel an offer (the new device)
-      description: >
-        Also answers `204` for an unknown offer, and for another owner token,
-        which removes nothing.
-      security: [{ offerOwner: [] }]
-      responses:
-        "204": { description: Cancelled. }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/offers/{offerId}:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-      - $ref: "#/components/parameters/OfferId"
-    put:
-      tags: [Offers]
-      summary: Welcome the new device (the member)
-      description: >
-        Only after the digits: the same pool answered the offer and the new
-        device revealed its nonce (`409 offer_unconfirmed` before that).
-        Registers the device as `invited` for 15 minutes. The welcome decodes
-        to at most 65536 bytes. `epoch` names the newest epoch sealed in and
-        must equal the pool's (`409 epoch_conflict` after a rotation). Checks
-        in order: offer alive (`404 offer_gone`),
-        still waiting and answered by this pool (`409 offer_taken`), answered
-        and revealed (`409 offer_unconfirmed`), current epoch (`409 epoch_conflict`), same app (`409 app_mismatch`),
-        device not active (`409 device_exists`), room left (`409 pool_full`),
-        pool protocol inside the device's range (`409 protocol_mismatch`).
-        The chain entry (`add`) is checked and stored in the same request.
-        The welcome is sealed to the new device and carries, opaque to the
-        server: `epochs` (each epoch key with its `auth`), `chain: {seq, hash}`
-        naming the chain head after the add, the inviter's id and the pool's
-        keyword. The new device checks the chain up to that head: the hash
-        matches, the inviter was active there, and the add admitted its keys.
-      security: [{ session: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [device, welcome, epoch, chain]
-              properties:
-                device: { $ref: "#/components/schemas/DeviceIn" }
-                welcome: { $ref: "#/components/schemas/B64u" }
-                epoch: { type: integer, minimum: 1 }
-                chain:
-                  allOf: [{ $ref: "#/components/schemas/ChainEntry" }]
-                  description: The add entry, signed by the approving member.
-      responses:
-        "201":
-          description: Welcome stored, device invited.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [inviteExpiresAt]
-                properties:
-                  inviteExpiresAt: { type: integer }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/offers/{offerId}/answer:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-      - $ref: "#/components/parameters/OfferId"
-    put:
-      tags: [Offers]
-      summary: Answer an offer with the member's nonce (the member)
-      description: >
-        The first step after reading the hello, before any key is sealed. The
-        body is the member's nonce sealed under the offer's K_psk, at most 1024
-        bytes. Once per offer: a different answer, from any pool, is
-        `409 offer_taken`; the same answer from the same pool is accepted
-        again, so a member whose response was lost can retry. A pool of
-        another app than the offer's is `409 app_mismatch`. Only the
-        answering pool may later post the welcome.
-      security: [{ session: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [answer]
-              properties:
-                answer: { $ref: "#/components/schemas/B64u" }
-      responses:
-        "204": { description: Answered. }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-  /v1/offers/{offerId}/welcome:
-    parameters:
-      - $ref: "#/components/parameters/OfferId"
-    get:
-      tags: [Offers]
-      summary: Poll for the welcome (the new device)
-      description: >
-        `202` while waiting, then `200` once; the offer then moves to `collected`, and `404` follows.
-        Another owner token answers `404` as if the offer were unknown. 120 a
-        minute per address.
-      security: [{ offerOwner: [] }]
-      responses:
-        "200":
-          description: The welcome, read once.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [poolId, welcome, inviteExpiresAt]
-                properties:
-                  poolId: { $ref: "#/components/schemas/PoolId" }
-                  welcome: { $ref: "#/components/schemas/B64u" }
-                  inviteExpiresAt: { type: integer }
-        "202":
-          description: Not answered yet.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [state, expiresAt]
-                properties:
-                  state: { type: string, enum: [waiting] }
-                  expiresAt: { type: integer }
-        "400": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }
-  /v1/offers/{offerId}/reveal:
-    parameters:
-      - $ref: "#/components/parameters/OfferId"
-    put:
-      tags: [Offers]
-      summary: Reveal the new device's nonce (the new device)
-      description: >
-        Sent after a member answered, before any welcome. The body is the
-        nonce sealed under the offer's K_psk, at most 1024 bytes. The member
-        checks it against the commitment in the hello before showing digits.
-        Once per offer; `404` before an answer, for another owner token, or
-        for a different reveal after one. The same reveal is accepted again,
-        so a device whose response was lost can retry.
-      security: [{ offerOwner: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [reveal]
-              properties:
-                reveal: { $ref: "#/components/schemas/B64u" }
-      responses:
-        "204": { description: Revealed. }
-        "400": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }
+
   /v1/kits/{kitId}:
     parameters:
       - $ref: "#/components/parameters/KitId"
@@ -817,185 +145,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/records:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-    post:
-      tags: [Records]
-      summary: Push 1 to 200 records atomically
-      description: >
-        Needs the `Kodsync-Protocol` header equal to the pool's protocol.
-        Per record: missing with `baseRev` 0 is written as rev 1; present with
-        `baseRev` equal to its rev is written as rev + 1; anything else is a
-        conflict and not written. `seq` rises with every accepted write.
-        `data` decodes to 330 to 262144 bytes. Its first byte must be the pool's
-        protocol, its second byte may set only defined flags (bits 0 to 2), and the tombstone
-        flag (bit 1) must agree with `deleted`. Otherwise `400` names
-        `records[i].data`.
-      security: [{ session: [] }]
-      parameters:
-        - name: Kodsync-Protocol
-          in: header
-          required: true
-          schema: { type: integer, example: 2 }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/PushRecords" }
-      responses:
-        "200":
-          description: Per-record outcome.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/PushResult" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-        "413": { $ref: "#/components/responses/Error" }
-        "426": { $ref: "#/components/responses/Error" }
-        "507": { $ref: "#/components/responses/Error" }
-    get:
-      tags: [Records]
-      summary: Pull records by sequence number
-      description: >
-        `after` is also recorded as this device's read position, which lets the
-        server drop tombstones every active device has read past.
-      security: [{ session: [] }]
-      parameters:
-        - name: after
-          in: query
-          schema: { type: integer, minimum: 0, default: 0 }
-        - name: limit
-          in: query
-          schema: { type: integer, minimum: 1, maximum: 1000, default: 500 }
-      responses:
-        "200":
-          description: A page of records.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/Pull" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-        "426": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/blobs/{blobId}:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-      - $ref: "#/components/parameters/BlobId"
-    get:
-      tags: [Blobs]
-      summary: The chunk numbers the server holds for a blob
-      description: >
-        Lets a resuming upload send only the chunks that are missing. Reveals
-        nothing the chunk routes do not.
-      security: [{ session: [] }]
-      responses:
-        "200":
-          description: The chunk numbers, ascending.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/BlobChunks" }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-        "426": { $ref: "#/components/responses/Error" }
-    delete:
-      tags: [Blobs]
-      summary: Delete a blob's chunks
-      description: >
-        Frees the bytes they count toward the pool's quota. Deleting a blob
-        that is already gone is `204` too.
-      security: [{ session: [] }]
-      responses:
-        "204": { description: Deleted. }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-        "426": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/blobs/{blobId}/chunks/{n}:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-      - $ref: "#/components/parameters/BlobId"
-      - $ref: "#/components/parameters/ChunkNumber"
-    put:
-      tags: [Blobs]
-      summary: Store one sealed chunk
-      description: >
-        The body is a CMS envelope under a symmetric key (`P3`) whose content
-        is exactly 4194304 bytes (one 4 MiB block, padded). Any other content
-        size is refused. A body over 4198400 bytes is `413`. Needs
-        the `Kodsync-Protocol` header equal to the pool's protocol. Storing a
-        chunk again replaces it; only growth counts against the quota.
-      security: [{ session: [] }]
-      parameters:
-        - name: Kodsync-Protocol
-          in: header
-          required: true
-          schema: { type: integer, example: 2 }
-      requestBody:
-        required: true
-        content:
-          application/octet-stream:
-            schema: { type: string, format: binary }
-      responses:
-        "204": { description: Stored. }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-        "413": { $ref: "#/components/responses/Error" }
-        "426": { $ref: "#/components/responses/Error" }
-        "507": { $ref: "#/components/responses/Error" }
-    get:
-      tags: [Blobs]
-      summary: Fetch one sealed chunk
-      security: [{ session: [] }]
-      responses:
-        "200":
-          description: "The sealed chunk, as it was stored: 4194504 bytes."
-          content:
-            application/octet-stream:
-              schema: { type: string, format: binary }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-        "426": { $ref: "#/components/responses/Error" }
-  /v1/pools/{poolId}/events:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-    get:
-      tags: [Records]
-      summary: Live change notices as a server-sent event stream
-      description: >
-        Sends `text/event-stream`. Each event's `data` is JSON carrying a
-        counter only, never content: `{"seq": n}` after a record write commits
-        (n is the pool's latest seq), `{"chain": n}` after a membership entry
-        commits, `{"resync": true}` when notices were dropped. A comment line
-        arrives every 25 seconds. The stream ends when the device is removed,
-        the pool is deleted or the session expires; reconnect then, and expect
-        `401` or `410` if the device is gone. Past `KODSYNC_MAX_STREAMS_PER_DEVICE`
-        or `KODSYNC_MAX_STREAMS` open streams the answer is `503 server_busy`.
-      security: [{ session: [] }]
-      responses:
-        "200":
-          description: An open event stream.
-          content:
-            text/event-stream:
-              schema: { type: string }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "410": { $ref: "#/components/responses/Error" }
-        "426": { $ref: "#/components/responses/Error" }
-        "503": { $ref: "#/components/responses/Error" }
+
   /v1/rendezvous/{topic}:
     parameters:
       - $ref: "#/components/parameters/Topic"
@@ -1065,6 +215,7 @@ paths:
                         expiresAt: { type: integer, description: Unix seconds. }
         "400": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
+
   /v1/relay/{token}:
     parameters:
       - name: token
@@ -1096,6 +247,7 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+
   /admin:
     get:
       tags: [Admin]
@@ -1108,6 +260,7 @@ paths:
             text/html:
               schema: { type: string }
         "404": { $ref: "#/components/responses/Error" }
+
   /admin/app.js:
     get:
       tags: [Admin]
@@ -1120,6 +273,7 @@ paths:
             text/javascript:
               schema: { type: string }
         "404": { $ref: "#/components/responses/Error" }
+
   /admin/v1/stats:
     get:
       tags: [Admin]
@@ -1134,6 +288,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+
   /admin/v1/pools:
     get:
       tags: [Admin]
@@ -1158,6 +313,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+
   /admin/v1/pools/{poolId}:
     parameters:
       - $ref: "#/components/parameters/PoolId"
@@ -1185,12 +341,217 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+
+  /v1/feed-pools:
+    post:
+      tags: [Pools]
+      summary: Register a feed pool from its genesis entry
+      description: >
+        The genesis entry is signed by the creator's device key and names the
+        recovery kit. The creator becomes the owner and an invited member; the
+        kit gets a reserved device row. `entries` are the chain entries after
+        genesis, base64url, in seq order. They apply under the same rules as a
+        segment's entries, and the registering device must be a member once they
+        have applied. The registering device then becomes active and gets a
+        session. A stranger holding only the genesis is refused and no pool row
+        is written. `403 device_not_member` when the device is not a member, and
+        `409 pool_exists` for a taken or retired pool id. Pool creation is
+        refused with `403 pool_creation_closed` unless entitlement keys are set
+        or open creation is on, and with `403 entitlement_required` without a
+        valid entitlement token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FeedPoolCreate" }
+      responses:
+        "201":
+          description: Pool registered; the registering device has a session.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FeedPoolCreated" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "426": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /v1/pools/{poolId}:
+    parameters:
+      - $ref: "#/components/parameters/PoolId"
+    delete:
+      tags: [Pools]
+      summary: Delete the pool's server copy
+      description: >
+        Owner only. The body is a fresh challenge and a signature by the owner's
+        device key over `delete-pool`. Deleting the pool frees its id for no
+        one: the id is retired.
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Proof" }
+      responses:
+        "204": { description: The pool is gone. }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+
+  /v1/pools/{poolId}/files:
+    parameters:
+      - $ref: "#/components/parameters/PoolId"
+      - name: dir
+        in: query
+        required: true
+        description: A folder under the pool's roots, such as `feeds` or `feeds/<deviceId>`.
+        schema: { type: string, maxLength: 512 }
+    get:
+      tags: [Files]
+      summary: List the names one level below a folder
+      description: >
+        Files and folders alike, sorted, each name once. A folder that holds
+        nothing lists nothing.
+      security: [{ session: [] }]
+      responses:
+        "200":
+          description: The names.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FileNames" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /v1/pools/{poolId}/files/{path}:
+    parameters:
+      - $ref: "#/components/parameters/PoolId"
+      - $ref: "#/components/parameters/FilePath"
+    get:
+      tags: [Files]
+      summary: Read one file
+      description: >
+        The bytes as stored, as `application/octet-stream`, with the header
+        `x-kodsync-written-ms`: the store's clock when the file was written.
+        A recovery's wait is counted from that value.
+      security: [{ session: [] }]
+      responses:
+        "200":
+          description: The file.
+          headers:
+            x-kodsync-written-ms:
+              description: Unix milliseconds on the store's clock.
+              schema: { type: integer }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [Files]
+      summary: Write one file, once
+      description: >
+        The body is the raw file, at most 8 MiB, sent as `application/octet-stream`.
+        A file under `feeds/<deviceId>/<seq>.seg` must be a feed segment signed by
+        that device's current key, carry the pool id and the seq its name gives,
+        and may be relayed by any member. Its chain entries then apply. A file
+        under `recover/` whose name ends in `.start` or `.complete` must be a
+        kit-signed chain entry; the kit device may write only under `recover/` and
+        `clock/`. `201` when written, `409 file_exists` when the path holds a file
+        already. Authority rules for the chain entries are in the description of
+        `/v1/pools/{poolId}/files` and `info`.
+      security: [{ session: [] }]
+      responses:
+        "201": { description: The file is stored. }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "507": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [Files]
+      summary: Remove a file or a folder
+      description: >
+        A device removes its own feed. Another device's feed, and any other
+        path, is removed by the owner when the path is another device's feed,
+        and by any member otherwise. The kit device may delete only under `clock/`.
+      security: [{ session: [] }]
+      responses:
+        "204": { description: Removed. }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /v1/offers/{offerId}:
+    parameters:
+      - $ref: "#/components/parameters/OfferId"
+    delete:
+      tags: [Offers]
+      summary: Remove an offer and its files
+      description: Only the device that posted the hello holds its owner token.
+      security: [{ offerOwner: [] }]
+      responses:
+        "204": { description: Removed, or already gone. }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /v1/offers/{offerId}/{name}:
+    parameters:
+      - $ref: "#/components/parameters/OfferId"
+      - $ref: "#/components/parameters/OfferName"
+    put:
+      tags: [Offers]
+      summary: Write one file of an offer, once
+      description: >
+        The four files of one pairing: `hello`, `answer`, `reveal` and `welcome`,
+        each sealed under keys the server never sees. The `hello` comes first,
+        carries the bearer owner token (`Authorization: Bearer` with 64 random
+        bytes, base64url) and opens the offer for 15 minutes; the other files need
+        a live hello. A file is written once. `201` when written, `409` when the
+        name holds a file already, `410 offer_gone` when no live offer, `413`
+        past the file's size (hello 16 KiB, answer 16 KiB, reveal 1 KiB, welcome
+        64 KiB), `401 token_invalid` for a hello without the owner token, and
+        `429` past the address budget. A live offer is capped per server
+        (`503 server_busy`) and per address.
+      responses:
+        "201": { description: The file is stored. }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    get:
+      tags: [Offers]
+      summary: Read one file of an offer
+      description: >
+        The bytes, as `application/octet-stream`. `404` while the file is not
+        written yet, `410 offer_gone` when the offer has ended or never existed.
+      responses:
+        "200":
+          description: The file.
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "404": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     session:
       type: http
       scheme: bearer
-      description: A session token from `POST /v1/sessions`, `POST /v1/pools` or `POST /v1/pools/{poolId}/recover`.
+      description: A session token from `POST /v1/sessions` or `POST /v1/feed-pools`.
     admin:
       type: http
       scheme: bearer
@@ -1213,28 +574,26 @@ components:
       in: path
       required: true
       schema: { $ref: "#/components/schemas/PoolId" }
-    BlobId:
-      name: blobId
-      in: path
-      required: true
-      description: 22 characters of base64url (16 random bytes).
-      schema: { type: string, minLength: 22, maxLength: 22 }
-    ChunkNumber:
-      name: n
-      in: path
-      required: true
-      description: Canonical decimal, 0 to 1023.
-      schema: { type: integer, minimum: 0, maximum: 1023 }
-    DeviceId:
-      name: deviceId
-      in: path
-      required: true
-      schema: { $ref: "#/components/schemas/Id22" }
     OfferId:
       name: offerId
       in: path
       required: true
       schema: { $ref: "#/components/schemas/Id22" }
+    OfferName:
+      name: name
+      in: path
+      required: true
+      description: One of the four offer files.
+      schema: { type: string, enum: [hello, answer, reveal, welcome] }
+    FilePath:
+      name: path
+      in: path
+      required: true
+      description: >
+        A file's path under the pool's roots: `feeds`, `wraps`, `recover`,
+        `offers`, `clock` or `blobs`. Each name is 1 to 64 bytes of letters,
+        digits, `-`, `_` or `.`. At most six names and 512 bytes.
+      schema: { type: string, maxLength: 512 }
     Topic:
       name: topic
       in: path
@@ -1244,84 +603,25 @@ components:
   responses:
     Error:
       description: >
-        An error. `code` is stable: `invalid_request`, `token_invalid`,
-        `challenge_invalid`, `signature_invalid`, `pool_mismatch`,
-        `entitlement_required`, `pool_creation_closed`, `pool_not_found`, `device_not_found`, `offer_gone`, `pool_exists`,
-        `device_exists`, `offer_exists`, `offer_taken`, `offer_unconfirmed`, `app_mismatch`,
-        `protocol_mismatch`,
-        `epoch_conflict`, `recipients_mismatch`, `pool_full`, `device_removed`,
-        `invite_expired`, `body_too_large`, `record_too_large`,
-        `batch_too_large`, `protocol_unsupported`, `protocol_retired`,
-        `rate_limited` (with `Retry-After`), `server_busy` (with `Retry-After`),
-        `quota_exceeded`, `chunk_too_large`, `chunk_not_found`, `not_found`,
-        `not_permitted`, `chain_invalid`, `chain_conflict`, `epoch_retired`, `kit_exists`,
-        `kit_spent`, `kit_not_found`, `no_recovery` (`409`, a veto or cancel with
-        no open recovery), `recovery_open`, `recovery_waiting`,
-        `recovery_changed`, `rotation_pending`, `rotation_not_due`,
-        `owner_transfer_first`, `owner_target_invalid`, `unhealthy` (`503`),
-        `not_listening` and `already_listening` (relay), and `request_timeout`
-        (`408`, a request or body that arrives too slowly), `internal` (`500`, the server failed; the cause is logged, not returned).
+        An error. `code` is stable. Codes: `invalid_request` (400, `field` names
+        the input), `token_invalid` (401), `signature_invalid` (401),
+        `challenge_invalid` (401), `chain_invalid` (400), `chain_conflict` (409),
+        `device_not_found` (404), `device_not_member` (403, a registration whose
+        device is not a member after its entries), `device_removed` (410, with
+        `removal`), `device_exists` (409), `pool_not_found` (404), `pool_exists`
+        (409, a taken or retired pool id), `pool_mismatch` (400), `pool_creation_closed`
+        (403), `entitlement_required` (403), `not_permitted` (403), `not_found` (404),
+        `file_exists` (409), `file_too_large` (413), `body_too_large` (413),
+        `quota_exceeded` (507, the pool's byte budget), `offer_gone` (410),
+        `protocol_unsupported` (426), `protocol_retired` (426),
+        `kit_exists` (409), `kit_not_found` (404), `rate_limited` (429, with
+        `Retry-After`), `server_busy` (503, with `Retry-After`), `request_timeout`
+        (408), `unhealthy` (503), `not_listening` and `already_listening` (relay),
+        and `internal` (500; the cause is logged, not returned).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
-          examples:
-            epoch_conflict:
-              value:
-                error: { code: epoch_conflict, message: The rotation is not based on the current epoch., currentEpoch: 2 }
   schemas:
-    BlobChunks:
-      type: object
-      required: [chunks]
-      properties:
-        chunks: { type: array, items: { type: integer, minimum: 0, maximum: 1023 } }
-    Error:
-      type: object
-      required: [error]
-      properties:
-        error:
-          type: object
-          required: [code, message]
-          additionalProperties: true
-          properties:
-            code: { type: string }
-            message: { type: string }
-            field: { type: string, description: "Set on `invalid_request`." }
-            currentEpoch: { type: integer, description: "On `epoch_conflict`." }
-            expected:
-              type: array
-              description: On `recipients_mismatch`, the recipient ids (or the epochs for a recovery kit).
-              items: {}
-            poolProtocol: { type: integer, description: "On `protocol_mismatch` and `protocol_unsupported`." }
-            deviceMin: { type: integer, description: "On an invite's `protocol_mismatch`." }
-            deviceMax: { type: integer, description: "On an invite's `protocol_mismatch`." }
-            serverMin: { type: integer, description: "On `protocol_unsupported`." }
-            serverMax: { type: integer, description: "On `protocol_unsupported`." }
-            limit: { type: integer, description: "On `quota_exceeded`, the limit that was hit." }
-            head:
-              type: object
-              description: "On `chain_conflict`, the chain head to sign again from."
-              properties:
-                seq: { type: integer }
-                hash: { type: string, description: "SHA-512 of the head entry, b64u." }
-    B64u:
-      type: string
-      description: Base64url without padding, canonical.
-      example: AAECAwQFBgcICQoLDA0ODw
-    Id22:
-      type: string
-      description: 16 bytes as 22 base64url characters.
-      pattern: "^[A-Za-z0-9_-]{22}$"
-      example: AAECAwQFBgcICQoLDA0ODw
-    PoolId:
-      type: string
-      description: 16 uppercase Crockford base32 symbols.
-      pattern: "^[0-9A-HJKMNP-TV-Z]{16}$"
-      example: 0123456789ABCDEF
-    App:
-      type: string
-      description: 2 to 32 of a-z, 0-9 and -, starting with a letter.
-      pattern: "^[a-z][a-z0-9-]{1,31}$"
-      example: notes
     Range:
       type: object
       required: [min, max, recommended]
@@ -1329,15 +629,7 @@ components:
         min: { type: integer }
         max: { type: integer }
         recommended: { type: integer }
-    Limits:
-      type: object
-      required: [poolBytes, poolRecords, poolDevices, recordBytes, batchRecords]
-      properties:
-        poolBytes: { type: integer }
-        poolRecords: { type: integer }
-        poolDevices: { type: integer }
-        recordBytes: { type: integer }
-        batchRecords: { type: integer }
+
     Notice:
       type: object
       required: [code, protocol, message, sunset]
@@ -1348,39 +640,54 @@ components:
         sunset:
           type: [string, "null"]
           description: "`YYYY-MM-DD`. Record writes are refused from this day."
-    Meta:
-      type: object
-      required: [server, api, protocol, notices]
-      properties:
-        server: { type: string, example: kodsync }
-        api: { type: integer, example: 1 }
-        protocol: { $ref: "#/components/schemas/Range" }
-        notices:
-          type: array
-          items: { $ref: "#/components/schemas/Notice" }
-        relay:
-          type: boolean
-          description: True only when the server runs the peer features (`KODSYNC_PEERS`).
+
+    App:
+      type: string
+      description: 2 to 32 of a-z, 0-9 and -, starting with a letter.
+      pattern: "^[a-z][a-z0-9-]{1,31}$"
+      example: notes
+
+    B64u:
+      type: string
+      description: Base64url without padding, canonical.
+      example: AAECAwQFBgcICQoLDA0ODw
+
+    Id22:
+      type: string
+      description: 16 bytes as 22 base64url characters.
+      pattern: "^[A-Za-z0-9_-]{22}$"
+      example: AAECAwQFBgcICQoLDA0ODw
+
+    PoolId:
+      type: string
+      description: 16 uppercase Crockford base32 symbols.
+      pattern: "^[0-9A-HJKMNP-TV-Z]{16}$"
+      example: 0123456789ABCDEF
+
     Challenge:
       type: object
       required: [challenge, expiresAt]
       properties:
         challenge: { $ref: "#/components/schemas/B64u" }
         expiresAt: { type: integer, description: Unix seconds. }
+
     Session:
       type: object
       required: [token, expiresAt]
       properties:
         token: { type: string, description: 64 random bytes as b64u. }
         expiresAt: { type: integer, description: Unix seconds, one hour on. }
+
     SignPub:
       type: string
       description: >
         b64u of 2592 bytes: raw ML-DSA-87 public key.
+
     BoxPub:
       type: string
       description: >
         b64u of 1568 bytes: raw ML-KEM-1024 encapsulation key.
+
     Signature:
       type: string
       description: >
@@ -1388,12 +695,14 @@ components:
         SignedData instead (RFC 5652, RFC 9882), with the signed body as
         eContent, the signer named by the SHA-512 of the public key cut to 32
         bytes, and the message digest, content type and signature checked.
+
     Proof:
       type: object
       required: [challenge, signature]
       properties:
         challenge: { $ref: "#/components/schemas/B64u" }
         signature: { $ref: "#/components/schemas/Signature" }
+
     DeviceIn:
       type: object
       required: [id, signPub, boxPub, platform, client, library, protocolMin, protocolMax]
@@ -1406,6 +715,7 @@ components:
         library: { type: string, pattern: "^[0-9A-Za-z.+-]{1,32}$", example: 1.0.0 }
         protocolMin: { type: integer, minimum: 1, maximum: 65535 }
         protocolMax: { type: integer, minimum: 1, maximum: 65535 }
+
     Device:
       type: object
       required: [id, status, signPub, boxPub, platform, client, library, protocolMin, protocolMax, joinedOn, joinedProtocol, joinedLibrary, lastSeenOn]
@@ -1423,83 +733,7 @@ components:
         joinedProtocol: { type: integer }
         joinedLibrary: { type: string }
         lastSeenOn: { type: string, format: date }
-    PoolInfo:
-      type: object
-      required: [poolId, app, protocol, currentEpoch, rotationDue, createdOn, lastWriteOn, recordCount, bytes, recovery, recoveryAttempt, ownerId, devices, limits, notices]
-      properties:
-        poolId: { $ref: "#/components/schemas/PoolId" }
-        app: { $ref: "#/components/schemas/App" }
-        ownerId: { type: string, description: The device that holds the owner role. Members only. }
-        protocol: { type: integer }
-        currentEpoch: { type: integer }
-        rotationDue: { type: boolean }
-        rotationDueBy: { type: [string, "null"], description: "The device, besides the owner, that may rotate while the pool is due. Null when only the owner may rotate." }
-        recordFloor: { type: integer, description: The oldest epoch whose records and wraps the server still keeps. Devices drop older keys once it passes them. }
-        recordHead: { type: integer, description: The newest record seq the server holds. A device that has seen a higher one refuses the answer as a rollback. }
-        createdOn: { type: string, format: date }
-        lastWriteOn: { type: string, format: date }
-        recordCount: { type: integer }
-        bytes: { type: integer }
-        recovery:
-          type: object
-          required: [signPub, boxPub]
-          properties:
-            signPub: { $ref: "#/components/schemas/SignPub" }
-            boxPub: { $ref: "#/components/schemas/BoxPub" }
-        recoveryAttempt:
-          description: The open recovery, or null.
-          allOf: [{ $ref: "#/components/schemas/RecoveryAttempt" }]
-          nullable: true
-        devices:
-          type: array
-          items: { $ref: "#/components/schemas/Device" }
-        limits: { $ref: "#/components/schemas/Limits" }
-        notices:
-          type: array
-          items: { $ref: "#/components/schemas/Notice" }
-    PoolCreated:
-      type: object
-      required: [session, pool]
-      properties:
-        session: { $ref: "#/components/schemas/Session" }
-        pool: { $ref: "#/components/schemas/PoolInfo" }
-    CreatePool:
-      type: object
-      required: [poolId, app, protocol, recovery, device, chain]
-      properties:
-        poolId: { $ref: "#/components/schemas/PoolId" }
-        app: { $ref: "#/components/schemas/App" }
-        protocol: { type: integer, example: 2 }
-        recovery:
-          type: object
-          required: [signPub, boxPub, wrapCommit, wraps]
-          properties:
-            signPub: { $ref: "#/components/schemas/SignPub" }
-            boxPub: { $ref: "#/components/schemas/BoxPub" }
-            wrapCommit: { type: string, description: "SHA-512 of \"kodsync/2/kit-wrap\" || wrap key, base64url, 64 bytes. The chain's kit entry carries it; the key itself never leaves the client." }
-            wraps:
-              type: array
-              description: Exactly one, for epoch 1.
-              items: { $ref: "#/components/schemas/EpochWrap" }
-        device: { $ref: "#/components/schemas/DeviceIn" }
-        chain:
-          allOf: [{ $ref: "#/components/schemas/ChainEntry" }]
-          description: >
-            The genesis entry, signed by the device's own key. Its payload, in
-            order, each field length-prefixed: deviceId, signPub, boxPub,
-            kitSignPub, kitId (32 bytes), kitPackage (366 bytes), kitBoxPub,
-            kitWrapCommit (64 bytes). The kit id is indexed for `GET /v1/kits/{kitId}`.
-        entitlement:
-          type: string
-          description: >
-            `b64u(P1)` from the app's backend: a CMS SignedData signed by the
-            backend's ML-DSA-87 key, whose eContent is `kodsync/2/entitlement\n`
-            followed by the claims JSON (`app`, `aud`, `poolId`, `exp`). Bound to
-            this poolId. Needed only on a server that gates creation.
-            Lifetime: `exp` is at most one hour after now (`3600` s). A token is not
-            single-use: until `exp` it can be replayed, but it allows creating only
-            its own `poolId` once (a second create answers `409 pool_exists`), and only
-            on its own `app` and `aud`.
+
     CreateSession:
       type: object
       required: [poolId, deviceId, challenge, signature, client, library, protocolMin, protocolMax]
@@ -1512,6 +746,7 @@ components:
         library: { type: string }
         protocolMin: { type: integer }
         protocolMax: { type: integer }
+
     SessionStarted:
       type: object
       required: [session, status, poolProtocol]
@@ -1519,182 +754,28 @@ components:
         session: { $ref: "#/components/schemas/Session" }
         status: { type: string, enum: [active] }
         poolProtocol: { type: integer }
-    Recover:
+
+    Meta:
       type: object
-      required: [device, chain]
+      required: [server, api, protocol, notices]
       properties:
-        device: { $ref: "#/components/schemas/DeviceIn" }
-        chain:
-          allOf: [{ $ref: "#/components/schemas/ChainEntry" }]
-          description: The recover-start entry, signed by the recovery key.
-    ChainEntry:
-      type: string
-      description: >
-        One chain entry as b64u of a P1 CMS SignedData (ML-DSA-87, the actor's
-        key), nothing else. Its eContent is `kodsync/2/chain\n`, then
-        length-prefixed app and poolId, then the body: u8 version 2, u64 sequence,
-        64-byte previous hash, u8 type, length-prefixed actor, length-prefixed
-        payload. At most 20480 bytes. The server checks it against the head it
-        extends.
-    ChainIn:
-      type: object
-      required: [chain]
-      properties:
-        chain: { $ref: "#/components/schemas/ChainEntry" }
-    ChainHead:
-      type: object
-      required: [seq, hash]
-      properties:
-        seq: { type: integer, minimum: 0 }
-        hash: { type: string, description: SHA-512 of the entry, b64u. }
-    Recovering:
-      type: object
-      required: [recovery]
-      properties:
-        recovery: { $ref: "#/components/schemas/RecoveryAttempt" }
-    RecoveryAttempt:
-      type: object
-      description: >
-        An open recovery as members see it. `startedAt` and `completesAt` are
-        server times, in Unix seconds.
-      required: [deviceId, client, platform, startedAt, completesAt]
-      properties:
-        deviceId: { $ref: "#/components/schemas/Id22" }
-        client: { type: string }
-        platform: { type: string }
-        startedAt: { type: integer }
-        completesAt: { type: integer }
-    RecoverComplete:
-      type: object
-      required: [chain]
-      properties:
-        chain:
-          allOf: [{ $ref: "#/components/schemas/ChainEntry" }]
-          description: >
-            The recover-complete entry, signed by the recovery key. Its payload
-            is `lp(deviceId)` only.
-    Recovered:
-      type: object
-      required: [session, pool, wraps]
-      properties:
-        session: { $ref: "#/components/schemas/Session" }
-        pool: { $ref: "#/components/schemas/PoolInfo" }
-        wraps:
+        server: { type: string, example: kodsync }
+        api: { type: integer, example: 1 }
+        protocol: { $ref: "#/components/schemas/Range" }
+        notices:
           type: array
-          description: The recovery wraps, one per epoch.
-          items: { $ref: "#/components/schemas/EpochWrap" }
-    EpochAck:
-      type: object
-      required: [deviceId, epoch, signature]
-      properties:
-        deviceId: { type: string }
-        epoch: { type: integer, minimum: 1 }
-        signature: { type: string, description: Unpadded base64url of a P1 CMS SignedData over the epoch-ack message (see Signature). }
-    EpochWrap:
-      type: object
-      required: [epoch, blob]
-      properties:
-        epoch: { type: integer, minimum: 1 }
-        blob: { type: string, description: a CMS envelope to the device's ML-KEM-1024 key with 196 bytes of content, as b64u. }
-    Rotate:
-      type: object
-      required: [epoch, wraps, recoveryBoxPub, chain]
-      properties:
-        epoch: { type: integer, example: 2 }
-        chain:
-          allOf: [{ $ref: "#/components/schemas/ChainEntry" }]
-          description: The rotate entry for this epoch, signed by an active device.
-        recoveryBoxPub:
-          allOf: [{ $ref: "#/components/schemas/BoxPub" }]
-          description: >
-            The kit key the `recovery` wrap is sealed to. `409
-            recovery_changed` when it is no longer the pool's.
-        wraps:
-          type: array
-          items:
-            type: object
-            required: [recipient, blob]
-            properties:
-              recipient: { type: string, description: "A device id or `recovery`." }
-              blob: { type: string, description: A CMS envelope to the device's ML-KEM-1024 key with 196 bytes of content, as b64u. }
-    PutRecovery:
-      type: object
-      required: [signPub, boxPub, wrapCommit, wraps, chain]
-      properties:
-        signPub: { $ref: "#/components/schemas/SignPub" }
-        boxPub: { $ref: "#/components/schemas/BoxPub" }
-        wrapCommit: { type: string, description: "SHA-512 of \"kodsync/2/kit-wrap\" || wrap key, base64url, 64 bytes. The chain's kit entry carries it; the key itself never leaves the client." }
-        wraps:
-          type: array
-          items: { $ref: "#/components/schemas/EpochWrap" }
-        chain:
-          allOf: [{ $ref: "#/components/schemas/ChainEntry" }]
-          description: The kit entry, signed by the owner.
-    Record:
-      type: object
-      required: [id, rev, seq, deleted, data]
-      properties:
-        id: { $ref: "#/components/schemas/Id22" }
-        rev: { type: integer }
-        seq: { type: integer }
-        deleted: { type: boolean }
-        data: { $ref: "#/components/schemas/B64u" }
-    PushRecords:
-      type: object
-      required: [records]
-      properties:
-        records:
-          type: array
-          minItems: 1
-          maxItems: 200
-          items:
-            type: object
-            required: [id, baseRev, deleted, data]
-            properties:
-              id: { $ref: "#/components/schemas/Id22" }
-              baseRev: { type: integer, minimum: 0 }
-              deleted: { type: boolean }
-              data: { type: string, description: 330 to 262144 bytes as b64u. }
-    PushResult:
-      type: object
-      required: [accepted, conflicts]
-      properties:
-        accepted:
-          type: array
-          items:
-            type: object
-            required: [id, rev, seq]
-            properties:
-              id: { $ref: "#/components/schemas/Id22" }
-              rev: { type: integer }
-              seq: { type: integer }
-        conflicts:
-          type: array
-          items:
-            type: object
-            required: [id, current]
-            properties:
-              id: { $ref: "#/components/schemas/Id22" }
-              current:
-                oneOf:
-                  - $ref: "#/components/schemas/Record"
-                  - type: "null"
-    Pull:
-      type: object
-      required: [records, cursor, more]
-      properties:
-        records:
-          type: array
-          items: { $ref: "#/components/schemas/Record" }
-        cursor: { type: integer, description: "Pass as `after` for the next page." }
-        more: { type: boolean }
+          items: { $ref: "#/components/schemas/Notice" }
+        relay:
+          type: boolean
+          description: True only when the server runs the peer features (`KODSYNC_PEERS`).
+
     AdminStats:
       type: object
-      required: [pools, devices, records, bytes, byProtocol, byApp, byLibrary, inactive, rotationDue, offersOpen, server, protocol]
+      required: [pools, devices, files, bytes, byProtocol, byApp, byLibrary, inactive, offersOpen, server, protocol]
       properties:
         pools: { type: integer }
         devices: { type: integer }
-        records: { type: integer }
+        files: { type: integer, description: Pool files held, across all pools. }
         bytes: { type: integer }
         byProtocol:
           type: array
@@ -1727,6 +808,7 @@ components:
         offersOpen: { type: integer }
         server: { type: string }
         protocol: { $ref: "#/components/schemas/Range" }
+
     AdminPools:
       type: object
       required: [pools, total]
@@ -1743,27 +825,23 @@ components:
               lastActivityOn: { type: string, format: date }
               lastWriteOn: { type: string, format: date }
               devices: { type: integer }
-              records: { type: integer }
               bytes: { type: integer }
-              rotationDue: { type: boolean }
               minProtocolMax:
                 type: [integer, "null"]
               libraries:
                 type: array
                 items: { type: string }
         total: { type: integer }
+
     AdminPool:
       type: object
       properties:
         poolId: { $ref: "#/components/schemas/PoolId" }
         app: { type: string }
         protocol: { type: integer }
-        currentEpoch: { type: integer }
-        rotationDue: { type: boolean }
         createdOn: { type: string, format: date }
         lastActivityOn: { type: string, format: date }
         lastWriteOn: { type: string, format: date }
-        recordCount: { type: integer }
         bytes: { type: integer }
         devices:
           type: array
@@ -1782,3 +860,51 @@ components:
               joinedProtocol: { type: integer }
               joinedLibrary: { type: string }
               lastSeenOn: { type: string, format: date }
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          additionalProperties: true
+          properties:
+            code: { type: string }
+            message: { type: string }
+            field: { type: string, description: "Set on `invalid_request`." }
+            removal: { type: string, description: "On `device_removed`: the signed chain entry that removed the device, b64u." }
+            head:
+              type: object
+              description: "On `chain_conflict`, the chain head to sign again from."
+              properties:
+                seq: { type: integer }
+                hash: { type: string, description: "SHA-512 of the head entry, b64u." }
+
+    FeedPoolCreate:
+      type: object
+      required: [poolId, app, protocol, device, chain]
+      properties:
+        poolId: { $ref: "#/components/schemas/PoolId" }
+        app: { $ref: "#/components/schemas/App" }
+        protocol: { type: integer, example: 2 }
+        device: { $ref: "#/components/schemas/DeviceIn" }
+        entitlement: { type: string, description: "A token from the app's backend, when the server takes entitlements." }
+        chain: { $ref: "#/components/schemas/B64u", description: "The genesis entry, signed by the creator's device key." }
+        entries:
+          type: array
+          default: []
+          description: The chain entries after genesis, in seq order. Applied as a segment's entries are.
+          items: { $ref: "#/components/schemas/B64u" }
+    FeedPoolCreated:
+      type: object
+      required: [session]
+      properties:
+        session: { $ref: "#/components/schemas/Session" }
+    FileNames:
+      type: object
+      required: [names]
+      properties:
+        names:
+          type: array
+          items: { type: string }

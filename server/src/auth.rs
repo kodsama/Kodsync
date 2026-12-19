@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Challenges, signatures, session tokens and the bearer extractors.
 
-use std::ops::Deref;
-
 use axum::extract::FromRequestParts;
 use axum::http::Method;
 use axum::http::header::AUTHORIZATION;
@@ -145,7 +143,7 @@ pub struct Proof {
 }
 
 /// Session, device and pool columns read for a bearer token.
-type SessionRow = (String, String, String, i64, i64, i64, i64, Vec<u8>);
+type SessionRow = (String, String, String, i64, i64, i64);
 
 /// The device a bearer token belongs to, with what the version gates need.
 pub struct Auth {
@@ -154,10 +152,6 @@ pub struct Auth {
     pub pool_protocol: u16,
     pub protocol_min: u16,
     pub protocol_max: u16,
-    /// When the session stops working; a live stream ends then.
-    pub expires_at: i64,
-    /// The session's token hash, to tell the calling session from the device's others.
-    pub token_hash: Vec<u8>,
 }
 
 /// Only an active device acts. Invited devices hold no session (the session
@@ -256,16 +250,6 @@ impl Auth {
             Err(ApiError::pool_mismatch())
         }
     }
-
-    /// A device that cannot speak the pool's protocol may still use sessions,
-    /// pool info and leave; the record routes call this.
-    pub fn require_protocol_range(&self) -> Result<(), ApiError> {
-        if (self.protocol_min..=self.protocol_max).contains(&self.pool_protocol) {
-            Ok(())
-        } else {
-            Err(ApiError::protocol_unsupported(self.pool_protocol))
-        }
-    }
 }
 
 fn bearer(parts: &Parts) -> Option<&str> {
@@ -304,7 +288,7 @@ impl Auth {
             .ok_or_else(ApiError::token_invalid)?
             .to_owned();
         let row: Option<SessionRow> = sqlx::query_as(
-            "SELECT s.pool_id, s.device_id, d.status, d.protocol_min, d.protocol_max, p.protocol, s.expires_at, s.token_hash
+            "SELECT s.pool_id, s.device_id, d.status, d.protocol_min, d.protocol_max, p.protocol
              FROM sessions s
              JOIN devices d ON d.pool_id = s.pool_id AND d.id = s.device_id
              JOIN pools p ON p.id = s.pool_id
@@ -314,8 +298,7 @@ impl Auth {
         .bind(crate::now())
         .fetch_optional(&state.db)
         .await?;
-        let Some((pool_id, device_id, status, min, max, protocol, expires_at, token_hash)) = row
-        else {
+        let Some((pool_id, device_id, status, min, max, protocol)) = row else {
             // A refused bearer costs a read; the budget per site caps how many reads
             // a site can make with bearers that match nothing.
             let ClientIp(ip) = ClientIp::from_request_parts(parts, state)
@@ -337,32 +320,7 @@ impl Auth {
             pool_protocol: protocol as u16,
             protocol_min: min as u16,
             protocol_max: max as u16,
-            expires_at,
-            token_hash,
         })
-    }
-}
-
-/// The caller of a key change: a rekey, a rotation, an ack or a removal. These
-/// skip the device's write budget. A rotation is what revokes a removed device,
-/// so blob uploads must never stall it. Each change has its own rule instead: a
-/// rotation needs the pool due, a rekey is rate-limited per device, and an ack
-/// or a removal is idempotent.
-pub struct KeyAuth(pub Auth);
-
-impl Deref for KeyAuth {
-    type Target = Auth;
-
-    fn deref(&self) -> &Auth {
-        &self.0
-    }
-}
-
-impl FromRequestParts<AppState> for KeyAuth {
-    type Rejection = ApiError;
-
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        Auth::authenticate(parts, state).await.map(Self)
     }
 }
 

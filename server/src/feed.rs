@@ -56,7 +56,10 @@ impl<'a> Segment<'a> {
             return Err("the segment is larger than 8 MiB");
         }
         let body = cms::content(raw).ok_or("the segment is not one CMS SignedData")?;
-        let mut r = Reader { bytes: body, pos: 0 };
+        let mut r = Reader {
+            bytes: body,
+            pos: 0,
+        };
         if r.take(4)? != MAGIC {
             return Err("not a feed segment");
         }
@@ -130,7 +133,10 @@ struct Reader<'a> {
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], &'static str> {
         let end = self.pos.checked_add(n).ok_or("length overflow")?;
-        let out = self.bytes.get(self.pos..end).ok_or("the segment is too short")?;
+        let out = self
+            .bytes
+            .get(self.pos..end)
+            .ok_or("the segment is too short")?;
         self.pos = end;
         Ok(out)
     }
@@ -174,5 +180,91 @@ mod tests {
     fn bytes_that_are_not_a_signed_object_are_refused() {
         assert!(Segment::parse(b"not cms").is_err());
         assert!(Segment::parse(&vec![0u8; SEGMENT_MAX_BYTES + 1]).is_err());
+    }
+
+    /// A segment body with the header fields and `entries` as (kind, bytes) pairs.
+    fn body(version: u8, magic: &[u8], seq: u64, prev: &[u8], entries: &[(u8, &[u8])]) -> Vec<u8> {
+        let mut out = magic.to_vec();
+        out.push(version);
+        for field in [&b"notes"[..], b"POOL", b"device"] {
+            out.extend_from_slice(&(field.len() as u16).to_be_bytes());
+            out.extend_from_slice(field);
+        }
+        out.extend_from_slice(&seq.to_be_bytes());
+        out.extend_from_slice(prev);
+        out.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+        for (kind, bytes) in entries {
+            out.push(*kind);
+            out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+            out.extend_from_slice(bytes);
+        }
+        out
+    }
+
+    fn signed(body: &[u8]) -> Vec<u8> {
+        cms::sign_p1(&crate::sign::SignKey::from_seed(&[1; 32]), body)
+    }
+
+    #[test]
+    fn a_well_formed_segment_parses_and_its_fields_are_read() {
+        let raw = signed(&body(2, MAGIC, 3, &[0; HASH_BYTES], &[(2, &b"entry"[..])]));
+        let segment = Segment::parse(&raw).expect("a segment");
+        assert_eq!(
+            (
+                segment.app.as_str(),
+                segment.pool_id.as_str(),
+                segment.device_id.as_str()
+            ),
+            ("notes", "POOL", "device")
+        );
+        assert_eq!(segment.seq, 3);
+        assert_eq!(
+            segment.chain_entries().collect::<Vec<_>>(),
+            vec![&b"entry"[..]]
+        );
+    }
+
+    #[test]
+    fn a_segment_with_a_bad_envelope_or_header_is_refused() {
+        let zero = [0; HASH_BYTES];
+        let refused = |body: Vec<u8>| Segment::parse(&signed(&body)).err();
+        assert_eq!(
+            refused(body(2, b"NOPE", 0, &zero, &[])),
+            Some("not a feed segment")
+        );
+        assert_eq!(
+            refused(body(9, MAGIC, 0, &zero, &[])),
+            Some("unknown feed version")
+        );
+        assert_eq!(
+            refused(body(2, MAGIC, 0, &[1; HASH_BYTES], &[])),
+            Some("segment 0 has a predecessor")
+        );
+        assert_eq!(
+            refused(body(2, MAGIC, 0, &zero, &[(42, b"x")])),
+            Some("unknown entry kind")
+        );
+        let mut trailing = body(2, MAGIC, 0, &zero, &[]);
+        trailing.push(0);
+        assert_eq!(refused(trailing), Some("trailing bytes in the segment"));
+        // The entry count follows the magic, version, three fields, seq and prev.
+        let mut too_many = body(2, MAGIC, 0, &zero, &[]);
+        let count_at = 4 + 1 + (2 + 5) + (2 + 4) + (2 + 6) + 8 + 64;
+        too_many[count_at..count_at + 4].copy_from_slice(&2000u32.to_be_bytes());
+        assert_eq!(refused(too_many), Some("too many entries"));
+        assert_eq!(
+            Segment::parse(&vec![0u8; SEGMENT_MAX_BYTES + 1]).err(),
+            Some("the segment is larger than 8 MiB")
+        );
+        assert_eq!(
+            Segment::parse(&signed(&body(2, MAGIC, 0, &zero, &[(1, b"x")]))[..10]).err(),
+            Some("the segment is not one CMS SignedData")
+        );
+    }
+
+    #[test]
+    fn a_feed_file_name_with_a_leading_zero_or_no_digits_is_not_a_seq() {
+        assert_eq!(segment_seq(".seg"), None);
+        assert_eq!(segment_seq("7.seg"), Some(7));
     }
 }

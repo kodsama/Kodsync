@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Who may change a pool's server state through its chain entries. A member
+//! that is not the owner cannot take ownership, swap the kit or remove another
+//! member, and a kit cannot join a device or change the owner. Entries that
+//! fail these rules change nothing, and the segment carrying them is still
+//! stored.
+
+mod common;
+
+use common::*;
+use kodsync::chain::{KIT_ACTOR, Kind};
+use serde_json::json;
+
+/// A chain entry of `kind` signed by `actor`, as a segment carries it.
+fn chain(pool: &Pool, actor: &Dev, seq: u64, kind: Kind, payload: &[u8]) -> (u8, Vec<u8>) {
+    (
+        SEG_CHAIN,
+        entry(
+            &pool.app, &pool.id, seq, &[0; 64], kind, &actor.id, payload, &actor.key,
+        ),
+    )
+}
+
+/// The kit signs in as the kit device with `key`, whatever the pool holds.
+async fn kit_session_with(h: &Harness, pool: &Pool, key: &SignKey) -> Reply {
+    let challenge = h.challenge().await;
+    let signature = sign_with(key, &pool.app, "session", &challenge, &pool.id, KIT_DEVICE);
+    h.post(
+        "/v1/sessions",
+        None,
+        json!({
+            "poolId": pool.id,
+            "deviceId": KIT_DEVICE,
+            "challenge": challenge,
+            "signature": signature,
+            "client": "kit/1.0.0",
+            "library": "1.0.0",
+            "protocolMin": 2,
+            "protocolMax": 2,
+        }),
+    )
+    .await
+}
+
+/// A pool whose owner added `bob` and `carol`, each of whom then signed in.
+/// Returns the members with their tokens.
+async fn pool_with_members(h: &Harness) -> (Pool, Dev, String, Dev) {
+    let pool = h.create_pool("app").await;
+    let bob = Dev::new();
+    let carol = Dev::new();
+    let reply = h
+        .write_segment(
+            &pool,
+            &pool.token,
+            &pool.owner,
+            1,
+            &[
+                chain(&pool, &pool.owner, 1, Kind::Add, &device_payload(&bob)),
+                chain(&pool, &pool.owner, 2, Kind::Add, &device_payload(&carol)),
+            ],
+        )
+        .await;
+    reply.expect(201);
+    let bob_token = h.token(&pool.id, &bob).await;
+    (pool, bob, bob_token, carol)
+}
+
+#[tokio::test]
+async fn a_member_cannot_make_itself_owner() {
+    let h = Harness::new().await;
+    let (pool, bob, bob_token, _carol) = pool_with_members(&h).await;
+    // The owner's own feed, which only the owner may delete while it owns the pool.
+    h.write_segment(&pool, &pool.token, &pool.owner, 0, &[])
+        .await
+        .expect(201);
+    let forged = h
+        .write_segment(
+            &pool,
+            &bob_token,
+            &bob,
+            0,
+            &[chain(&pool, &bob, 3, Kind::Owner, &remove_payload(&bob.id))],
+        )
+        .await;
+    forged.expect(201);
+    let delete = h
+        .delete_file(
+            &pool.id,
+            &bob_token,
+            &format!("feeds/{}/0.seg", pool.owner.id),
+        )
+        .await;
+    delete.expect_error(403, "not_permitted");
+}
+
+#[tokio::test]
+async fn a_member_cannot_swap_the_kit_key() {
+    let h = Harness::new().await;
+    let (pool, bob, bob_token, _carol) = pool_with_members(&h).await;
+    let attacker = signing_key();
+    let kit_box = box_pub();
+    let forged = h
+        .write_segment(
+            &pool,
+            &bob_token,
+            &bob,
+            0,
+            &[chain(
+                &pool,
+                &bob,
+                3,
+                Kind::Kit,
+                &kit_payload(&attacker, &kit_id_for(&attacker.public()), &kit_box),
+            )],
+        )
+        .await;
+    forged.expect(201);
+    kit_session_with(&h, &pool, &pool.recovery)
+        .await
+        .expect(200);
+    kit_session_with(&h, &pool, &attacker)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+#[tokio::test]
+async fn a_member_cannot_remove_another_member() {
+    let h = Harness::new().await;
+    let (pool, bob, bob_token, carol) = pool_with_members(&h).await;
+    h.write_segment(
+        &pool,
+        &bob_token,
+        &bob,
+        0,
+        &[chain(
+            &pool,
+            &bob,
+            3,
+            Kind::Remove,
+            &remove_payload(&carol.id),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &carol).await.expect(200);
+}
+
+#[tokio::test]
+async fn a_kit_signed_add_or_owner_in_a_recovery_file_is_ignored() {
+    let h = Harness::new().await;
+    let (pool, bob, bob_token, _carol) = pool_with_members(&h).await;
+    let stranger = Dev::new();
+    let kit_add = entry(
+        &pool.app,
+        &pool.id,
+        1,
+        &[0; 64],
+        Kind::Add,
+        KIT_ACTOR,
+        &device_payload(&stranger),
+        &pool.recovery,
+    );
+    h.write_recovery(&pool, "stranger.start", kit_add)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &stranger)
+        .await
+        .expect_error(401, "signature_invalid");
+
+    let kit_owner = entry(
+        &pool.app,
+        &pool.id,
+        2,
+        &[0; 64],
+        Kind::Owner,
+        KIT_ACTOR,
+        &remove_payload(&bob.id),
+        &pool.recovery,
+    );
+    h.write_recovery(&pool, "takeover.complete", kit_owner)
+        .await
+        .expect(201);
+    h.write_segment(&pool, &pool.token, &pool.owner, 0, &[])
+        .await
+        .expect(201);
+    h.delete_file(
+        &pool.id,
+        &bob_token,
+        &format!("feeds/{}/0.seg", pool.owner.id),
+    )
+    .await
+    .expect_error(403, "not_permitted");
+}
+
+#[tokio::test]
+async fn the_owners_entries_still_apply() {
+    let h = Harness::new().await;
+    let (pool, bob, bob_token, carol) = pool_with_members(&h).await;
+    h.write_segment(&pool, &pool.token, &pool.owner, 10, &[])
+        .await
+        .expect(201);
+    // Bob cannot delete the owner's feed before the owner hands it over.
+    h.delete_file(
+        &pool.id,
+        &bob_token,
+        &format!("feeds/{}/10.seg", pool.owner.id),
+    )
+    .await
+    .expect_error(403, "not_permitted");
+
+    let new_kit = signing_key();
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        11,
+        &[chain(
+            &pool,
+            &pool.owner,
+            3,
+            Kind::Kit,
+            &kit_payload(&new_kit, &kit_id_for(&new_kit.public()), &box_pub()),
+        )],
+    )
+    .await
+    .expect(201);
+    kit_session_with(&h, &pool, &new_kit).await.expect(200);
+    kit_session_with(&h, &pool, &pool.recovery)
+        .await
+        .expect_error(401, "signature_invalid");
+
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        12,
+        &[chain(
+            &pool,
+            &pool.owner,
+            4,
+            Kind::Remove,
+            &remove_payload(&carol.id),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &carol)
+        .await
+        .expect_error(410, "device_removed");
+
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        13,
+        &[chain(
+            &pool,
+            &pool.owner,
+            5,
+            Kind::Owner,
+            &remove_payload(&bob.id),
+        )],
+    )
+    .await
+    .expect(201);
+    h.delete_file(
+        &pool.id,
+        &bob_token,
+        &format!("feeds/{}/10.seg", pool.owner.id),
+    )
+    .await
+    .expect(204);
+}
+
+#[tokio::test]
+async fn a_member_may_remove_itself() {
+    let h = Harness::new().await;
+    let (pool, bob, bob_token, _carol) = pool_with_members(&h).await;
+    h.write_segment(
+        &pool,
+        &bob_token,
+        &bob,
+        0,
+        &[chain(
+            &pool,
+            &bob,
+            3,
+            Kind::Remove,
+            &remove_payload(&bob.id),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &bob)
+        .await
+        .expect_error(410, "device_removed");
+}
+
+/// The registration body for `device` with `entries` after genesis.
+async fn register(
+    h: &Harness,
+    id: &str,
+    owner: &Dev,
+    recovery: &SignKey,
+    device: &Dev,
+    entries: &[Vec<u8>],
+) -> Reply {
+    h.post(
+        "/v1/feed-pools",
+        None,
+        json!({
+            "poolId": id,
+            "app": "app",
+            "protocol": 2,
+            "device": device.json(2, 2),
+            "chain": b64u(&genesis_entry("app", id, owner, recovery)),
+            "entries": entries.iter().map(|e| b64u(e)).collect::<Vec<_>>(),
+        }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_stranger_holding_the_genesis_is_refused_and_leaves_no_pool() {
+    let h = Harness::new().await;
+    let owner = Dev::new();
+    let recovery = signing_key();
+    let id = pool_id();
+    let stranger = Dev::new();
+    register(&h, &id, &owner, &recovery, &stranger, &[])
+        .await
+        .expect_error(403, "device_not_member");
+    let rows = h
+        .sql_i64("SELECT COUNT(*) FROM pools WHERE id = $1", &id)
+        .await;
+    assert_eq!(rows, 0, "a refused registration leaves no pool row");
+}
+
+#[tokio::test]
+async fn the_creator_registers_with_no_entries() {
+    let h = Harness::new().await;
+    let owner = Dev::new();
+    let recovery = signing_key();
+    let id = pool_id();
+    register(&h, &id, &owner, &recovery, &owner, &[])
+        .await
+        .expect(201);
+    assert_eq!(
+        h.sql_i64("SELECT COUNT(*) FROM pools WHERE id = $1", &id)
+            .await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_member_added_in_the_chain_registers_with_its_add_entry() {
+    let h = Harness::new().await;
+    let owner = Dev::new();
+    let recovery = signing_key();
+    let id = pool_id();
+    let member = Dev::new();
+    let add = entry(
+        "app",
+        &id,
+        1,
+        &[0; 64],
+        Kind::Add,
+        &owner.id,
+        &device_payload(&member),
+        &owner.key,
+    );
+    register(&h, &id, &owner, &recovery, &member, &[add])
+        .await
+        .expect(201);
+}
+
+#[tokio::test]
+async fn a_removed_member_is_refused_at_registration() {
+    let h = Harness::new().await;
+    let owner = Dev::new();
+    let recovery = signing_key();
+    let id = pool_id();
+    let member = Dev::new();
+    let add = entry(
+        "app",
+        &id,
+        1,
+        &[0; 64],
+        Kind::Add,
+        &owner.id,
+        &device_payload(&member),
+        &owner.key,
+    );
+    let remove = entry(
+        "app",
+        &id,
+        2,
+        &[0; 64],
+        Kind::Remove,
+        &owner.id,
+        &remove_payload(&member.id),
+        &owner.key,
+    );
+    register(&h, &id, &owner, &recovery, &member, &[add, remove])
+        .await
+        .expect_error(403, "device_not_member");
+}

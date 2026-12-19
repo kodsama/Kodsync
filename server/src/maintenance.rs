@@ -7,7 +7,7 @@ use sqlx::Connection;
 
 use crate::db::{Backend, Scope, begin_write};
 use crate::error::ApiError;
-use crate::protocol::{OFFER_KEEP_SECS, REMOVED_KEEP_DAYS};
+use crate::protocol::REMOVED_KEEP_DAYS;
 use crate::state::AppState;
 
 pub const INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -65,78 +65,18 @@ pub async fn sweep(state: &AppState, now: i64) -> Result<(), ApiError> {
 }
 
 async fn sweep_all(state: &AppState, now: i64) -> Result<(), ApiError> {
-    // A collected or cancelled offer is already gone; an uncollected one lingers a day.
+    // A challenge, a session and a presence are no use past their expiry.
     purge_expired(state, "challenges", "challenge", now, "").await?;
     purge_expired(state, "sessions", "token_hash", now, "").await?;
-    // A waiting offer is no use past its expiry, so it goes then. A welcomed or
-    // collected one is kept a day more, for the device that is still reading it.
-    purge_expired(state, "offers", "id", now, "AND state = 'waiting'").await?;
-    purge_expired(state, "offer_files", "offer_id, name", now, "").await?;
-    purge_expired(state, "offers", "id", now - OFFER_KEEP_SECS, "").await?;
     purge_expired(state, "presences", "id", now, "").await?;
-
-    // An invite that nobody took up leaves a device the pool may have sealed
-    // keys for, so the remaining members must rotate. Each pool's change is made
-    // under that pool's lock, and re-checks the invite there: a device that
-    // joined since the read is not invited any more and stays.
-    let lapsed: Vec<(String, String)> = sqlx::query_as(
-        "SELECT pool_id, id FROM devices WHERE status = 'invited' AND invite_expires_at <= $1",
-    )
-    .bind(now)
-    .fetch_all(&state.db)
-    .await?;
-    for (pool_id, device_id) in &lapsed {
-        let mut tx = begin_write(state, Scope::Pool(pool_id)).await?;
-        let deleted = sqlx::query(
-            "DELETE FROM devices WHERE pool_id = $1 AND id = $2
-             AND status = 'invited' AND invite_expires_at <= $3",
-        )
-        .bind(pool_id)
-        .bind(device_id)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        // A device that joined since the read is still there, so its wraps stay
-        // and the pool is not marked for rotation on its account.
-        sqlx::query(
-            "DELETE FROM wraps WHERE pool_id = $1 AND recipient = $2
-             AND NOT EXISTS (SELECT 1 FROM devices WHERE pool_id = $1 AND id = $2)",
-        )
-        .bind(pool_id)
-        .bind(device_id)
-        .execute(&mut *tx)
-        .await?;
-        // A sweep that finds the invite already gone has marked the pool already.
-        if deleted > 0 {
-            sqlx::query(
-                "UPDATE pools SET rotation_due = 1 WHERE id = $1
-                 AND EXISTS (SELECT 1 FROM devices WHERE pool_id = $1 AND status IN ('active', 'invited'))",
-            )
-            .bind(pool_id)
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await?;
-    }
-
+    // An offer's files expire together with its hello.
+    purge_expired(state, "offer_files", "offer_id, name", now, "").await?;
     let mut tx = begin_write(state, Scope::Rows).await?;
     sqlx::query("DELETE FROM devices WHERE status = 'removed' AND removed_on <= $1")
         .bind(crate::day(now - REMOVED_KEEP_DAYS * 86_400))
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-
-    // A tombstone goes once every active device has read past it. A pool with
-    // no active device keeps its tombstones: a recovering device may need them.
-    let pools: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT pool_id FROM records WHERE deleted = 1")
-            .fetch_all(&state.db)
-            .await?;
-    for pool_id in pools {
-        purge_tombstones(state, &pool_id).await?;
-    }
-
     if state.backend == Backend::Postgres {
         purge_rate_windows(state, now).await?;
     }
@@ -167,58 +107,6 @@ async fn purge_expired(
             .rows_affected();
         tx.commit().await?;
         if (deleted as i64) < BATCH {
-            return Ok(());
-        }
-    }
-}
-
-/// Removes one pool's tombstones that every active device has read past, in
-/// batches. The pool's counters drop by exactly what each batch removed.
-async fn purge_tombstones(state: &AppState, pool_id: &str) -> Result<(), ApiError> {
-    // Most pools with tombstones keep them, because a device has not read past
-    // them yet. Checking first, without the pool's lock, spares those pools a
-    // write transaction each round.
-    let purgeable = sqlx::query(
-        "SELECT 1 FROM records WHERE pool_id = $1 AND deleted = 1
-         AND seq <= (SELECT MIN(read_seq) FROM devices WHERE pool_id = $2 AND status = 'active')
-         LIMIT 1",
-    )
-    .bind(pool_id)
-    .bind(pool_id)
-    .fetch_optional(&state.db)
-    .await?;
-    if purgeable.is_none() {
-        return Ok(());
-    }
-    loop {
-        let mut tx = begin_write(state, Scope::Pool(pool_id)).await?;
-        // A pool with no active device has no floor, so the subquery is NULL and
-        // nothing matches: its tombstones stay.
-        let removed: Vec<(i64,)> = sqlx::query_as(
-            "DELETE FROM records WHERE (pool_id, id) IN
-             (SELECT pool_id, id FROM records WHERE pool_id = $1 AND deleted = 1
-              AND seq <= (SELECT MIN(read_seq) FROM devices WHERE pool_id = $2 AND status = 'active')
-              LIMIT $3)
-             RETURNING length(data)",
-        )
-        .bind(pool_id)
-        .bind(pool_id)
-        .bind(BATCH)
-        .fetch_all(&mut *tx)
-        .await?;
-        if !removed.is_empty() {
-            let bytes: i64 = removed.iter().map(|(len,)| len).sum();
-            sqlx::query(
-                "UPDATE pools SET record_count = record_count - $1, bytes = bytes - $2 WHERE id = $3",
-            )
-            .bind(removed.len() as i64)
-            .bind(bytes)
-            .bind(pool_id)
-            .execute(&mut *tx)
-            .await?;
-        }
-        tx.commit().await?;
-        if (removed.len() as i64) < BATCH {
             return Ok(());
         }
     }

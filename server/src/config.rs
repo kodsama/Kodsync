@@ -30,7 +30,6 @@ pub struct Config {
     /// Serve the OpenAPI spec at `/openapi.yaml` and Swagger UI at `/docs`.
     pub api_docs: bool,
     pub pool_bytes: i64,
-    pub pool_records: i64,
     /// Refuse new challenges with `server_busy` past this many live ones.
     pub max_challenges: i64,
     /// Refuse new offers with `server_busy` past this many live ones.
@@ -52,23 +51,8 @@ pub struct Config {
     /// one source with slow bodies cannot refuse every other client. A site's
     /// /64s share it, so spreading bodies over addresses does not grow it.
     pub max_body_bytes_per_address: usize,
-    /// Hours a recovering device waits, by server time, before its recovery
-    /// completes unless a member vetoes it.
-    pub recovery_wait_hours: i64,
-    /// Hours after the record floor rises before writes under the old epochs
-    /// are refused. Devices use this window to re-seal their records.
-    pub epoch_grace_hours: i64,
     /// Requests in flight at once. Past it new requests get `server_busy`.
     pub max_concurrency: usize,
-    /// Open live-change streams, across all pools.
-    pub max_streams: usize,
-    /// Open live-change streams per device.
-    pub max_streams_per_device: usize,
-    /// Open live-change streams per address or /64, so one source cannot hold
-    /// every slot.
-    pub max_streams_per_address: usize,
-    /// Open live-change streams per pool, so one pool cannot hold every slot.
-    pub max_streams_per_pool: usize,
     /// Off makes every rate limiter allow all. For test runs from one address.
     pub rate_limits: bool,
     /// ML-DSA-87 keys of app backends that sign entitlement tokens, by app id.
@@ -101,7 +85,6 @@ impl Default for Config {
             trust_proxy: false,
             api_docs: false,
             pool_bytes: 268_435_456,
-            pool_records: 200_000,
             max_challenges: 100_000,
             max_offers: 20_000,
             max_pools: 1_000,
@@ -109,13 +92,7 @@ impl Default for Config {
             max_offers_per_address: 200,
             max_body_bytes: 256 * 1024 * 1024,
             max_body_bytes_per_address: 8 * 1024 * 1024,
-            recovery_wait_hours: 72,
-            epoch_grace_hours: 168,
             max_concurrency: 512,
-            max_streams: 1024,
-            max_streams_per_device: 4,
-            max_streams_per_address: 64,
-            max_streams_per_pool: 32,
             rate_limits: true,
             entitlement_keys: HashMap::new(),
             public_origin: None,
@@ -127,7 +104,6 @@ impl Default for Config {
 }
 
 /// The longest an hours setting may be: ten years.
-const MAX_HOURS: i64 = 10 * 365 * 24;
 
 #[derive(Debug)]
 pub enum ConfigError {
@@ -205,18 +181,6 @@ impl Config {
             }
         };
         let positive = |name: &'static str, default: i64| whole(name, default, 1);
-        // Deadlines are hours times 3600 seconds. Ten years keeps that far from
-        // i64::MAX, and no pool waits longer than that.
-        let hours = |name: &'static str, default: i64| -> Result<i64, ConfigError> {
-            let n = whole(name, default, 0)?;
-            if n > MAX_HOURS {
-                return Err(ConfigError::Invalid(
-                    name,
-                    format!("use at most {MAX_HOURS} hours"),
-                ));
-            }
-            Ok(n)
-        };
         let rate_limits = match set("KODSYNC_RATE_LIMITS").as_deref() {
             None | Some("on") => true,
             Some("off") => false,
@@ -289,7 +253,6 @@ impl Config {
             trust_proxy: flag("KODSYNC_TRUST_PROXY", defaults.trust_proxy)?,
             api_docs: flag("KODSYNC_API_DOCS", defaults.api_docs)?,
             pool_bytes: positive("KODSYNC_POOL_BYTES", defaults.pool_bytes)?,
-            pool_records: positive("KODSYNC_POOL_RECORDS", defaults.pool_records)?,
             max_challenges: positive("KODSYNC_MAX_CHALLENGES", defaults.max_challenges)?,
             max_offers: positive("KODSYNC_MAX_OFFERS", defaults.max_offers)?,
             max_pools: whole("KODSYNC_MAX_POOLS", defaults.max_pools, 0)?,
@@ -318,35 +281,9 @@ impl Config {
                 defaults.max_body_bytes_per_address as i64,
             )?)
             .unwrap_or(usize::MAX),
-            // 0 completes at once. Test servers use it; a pool must not.
-            recovery_wait_hours: hours(
-                "KODSYNC_RECOVERY_WAIT_HOURS",
-                defaults.recovery_wait_hours,
-            )?,
-            epoch_grace_hours: hours("KODSYNC_EPOCH_GRACE_HOURS", defaults.epoch_grace_hours)?,
             max_concurrency: usize::try_from(positive(
                 "KODSYNC_MAX_CONCURRENCY",
                 defaults.max_concurrency as i64,
-            )?)
-            .unwrap_or(usize::MAX),
-            max_streams: usize::try_from(positive(
-                "KODSYNC_MAX_STREAMS",
-                defaults.max_streams as i64,
-            )?)
-            .unwrap_or(usize::MAX),
-            max_streams_per_device: usize::try_from(positive(
-                "KODSYNC_MAX_STREAMS_PER_DEVICE",
-                defaults.max_streams_per_device as i64,
-            )?)
-            .unwrap_or(usize::MAX),
-            max_streams_per_address: usize::try_from(positive(
-                "KODSYNC_MAX_STREAMS_PER_ADDRESS",
-                defaults.max_streams_per_address as i64,
-            )?)
-            .unwrap_or(usize::MAX),
-            max_streams_per_pool: usize::try_from(positive(
-                "KODSYNC_MAX_STREAMS_PER_POOL",
-                defaults.max_streams_per_pool as i64,
             )?)
             .unwrap_or(usize::MAX),
             rate_limits,
@@ -443,12 +380,6 @@ fn parse_entitlement_keys(list: &str) -> Result<HashMap<String, SignPub>, Config
     Ok(keys)
 }
 
-/// The wait clients insist on before a recovery completes. A shorter server
-/// wait is allowed, and is reported loudly at startup.
-pub const RECOVERY_WAIT_CLIENT_MIN_HOURS: i64 = 72;
-
-/// The startup warning for a server wait below what clients accept. Clients
-/// refuse such completions, so the pool's recoveries would fail there.
 /// `X-Forwarded-For` names the client only behind a proxy that overwrites it.
 /// Without one, a client sends a new value per request and escapes every
 /// per-address limit. A loopback bind means the proxy is on this host.
@@ -458,15 +389,6 @@ pub fn trust_proxy_warning(config: &Config) -> Option<String> {
             "trusted proxy: the client address comes from X-Forwarded-For on {}; \
              only run this behind a proxy that overwrites that header",
             config.addr
-        )
-    })
-}
-
-pub fn recovery_wait_warning(hours: i64) -> Option<String> {
-    (hours < RECOVERY_WAIT_CLIENT_MIN_HOURS).then(|| {
-        format!(
-            "KODSYNC_RECOVERY_WAIT_HOURS is {hours}, below the {RECOVERY_WAIT_CLIENT_MIN_HOURS} hours clients require; \
-             recoveries will be refused by clients. Never run this for real pools."
         )
     })
 }
@@ -493,7 +415,6 @@ mod tests {
         assert_eq!(config.addr, "127.0.0.1:8080");
         assert!(config.admin_token_hash.is_none());
         assert!(!config.api_docs && !config.trust_proxy);
-        assert_eq!(config.pool_records, 200_000);
     }
 
     #[test]
@@ -668,13 +589,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_below_the_client_minimum_is_warned_about() {
-        assert!(recovery_wait_warning(RECOVERY_WAIT_CLIENT_MIN_HOURS).is_none());
-        let warning = recovery_wait_warning(0).expect("a zero wait is warned about");
-        assert!(warning.contains("KODSYNC_RECOVERY_WAIT_HOURS is 0"));
-    }
-
-    #[test]
     fn a_trusted_proxy_on_a_public_address_is_warned_about() {
         let mut config = Config {
             trust_proxy: true,
@@ -726,23 +640,6 @@ mod tests {
             ),
             (100_000, 20_000, 1_000, 512)
         );
-        assert_eq!(
-            config.recovery_wait_hours, 72,
-            "the kit's wait defaults to 72 hours"
-        );
-        assert_eq!(
-            load(&[("KODSYNC_RECOVERY_WAIT_HOURS", "1")], "")
-                .unwrap()
-                .recovery_wait_hours,
-            1
-        );
-        assert_eq!(
-            load(&[("KODSYNC_RECOVERY_WAIT_HOURS", "0")], "")
-                .unwrap()
-                .recovery_wait_hours,
-            0
-        );
-        assert!(load(&[("KODSYNC_RECOVERY_WAIT_HOURS", "-1")], "").is_err());
         let none = load(&[("KODSYNC_MAX_POOLS", "0")], "").unwrap();
         assert_eq!(none.max_pools, 0, "0 means no limit");
         assert_eq!(

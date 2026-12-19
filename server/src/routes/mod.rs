@@ -3,14 +3,10 @@
 //! registration lives here: a test compares them with `openapi.yaml`.
 
 pub mod admin;
-pub mod blobs;
-pub mod events;
 pub mod files;
 pub mod kits;
 pub mod mailbox;
-pub mod offers;
 pub mod pools;
-pub mod records;
 pub mod relay;
 pub mod rendezvous;
 pub mod sessions;
@@ -159,7 +155,6 @@ fn api_routes(peers: bool) -> Router<AppState> {
         .route("/healthz", get(health))
         .route("/v1/meta", get(meta))
         .route("/v1/challenges", post(sessions::challenge))
-        .route("/v1/pools", post(sessions::create_pool))
         .route("/v1/feed-pools", post(sessions::create_feed_pool))
         .route("/v1/pools/{poolId}/files", get(files::list))
         .route(
@@ -167,54 +162,14 @@ fn api_routes(peers: bool) -> Router<AppState> {
             get(files::get).put(files::put).delete(files::delete),
         )
         .route("/v1/sessions", post(sessions::create_session))
-        .route("/v1/pools/{poolId}", get(pools::get).delete(pools::delete))
-        .route(
-            "/v1/pools/{poolId}/devices/{deviceId}",
-            delete(pools::remove_device),
-        )
-        .route(
-            "/v1/pools/{poolId}/devices/{deviceId}/keys",
-            post(pools::rekey),
-        )
-        .route("/v1/pools/{poolId}/chain", get(pools::chain_entries))
-        .route("/v1/pools/{poolId}/chain/head", get(pools::chain_head))
-        .route("/v1/pools/{poolId}/owner", post(pools::transfer_owner))
-        .route("/v1/pools/{poolId}/epochs", post(pools::rotate))
-        .route("/v1/pools/{poolId}/wraps", get(pools::wraps))
-        .route(
-            "/v1/pools/{poolId}/epochs/{epoch}/ack",
-            post(pools::ack_epoch),
-        )
-        .route("/v1/pools/{poolId}/epoch-acks", get(pools::epoch_acks))
-        .route("/v1/pools/{poolId}/recovery", put(pools::put_recovery))
+        .route("/v1/pools/{poolId}", delete(pools::delete))
         .route("/v1/kits/{kitId}", get(kits::get))
-        .route("/v1/pools/{poolId}/recover", post(sessions::recover))
-        .route(
-            "/v1/pools/{poolId}/recover/complete",
-            post(sessions::recover_complete),
-        )
-        .route(
-            "/v1/pools/{poolId}/recover/{deviceId}/cancel",
-            post(pools::cancel_recovery),
-        )
         .route("/v1/offers/{offerId}", delete(mailbox::delete))
         .route(
             "/v1/offers/{offerId}/{name}",
             get(mailbox::get).put(mailbox::put),
-        )
-        .route(
-            "/v1/pools/{poolId}/records",
-            get(records::pull).post(records::push),
-        )
-        .route(
-            "/v1/pools/{poolId}/blobs/{blobId}",
-            get(blobs::list_chunks).delete(blobs::delete_blob),
-        )
-        .route(
-            "/v1/pools/{poolId}/blobs/{blobId}/chunks/{n}",
-            get(blobs::get_chunk).put(blobs::put_chunk),
-        )
-        .route("/v1/pools/{poolId}/events", get(events::watch));
+        );
+
     let routes = if peers {
         routes
             .route(

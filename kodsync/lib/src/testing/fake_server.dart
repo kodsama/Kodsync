@@ -315,7 +315,7 @@ class FakeServer {
           await _apply(pool, r.bodyBytes);
         }
         if (pool.bytes + r.bodyBytes.length > _poolBytes) {
-          return _err(413, 'pool_quota');
+          return _err(507, 'quota_exceeded');
         }
         pool.files[filePath] = (bytes: r.bodyBytes, writtenMs: _nowMs());
         return http.Response('', 201);

@@ -17,32 +17,27 @@ fn from(address: &str) -> [(&str, &str); 1] {
     [("x-forwarded-for", address)]
 }
 
+/// A hello for a fresh offer, sent from `headers` with the offer's owner token.
+async fn hello(h: &Harness, headers: &[(&str, &str)]) -> Reply {
+    let offer = offer_id();
+    h.send(
+        Method::PUT,
+        &format!("/v1/offers/{offer}/hello"),
+        Some(&owner_token(&offer)),
+        headers,
+        Some(json!({"app": "notes", "hello": b64u(b"hello")})),
+    )
+    .await
+}
+
 #[tokio::test]
-async fn a_refused_request_is_not_parsed() {
+async fn a_hello_past_the_address_budget_is_refused_before_the_route() {
     let h = Harness::new().await;
     for _ in 0..5 {
-        let offer = offer_id();
-        h.send(
-            Method::PUT,
-            &format!("/v1/offers/{offer}"),
-            None,
-            &from(ADDRESS),
-            Some(json!({"app": "notes", "hello": b64u(b"hello")})),
-        )
-        .await
-        .expect(201);
+        hello(&h, &from(ADDRESS)).await.expect(201);
     }
-    // Not valid for the route, and the address is over its 5 an hour. The
-    // gate answers first, so the body is never parsed.
-    let refused = h
-        .send(
-            Method::PUT,
-            &format!("/v1/offers/{}", offer_id()),
-            None,
-            &from(ADDRESS),
-            Some(json!({"nothing": true})),
-        )
-        .await;
+    // The address is over its 5 an hour: the gate answers before the route runs.
+    let refused = hello(&h, &from(ADDRESS)).await;
     refused.expect_error(429, "rate_limited");
     assert!(refused.headers.get("retry-after").is_some());
 }
@@ -59,20 +54,8 @@ async fn a_full_challenge_table_refuses_new_challenges() {
 #[tokio::test]
 async fn a_full_offer_table_refuses_new_offers() {
     let h = Harness::with_config(|c| c.max_offers = 1).await;
-    h.put(
-        &format!("/v1/offers/{}", offer_id()),
-        None,
-        json!({"app": "notes", "hello": b64u(b"hello")}),
-    )
-    .await
-    .expect(201);
-    h.put(
-        &format!("/v1/offers/{}", offer_id()),
-        None,
-        json!({"app": "notes", "hello": b64u(b"hello")}),
-    )
-    .await
-    .expect_error(503, "server_busy");
+    hello(&h, &[]).await.expect(201);
+    hello(&h, &[]).await.expect_error(503, "server_busy");
 }
 
 #[tokio::test]
@@ -82,7 +65,7 @@ async fn a_full_pool_cap_refuses_creation_and_zero_means_no_cap() {
     let owner = Dev::new();
     let recovery = signing_key();
     let body = h.create_body(&pool_id(), "notes", &owner, &recovery);
-    h.post("/v1/pools", None, body)
+    h.post("/v1/feed-pools", None, body)
         .await
         .expect_error(503, "server_busy");
 
@@ -106,47 +89,6 @@ async fn requests_past_the_concurrency_cap_are_refused_not_queued() {
     assert_eq!(busy.headers["retry-after"], "1");
     drop(held);
     h.get("/v1/meta", None).await.expect(200);
-}
-
-#[tokio::test]
-async fn head_reads_and_recoveries_spend_their_own_budgets() {
-    let h = Harness::new().await;
-    let pool = h.create_pool("notes").await;
-    let head = format!("/v1/pools/{}/chain/head", pool.id);
-    let recover = format!("/v1/pools/{}/recover", pool.id);
-
-    // Recovery's budget is 10 an hour. The gate charges before the body is read,
-    // so an empty body spends one unit per call and the 11th is refused.
-    for _ in 0..10 {
-        h.send(
-            Method::POST,
-            &recover,
-            None,
-            &from(ADDRESS),
-            Some(json!({})),
-        )
-        .await
-        .expect_error(400, "invalid_request");
-    }
-    h.send(
-        Method::POST,
-        &recover,
-        None,
-        &from(ADDRESS),
-        Some(json!({})),
-    )
-    .await
-    .expect_error(429, "rate_limited");
-
-    // Head reads still have their full budget: recovery spent none of it.
-    for _ in 0..120 {
-        h.send(Method::GET, &head, None, &from(ADDRESS), None)
-            .await
-            .expect(200);
-    }
-    h.send(Method::GET, &head, None, &from(ADDRESS), None)
-        .await
-        .expect_error(429, "rate_limited");
 }
 
 const CLIENT: &str = "198.51.100.20";
@@ -243,48 +185,12 @@ async fn a_json_route_holds_at_most_one_byte_past_its_limit() {
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 }
 
-/// A device's writes stop at its budget, whatever they are, and the other
-/// devices of its pool still write. Reads are never charged.
-#[tokio::test]
-async fn a_device_past_its_write_budget_is_refused_and_its_pool_mates_are_not() {
-    // The window is driven by the test's clock, so it cannot end while the
-    // writes run, however slowly a coverage build runs them.
-    let (clock, _) = manual_clock(1_800_000_000);
-    let h = Harness::with_clock(clock).await;
-    let pool = h.create_pool("notes").await;
-    let other = Dev::new();
-    let other_token = h.join(&pool, &other).await;
-    let blob = offer_id();
-    let uri = format!("/v1/pools/{}/blobs/{blob}", pool.id);
-    for _ in 0..2048 {
-        h.send(Method::DELETE, &uri, Some(&pool.token), &[], None)
-            .await;
-    }
-    h.send(Method::DELETE, &uri, Some(&pool.token), &[], None)
-        .await
-        .expect_error(429, "rate_limited");
-    h.get(&format!("/v1/pools/{}", pool.id), Some(&pool.token))
-        .await
-        .expect(200);
-    h.send(Method::DELETE, &uri, Some(&other_token), &[], None)
-        .await
-        .expect(204);
-}
-
 /// A body the budget has no room for is refused before the route runs, with
 /// `Retry-After`, as a full budget answers.
 #[tokio::test]
 async fn a_body_the_budget_has_no_room_for_answers_server_busy() {
     let h = Harness::with_config(|c| c.max_body_bytes = 16).await;
-    let reply = h
-        .send(
-            Method::PUT,
-            &format!("/v1/offers/{}", offer_id()),
-            None,
-            &from(ADDRESS),
-            Some(json!({"app": "notes", "hello": b64u(b"hello")})),
-        )
-        .await;
+    let reply = hello(&h, &from(ADDRESS)).await;
     reply.expect_error(503, "server_busy");
     assert_eq!(reply.headers["retry-after"], "1");
 }
@@ -380,34 +286,12 @@ async fn one_site_cannot_take_every_challenge_slot() {
 async fn one_address_cannot_take_every_offer_slot() {
     let h = Harness::with_config(|c| c.max_offers_per_address = 2).await;
     for _ in 0..2 {
-        h.send(
-            Method::PUT,
-            &format!("/v1/offers/{}", offer_id()),
-            None,
-            &from(CLIENT),
-            Some(json!({"app": "notes", "hello": b64u(b"hello")})),
-        )
-        .await
-        .expect(201);
+        hello(&h, &from(CLIENT)).await.expect(201);
     }
-    h.send(
-        Method::PUT,
-        &format!("/v1/offers/{}", offer_id()),
-        None,
-        &from(CLIENT),
-        Some(json!({"app": "notes", "hello": b64u(b"hello")})),
-    )
-    .await
-    .expect_error(503, "server_busy");
-    h.send(
-        Method::PUT,
-        &format!("/v1/offers/{}", offer_id()),
-        None,
-        &from(OTHER),
-        Some(json!({"app": "notes", "hello": b64u(b"hello")})),
-    )
-    .await
-    .expect(201);
+    hello(&h, &from(CLIENT))
+        .await
+        .expect_error(503, "server_busy");
+    hello(&h, &from(OTHER)).await.expect(201);
 }
 
 /// One address stalls with a share of the body budget. Its next body is refused
@@ -453,7 +337,7 @@ async fn create_from(h: &Harness, ip: &str) -> Reply {
     let body = h.create_body(&pool_id(), "notes", &Dev::new(), &signing_key());
     h.send(
         Method::POST,
-        "/v1/pools",
+        "/v1/feed-pools",
         None,
         &[("x-forwarded-for", ip)],
         Some(body),
@@ -603,25 +487,13 @@ async fn an_address_posts_five_offers_an_hour() {
     let (clock, _seconds) = manual_clock(1_800_000_000);
     let h = Harness::with_clock(clock).await;
     for _ in 0..5 {
-        h.send(
-            Method::PUT,
-            &format!("/v1/offers/{}", offer_id()),
-            None,
-            &[("x-forwarded-for", "10.90.0.1")],
-            Some(serde_json::json!({"app": "notes", "hello": b64u(b"x")})),
-        )
-        .await
-        .expect(201);
+        hello(&h, &[("x-forwarded-for", "10.90.0.1")])
+            .await
+            .expect(201);
     }
-    h.send(
-        Method::PUT,
-        &format!("/v1/offers/{}", offer_id()),
-        None,
-        &[("x-forwarded-for", "10.90.0.1")],
-        Some(serde_json::json!({"app": "notes", "hello": b64u(b"x")})),
-    )
-    .await
-    .expect_error(429, "rate_limited");
+    hello(&h, &[("x-forwarded-for", "10.90.0.1")])
+        .await
+        .expect_error(429, "rate_limited");
 }
 
 /// A site that presents bearers matching no session is refused once it has
@@ -635,7 +507,7 @@ async fn a_site_gets_a_budget_of_failed_bearer_lookups() {
         let token = b64u(&random::<64>());
         h.send(
             Method::GET,
-            &format!("/v1/pools/{pool}/records"),
+            &format!("/v1/pools/{pool}/files?dir=feeds"),
             Some(&token),
             &[("x-forwarded-for", &format!("2001:db8:7:{}::1", i % 4))],
             None,
@@ -645,7 +517,7 @@ async fn a_site_gets_a_budget_of_failed_bearer_lookups() {
     }
     h.send(
         Method::GET,
-        &format!("/v1/pools/{pool}/records"),
+        &format!("/v1/pools/{pool}/files?dir=feeds"),
         Some(&b64u(&random::<64>())),
         &[("x-forwarded-for", "2001:db8:7:9::1")],
         None,

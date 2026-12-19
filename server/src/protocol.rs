@@ -25,25 +25,6 @@ pub struct Deprecation {
 
 pub const DEPRECATIONS: &[Deprecation] = &[];
 
-/// The smallest record: the 78-byte clear header, then a P3 envelope under the
-/// 32-byte record key (188 bytes of envelope with no content) around a 64-byte
-/// minimum plaintext, which the client pads every record to.
-pub const RECORD_MIN_BYTES: usize = 78 + 188 + 64;
-pub const RECORD_MAX_BYTES: usize = 262_144;
-/// Blob chunks: the plaintext size every chunk is sealed at. A full size for
-/// every chunk, the last one included, is what keeps the server from learning
-/// anything but the chunk count.
-pub const BLOB_CHUNK_BYTES: usize = 4 * 1024 * 1024;
-/// The most a chunk body may run: its content plus the envelope's fixed fields.
-/// The envelope itself is checked in full (`cms::check_p3`).
-pub const BLOB_SEALED_BYTES: usize = BLOB_CHUNK_BYTES + 4096;
-/// Chunk numbers run 0 to 1023: at most 4 GiB a blob.
-pub const BLOB_MAX_CHUNKS: u32 = 1024;
-pub const BATCH_MAX_RECORDS: usize = 200;
-pub const POOL_DEVICES_MAX: i64 = 32;
-/// Epochs a pool may rotate past its record floor before the floor catches up.
-/// Each unfloored epoch keeps one wrap per device, so this bounds those wraps.
-pub const ROTATION_BACKLOG_MAX: i64 = 16;
 /// The largest chain entry: a genesis with its kit package, under the P1 container.
 pub const CHAIN_ENTRY_MAX_BYTES: usize = 20 * 1024;
 /// A P1 signature: an ML-DSA-87 signature is 4627 bytes, so 8 KiB leaves room
@@ -56,11 +37,6 @@ pub const ENTITLEMENT_MAX_BYTES: usize = 8 * 1024;
 /// A kit package is a P3 envelope around the 143-byte key package. Every
 /// package has this length.
 pub const KIT_PACKAGE_BYTES: usize = 366;
-/// An epoch wrap is a P3 envelope whose content is an inner P2 envelope to the
-/// device's box key, carrying a 196-byte key bundle. Its size is fixed by the
-/// profile, so the outer check takes it exactly.
-pub const WRAP_INNER_BYTES: usize = 2011;
-
 /// Whether `bytes` is a box public key: the raw ML-KEM-1024 encapsulation key, 1568 bytes.
 pub fn box_pub_ok(bytes: &[u8]) -> bool {
     bytes.len() == 1568
@@ -72,9 +48,6 @@ pub const HELLO_MAX_BYTES: usize = 16_384;
 pub const WELCOME_MAX_BYTES: usize = 65_536;
 /// A reveal is one sealed 32 byte nonce, a CMS envelope of a few hundred bytes.
 pub const REVEAL_MAX_BYTES: usize = 1024;
-pub const OFFER_TTL_SECS: i64 = 600;
-/// An expired offer row lingers this long before the sweep removes it.
-pub const OFFER_KEEP_SECS: i64 = 86_400;
 pub const INVITE_TTL_SECS: i64 = 15 * 60;
 pub const TOKEN_TTL_SECS: i64 = 3600;
 /// Live session tokens one device may hold. A new sign-in past it ends the oldest.
@@ -88,8 +61,8 @@ pub const RENDEZVOUS_TOPIC_BYTES: usize = 32;
 pub const RENDEZVOUS_MAX_BYTES: usize = 1024;
 /// Short: a presence only has to outlive the handshake that follows it.
 pub const RENDEZVOUS_TTL_SECS: i64 = 120;
-/// Live presences one topic may hold. A pool of `POOL_DEVICES_MAX` devices that
-/// each post every minute keeps about two live presences apiece.
+/// Live presences one topic may hold. A pool's devices that each post every
+/// minute keep about two live presences apiece.
 pub const RENDEZVOUS_PER_TOPIC: i64 = 64;
 /// Live presences one address (IPv6: /64) may hold, across topics.
 pub const RENDEZVOUS_PER_ADDRESS: i64 = 64;
@@ -116,10 +89,6 @@ pub const RELAY_WAITING_PER_PAIRING: usize = 4;
 /// `Retry-After` for `server_busy` when a cap on unauthenticated rows is reached.
 /// Challenges last 120 s and offers 10 min, so a short wait frees room.
 pub const BUSY_RETRY_SECS: u64 = 30;
-/// A pull stops adding records past this many bytes, so one response stays
-/// bounded; `more` tells the client to ask again.
-pub const PULL_SOFT_BYTES: usize = 8 * 1024 * 1024;
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Notice {
     pub code: &'static str,

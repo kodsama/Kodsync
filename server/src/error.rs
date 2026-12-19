@@ -82,17 +82,9 @@ impl ApiError {
         Self::new(StatusCode::NOT_FOUND, "pool_not_found", "No such pool.")
     }
 
-    pub fn device_not_found() -> Self {
-        Self::new(
-            StatusCode::NOT_FOUND,
-            "device_not_found",
-            "Not a device of this pool.",
-        )
-    }
-
     pub fn offer_gone() -> Self {
         Self::new(
-            StatusCode::NOT_FOUND,
+            StatusCode::GONE,
             "offer_gone",
             "The offer is unknown, expired or already collected.",
         )

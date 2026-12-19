@@ -79,7 +79,8 @@ fn router_routes() -> BTreeSet<String> {
     let source = include_str!("../src/routes/mod.rs");
     let mut out = BTreeSet::new();
     for chunk in source.split(".route(").skip(1) {
-        let path = chunk.split('"').nth(1).unwrap().to_owned();
+        // A wildcard segment is documented under its plain parameter name.
+        let path = chunk.split('"').nth(1).unwrap().replace("{*", "{");
         // The method calls of this route, up to the closing paren of `.route(`.
         let mut depth = 1;
         let mut end = chunk.len();
@@ -139,7 +140,7 @@ fn spec_operations() -> BTreeSet<String> {
 fn the_spec_documents_every_route_and_nothing_else() {
     let routes = router_routes();
     let spec = spec_operations();
-    assert!(routes.len() >= 25, "the router parse found {routes:?}");
+    assert!(routes.len() >= 20, "the router parse found {routes:?}");
     assert_eq!(
         routes.difference(&spec).collect::<Vec<_>>(),
         Vec::<&String>::new(),
@@ -156,52 +157,31 @@ fn the_spec_documents_every_route_and_nothing_else() {
 /// A new code goes here and into the spec's `Error` description.
 const ERROR_CODES: &[&str] = &[
     "already_listening",
-    "app_mismatch",
-    "batch_too_large",
     "body_too_large",
-    "challenge_invalid",
-    "chain_conflict",
     "chain_invalid",
-    "chunk_not_found",
-    "chunk_too_large",
-    "device_exists",
+    "challenge_invalid",
     "device_not_found",
+    "device_not_member",
     "device_removed",
     "entitlement_required",
-    "epoch_conflict",
-    "epoch_retired",
+    "file_exists",
+    "file_too_large",
+    "internal",
     "invalid_request",
-    "invite_expired",
     "kit_exists",
     "kit_not_found",
-    "kit_spent",
-    "no_recovery",
     "not_found",
     "not_listening",
     "not_permitted",
-    "offer_exists",
     "offer_gone",
-    "offer_taken",
-    "owner_target_invalid",
-    "owner_transfer_first",
     "pool_creation_closed",
     "pool_exists",
-    "pool_full",
     "pool_mismatch",
     "pool_not_found",
-    "protocol_mismatch",
-    "protocol_retired",
     "protocol_unsupported",
     "quota_exceeded",
     "rate_limited",
-    "record_too_large",
-    "recipients_mismatch",
-    "recovery_changed",
-    "recovery_open",
-    "recovery_waiting",
     "request_timeout",
-    "rotation_not_due",
-    "rotation_pending",
     "server_busy",
     "signature_invalid",
     "token_invalid",

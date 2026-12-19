@@ -545,17 +545,10 @@ fn check_p2_inner(der: &[u8], content_len: usize) -> Option<()> {
 /// key identifier is non-empty, the AES-256 wrap, then the same content and
 /// mac as P2.
 pub fn check_p3(der: &[u8], content_len: usize) -> bool {
-    check_p3_inner(der, content_len, None).is_some()
+    check_p3_inner(der, content_len).is_some()
 }
 
-/// Checks an epoch wrap: a P3 envelope under a 32-byte key identifier whose
-/// content is an inner P2 envelope of `inner_len` bytes. The server cannot open
-/// the outer layer, so the inner one is only sized here.
-pub fn check_wrap(der: &[u8], inner_len: usize) -> bool {
-    check_p3_inner(der, inner_len, Some(SKI_BYTES)).is_some()
-}
-
-fn check_p3_inner(der: &[u8], content_len: usize, key_id_len: Option<usize>) -> Option<()> {
+fn check_p3_inner(der: &[u8], content_len: usize) -> Option<()> {
     let mut env = auth_enveloped(der)?;
     if !env.int(0) {
         return None;
@@ -567,7 +560,7 @@ fn check_p3_inner(der: &[u8], content_len: usize, key_id_len: Option<usize>) -> 
     }
     let mut kekid = kek.seq()?;
     let id = kekid.take(TAG_OCTET)?;
-    if id.is_empty() || key_id_len.is_some_and(|n| id.len() != n) || !kekid.done() {
+    if id.is_empty() || !kekid.done() {
         return None;
     }
     if !kek.alg(oid::AES256_WRAP) || kek.take(TAG_OCTET)?.len() != WRAPPED_KEY_BYTES {
@@ -916,7 +909,7 @@ mod tests {
         let p2 = fixtures::p2(&[1; 32], &[2; 1568], &[3; 40], &[4; 196], &[5; 16]);
         let p3 = fixtures::p3(&[9; 32], &[3; 40], &p2, &[5; 16]);
         assert!(check_p2(&p2, 196));
-        assert!(check_wrap(&p3, p2.len()));
+        assert!(check_p3(&p3, p2.len()));
         for good in [&p2, &p3] {
             for i in 0..good.len() {
                 for x in [1u8, 0x80, 0xff] {
@@ -925,7 +918,7 @@ mod tests {
                     let _ = (
                         check_p2(&bent, 196),
                         check_p3(&bent, p2.len()),
-                        check_wrap(&bent, p2.len()),
+                        check_p3(&bent, p2.len()),
                         content(&bent),
                     );
                 }
@@ -991,15 +984,6 @@ mod tests {
         refuses_every_structural_change(&p3, |b| check_p3(b, 64));
     }
 
-    #[test]
-    fn structural_changes_to_an_epoch_wrap_are_refused() {
-        let (ski, ct, wrapped, content, mac) = p2_parts();
-        let inner = fixtures::p2(&ski, &ct, &wrapped, &content, &mac);
-        let outer = fixtures::p3(&[9; 32], &[3; WRAPPED_KEY_BYTES], &inner, &mac);
-        refuses_every_structural_change(&outer, |b| check_wrap(b, inner.len()));
-    }
-
-    /// Each structural break of a valid container is refused, never accepted or panicked on.
     #[test]
     fn malformed_containers_are_refused() {
         let key = key(9);
@@ -1169,26 +1153,6 @@ mod tests {
     type P2Parts = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
 
     /// The outer P3 of an epoch wrap checks its key id length and inner size.
-    #[test]
-    fn a_wrap_is_checked_by_its_key_id_and_inner_size() {
-        let (ski, ct, wrapped, content, mac) = p2_parts();
-        let inner = fixtures::p2(&ski, &ct, &wrapped, &content, &mac);
-        assert_eq!(
-            inner.len(),
-            crate::protocol::WRAP_INNER_BYTES,
-            "the profile size"
-        );
-        let outer = fixtures::p3(&[9; 32], &[3; WRAPPED_KEY_BYTES], &inner, &mac);
-        assert!(check_wrap(&outer, inner.len()));
-        let short_id = fixtures::p3(&[9; 31], &[3; WRAPPED_KEY_BYTES], &inner, &mac);
-        assert!(!check_wrap(&short_id, inner.len()));
-        assert!(
-            check_p3(&short_id, inner.len()),
-            "blob chunks take any key id"
-        );
-        assert!(!check_wrap(&outer, inner.len() - 1));
-    }
-
     fn p2_parts() -> P2Parts {
         (
             vec![1; 32],

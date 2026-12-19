@@ -16,10 +16,9 @@ use serde_json::{Value, json};
 use sqlx::AnyConnection;
 
 use crate::auth::Auth;
-use crate::chain::{self, Entry, KIT_ACTOR, Payload};
+use crate::chain::{self, Entry, KIT_ACTOR, Kind, Payload};
 use crate::db::{Scope, begin_write};
 use crate::error::ApiError;
-use crate::events::Notice;
 use crate::feed::{SEGMENT_MAX_BYTES, Segment, segment_seq};
 use crate::routes::pools::{PoolRow, fetch_pool};
 use crate::state::AppState;
@@ -79,7 +78,7 @@ pub async fn list(
     check_path(&q.dir)?;
     let prefix = format!("{}/", q.dir);
     let paths: Vec<String> = sqlx::query_scalar(
-        "SELECT path FROM pool_files WHERE pool_id = $1 AND substr(path, 1, $2) = $3 ORDER BY path",
+        "SELECT path FROM pool_files WHERE pool_id = $1 AND substr(path, 1, CAST($2 AS INTEGER)) = $3 ORDER BY path",
     )
     .bind(&pool_id)
     .bind(prefix.len() as i64)
@@ -102,13 +101,12 @@ pub async fn get(
 ) -> Result<Response, ApiError> {
     auth.for_pool(&pool_id)?;
     check_path(&path)?;
-    let row: Option<(Vec<u8>, i64)> = sqlx::query_as(
-        "SELECT data, written_ms FROM pool_files WHERE pool_id = $1 AND path = $2",
-    )
-    .bind(&pool_id)
-    .bind(&path)
-    .fetch_optional(&state.db)
-    .await?;
+    let row: Option<(Vec<u8>, i64)> =
+        sqlx::query_as("SELECT data, written_ms FROM pool_files WHERE pool_id = $1 AND path = $2")
+            .bind(&pool_id)
+            .bind(&path)
+            .fetch_optional(&state.db)
+            .await?;
     let Some((data, written_ms)) = row else {
         return Err(ApiError::not_found());
     };
@@ -174,15 +172,13 @@ pub async fn put(
     if pool.bytes + size > state.config.pool_bytes {
         return Err(ApiError::pool_quota(state.config.pool_bytes));
     }
-    sqlx::query(
-        "INSERT INTO pool_files (pool_id, path, data, written_ms) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(&pool_id)
-    .bind(&path)
-    .bind(data.as_ref())
-    .bind(crate::now_ms())
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("INSERT INTO pool_files (pool_id, path, data, written_ms) VALUES ($1, $2, $3, $4)")
+        .bind(&pool_id)
+        .bind(&path)
+        .bind(data.as_ref())
+        .bind(crate::now_ms())
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("UPDATE pools SET bytes = bytes + $1, last_write_on = $2 WHERE id = $3")
         .bind(size)
         .bind(crate::day(crate::now()))
@@ -190,7 +186,6 @@ pub async fn put(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    state.hub.publish(&pool_id, Notice::Resync).await;
     Ok(StatusCode::CREATED)
 }
 
@@ -220,7 +215,7 @@ pub async fn delete(
     let prefix = format!("{path}/");
     let freed: i64 = sqlx::query_scalar(
         "SELECT CAST(COALESCE(SUM(length(data)), 0) AS BIGINT) FROM pool_files
-         WHERE pool_id = $1 AND (path = $2 OR substr(path, 1, $3) = $4)",
+         WHERE pool_id = $1 AND (path = $2 OR substr(path, 1, CAST($3 AS INTEGER)) = $4)",
     )
     .bind(&pool_id)
     .bind(&path)
@@ -229,7 +224,7 @@ pub async fn delete(
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
-        "DELETE FROM pool_files WHERE pool_id = $1 AND (path = $2 OR substr(path, 1, $3) = $4)",
+        "DELETE FROM pool_files WHERE pool_id = $1 AND (path = $2 OR substr(path, 1, CAST($3 AS INTEGER)) = $4)",
     )
     .bind(&pool_id)
     .bind(&path)
@@ -301,23 +296,41 @@ async fn device_key(
 
 /// Applies one chain entry to the devices the server lets write. Entries are
 /// taken in any order and forks are not settled here: the devices decide the
-/// chain. An entry that does not parse or verify changes nothing.
-async fn apply_entry(conn: &mut AnyConnection, pool: &PoolRow, raw: &[u8]) -> Result<(), ApiError> {
+/// chain. An entry that does not parse, verify or hold the authority its kind
+/// needs changes nothing and is not an error: the segment is still stored, and
+/// the devices judge the chain.
+pub(crate) async fn apply_entry(
+    conn: &mut AnyConnection,
+    pool: &PoolRow,
+    raw: &[u8],
+) -> Result<(), ApiError> {
     let Ok(entry) = Entry::parse(raw) else {
         return Ok(());
     };
-    let key = if entry.actor == KIT_ACTOR {
-        Some(pool.recovery_sign_pub.clone())
-    } else {
-        device_key(conn, &pool.id, &entry.actor).await?
+    let Ok(payload) = Payload::parse(entry.kind, &entry.payload) else {
+        return Ok(());
+    };
+    // Recovery entries come from the kit alone, and only the kit signs them.
+    // Every other entry comes from a device the pool still holds.
+    let recovery = matches!(entry.kind, Kind::RecoverStart | Kind::RecoverComplete);
+    let (owner, recovery_key): (String, Vec<u8>) =
+        sqlx::query_as("SELECT owner_id, recovery_sign_pub FROM pools WHERE id = $1")
+            .bind(&pool.id)
+            .fetch_one(&mut *conn)
+            .await?;
+    let key = match (entry.actor == KIT_ACTOR, recovery) {
+        (true, true) => Some(recovery_key),
+        (true, false) => None,
+        (false, true) => None,
+        (false, false) => device_key(conn, &pool.id, &entry.actor).await?,
     };
     let Some(key) = key else { return Ok(()) };
     if !chain::verify_entry(&entry, &pool.app, &pool.id, &key) {
         return Ok(());
     }
-    let Ok(payload) = Payload::parse(entry.kind, &entry.payload) else {
+    if !authorized(conn, pool, &entry, &owner, &payload).await? {
         return Ok(());
-    };
+    }
     let now = crate::now();
     match payload {
         Payload::Add {
@@ -423,13 +436,15 @@ async fn apply_entry(conn: &mut AnyConnection, pool: &PoolRow, raw: &[u8]) -> Re
             .execute(&mut *conn)
             .await?;
             // The old kit's sessions end with it: its words no longer recover.
-            sqlx::query("UPDATE devices SET sign_pub = $1, box_pub = $2 WHERE pool_id = $3 AND id = $4")
-                .bind(sign_pub)
-                .bind(box_pub)
-                .bind(&pool.id)
-                .bind(KIT_DEVICE)
-                .execute(&mut *conn)
-                .await?;
+            sqlx::query(
+                "UPDATE devices SET sign_pub = $1, box_pub = $2 WHERE pool_id = $3 AND id = $4",
+            )
+            .bind(sign_pub)
+            .bind(box_pub)
+            .bind(&pool.id)
+            .bind(KIT_DEVICE)
+            .execute(&mut *conn)
+            .await?;
             sqlx::query("DELETE FROM sessions WHERE pool_id = $1 AND device_id = $2")
                 .bind(&pool.id)
                 .bind(KIT_DEVICE)
@@ -439,6 +454,35 @@ async fn apply_entry(conn: &mut AnyConnection, pool: &PoolRow, raw: &[u8]) -> Re
         _ => {}
     }
     Ok(())
+}
+
+/// The authority each kind needs. Owner, kit and removal of another device
+/// are the owner's alone; a device may remove itself, add a member, rekey
+/// its own keys; recovery entries came from the kit already.
+async fn authorized(
+    conn: &mut AnyConnection,
+    pool: &PoolRow,
+    entry: &Entry,
+    owner: &str,
+    payload: &Payload,
+) -> Result<bool, ApiError> {
+    let by_owner = entry.actor == owner;
+    Ok(match payload {
+        Payload::Add { .. } | Payload::Rekey { .. } => true,
+        Payload::RecoverStart { .. } | Payload::RecoverComplete { .. } => true,
+        Payload::Remove { device_id } => by_owner || *device_id == entry.actor,
+        Payload::Kit { .. } => by_owner,
+        Payload::Owner { device_id } => by_owner && device_live(conn, &pool.id, device_id).await?,
+        _ => false,
+    })
+}
+
+async fn device_live(
+    conn: &mut AnyConnection,
+    pool_id: &str,
+    device_id: &str,
+) -> Result<bool, ApiError> {
+    Ok(device_key(conn, pool_id, device_id).await?.is_some())
 }
 
 /// Lets a device the chain admitted sign in: it is invited until its first

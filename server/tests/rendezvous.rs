@@ -208,3 +208,19 @@ async fn one_site_holds_one_share_of_presences_across_its_slash_64s() {
         .await
         .expect_error(503, "server_busy");
 }
+
+#[tokio::test]
+async fn a_presence_that_is_empty_or_past_its_size_is_refused() {
+    let h = Harness::new().await;
+    let topic = b64u(&random::<32>());
+    let uri = format!("/v1/rendezvous/{topic}");
+    h.put(&uri, None, json!({ "presence": "" }))
+        .await
+        .expect_error(400, "invalid_request");
+    h.put(&uri, None, json!({ "presence": b64u(&vec![1; 1025]) }))
+        .await
+        .expect_error(400, "invalid_request");
+    h.put(&uri, None, json!({ "presence": b64u(&random::<40>()) }))
+        .await
+        .expect(201);
+}

@@ -116,20 +116,6 @@ pub async fn open(url: &str) -> Result<AnyPool, sqlx::Error> {
     Ok(pool)
 }
 
-/// Starts a read transaction whose statements all see one snapshot. Postgres
-/// reads at READ COMMITTED unless asked otherwise, so it needs the isolation level.
-pub async fn begin_read(state: &AppState) -> Result<Transaction<'static, Any>, sqlx::Error> {
-    match state.backend {
-        Backend::Sqlite => state.db.begin().await,
-        Backend::Postgres => {
-            state
-                .db
-                .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                .await
-        }
-    }
-}
-
 /// Starts a write transaction for `scope`. Every sequence number allocation and
 /// every multi-row change goes through it. SQLite takes its write lock at once,
 /// so a read-then-write transaction cannot lose the lock midway. Postgres takes

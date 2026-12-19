@@ -23,7 +23,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::BodyExt;
 use kodsync::auth::challenge_message;
-use kodsync::chain::{CHAIN_VERSION, KIT_ACTOR, Kind, push_lp, rekey_message};
+use kodsync::chain::{CHAIN_VERSION, Kind, push_lp};
 use kodsync::config::Config;
 use kodsync::db::Backend;
 use kodsync::ratelimit::{Clock, system_clock};
@@ -75,13 +75,6 @@ fn offer_owner_route<'a>(method: &Method, uri: &'a str) -> Option<&'a str> {
         (&Method::GET, Some((id, "welcome"))) => Some(id),
         _ => None,
     }
-}
-
-/// An epoch wrap of the profile: a P3 envelope under a 32-byte key id around a
-/// P2 with 196 bytes of content. `fill` sets the key id, so two wraps differ.
-pub fn wrap(fill: u8) -> String {
-    let inner = envelope::p2(&[fill; 32], &[2; 1568], &[3; 40], &[4; 196], &[5; 16]);
-    b64u(&envelope::p3(&[fill; 32], &[3; 40], &inner, &[5; 16]))
 }
 
 /// A raw ML-KEM-1024 public key, 1568 bytes.
@@ -138,34 +131,6 @@ pub fn entry(
     push_lp(&mut body, actor.as_bytes()).unwrap();
     push_lp(&mut body, payload).unwrap();
     kodsync::chain::seal_entry(signer, app, pool_id, &body).unwrap()
-}
-
-/// The rekey payload: the new keys, and a signature by `new_signer` over the
-/// entry's position. A correct rekey passes the new key as `new_signer`.
-#[allow(clippy::too_many_arguments)]
-pub fn rekey_payload(
-    app: &str,
-    pool_id: &str,
-    seq: u64,
-    prev: &[u8; 64],
-    actor: &str,
-    sign_pub: &[u8],
-    box_pub: &[u8],
-    new_signer: &SignKey,
-) -> Vec<u8> {
-    let message = rekey_message(app, pool_id, seq, prev, actor, sign_pub, box_pub, 0).unwrap();
-    let new_signature = new_signer.sign(&message);
-    let mut out = fields(&[sign_pub, box_pub]);
-    out.extend_from_slice(&0u64.to_be_bytes());
-    push_lp(&mut out, &new_signature).unwrap();
-    out
-}
-
-/// The rotate payload: the epoch, then SHA-512 of the epoch's auth tag.
-pub fn rotate_payload(epoch: u32, auth_hash: &[u8; 64]) -> Vec<u8> {
-    let mut out = epoch.to_be_bytes().to_vec();
-    out.extend_from_slice(auth_hash);
-    out
 }
 
 /// Record data of `len` bytes (RECORD_MIN_BYTES is the smallest the server takes). Its
@@ -412,7 +377,6 @@ impl Harness {
         };
         tweak(&mut config);
         let state = AppState::open_with_clock(config, clock).await.unwrap();
-        kodsync::events::spawn_relay(&state).await;
         Self {
             app: routes::router(state.clone()),
             state,
@@ -517,150 +481,12 @@ impl Harness {
         self.send(Method::DELETE, uri, token, &[], None).await
     }
 
-    /// The pool's head, from the public head route.
-    pub async fn head(&self, pool_id: &str) -> (u64, [u8; 64]) {
-        let reply = self
-            .get(&format!("/v1/pools/{pool_id}/chain/head"), None)
-            .await;
-        reply.expect(200);
-        let seq = reply.body["seq"].as_u64().unwrap();
-        let hash = URL_SAFE_NO_PAD
-            .decode(reply.body["hash"].as_str().unwrap())
-            .unwrap();
-        (seq, hash.try_into().unwrap())
-    }
-
-    /// The pool's head hash, as the head route spells it.
-    pub async fn head_hash(&self, pool_id: &str) -> String {
-        let reply = self
-            .get(&format!("/v1/pools/{pool_id}/chain/head"), None)
-            .await;
-        reply.body["hash"].as_str().unwrap().to_owned()
-    }
-
-    /// The next entry of the pool, as the request field `chain`: it extends
-    /// the head read just now, and `signer` signs it as `actor`.
-    pub async fn next_entry(
-        &self,
-        app: &str,
-        pool_id: &str,
-        kind: Kind,
-        actor: &str,
-        signer: &SignKey,
-        payload: &[u8],
-    ) -> String {
-        let (seq, prev) = self.head(pool_id).await;
-        b64u(&entry(
-            app,
-            pool_id,
-            seq + 1,
-            &prev,
-            kind,
-            actor,
-            payload,
-            signer,
-        ))
-    }
-
-    /// A recover request for `device`. Its recover-start entry is signed by
-    /// the recovery kit `kit`.
-    pub async fn recover_body(
-        &self,
-        app: &str,
-        pool_id: &str,
-        device: &Dev,
-        kit: &SignKey,
-    ) -> Value {
-        let payload = fields(&[device.id.as_bytes(), &device.key.public(), &device.box_pub]);
-        let chain = self
-            .next_entry(app, pool_id, Kind::RecoverStart, KIT_ACTOR, kit, &payload)
-            .await;
-        json!({"device": device.json(2, 2), "chain": chain})
-    }
-
     /// `{challenge, signature}` by `signer` for `purpose` on `target`.
     pub async fn proof(&self, signer: &Dev, purpose: &str, pool_id: &str, target: &str) -> Value {
         let challenge = self.challenge().await;
         let app = self.app_of(pool_id);
         let signature = sign_with(&signer.key, &app, purpose, &challenge, pool_id, target);
         json!({ "challenge": challenge, "signature": signature })
-    }
-
-    /// Marks the pool due, the state a removal or a rekey by another member
-    /// leaves it in. A rotation is refused unless the pool is due.
-    pub async fn mark_due(&self, pool: &Pool) {
-        sqlx::query("UPDATE pools SET rotation_due = 1 WHERE id = $1")
-            .bind(&pool.id)
-            .execute(&self.state.db)
-            .await
-            .unwrap();
-    }
-
-    /// The owner removes `device_id`, with its token and a remove entry.
-    pub async fn remove(&self, pool: &Pool, device_id: &str) -> Reply {
-        let body = self
-            .remove_body(pool, &pool.owner, &pool.owner, device_id)
-            .await;
-        let uri = format!("/v1/pools/{}/devices/{device_id}", pool.id);
-        self.send(Method::DELETE, &uri, Some(&pool.token), &[], Some(body))
-            .await
-    }
-
-    /// The body a device sends to replace its keys. The rekey entry is signed by
-    /// `entry_signer` (the device's old key when honest) and carries the new keys,
-    /// signed by `new_signer` over the entry's position.
-    pub async fn rekey_body(
-        &self,
-        pool: &Pool,
-        entry_signer: &SignKey,
-        new_signer: &SignKey,
-        new: &Dev,
-    ) -> Value {
-        let (seq, prev) = self.head(&pool.id).await;
-        let payload = rekey_payload(
-            &pool.app,
-            &pool.id,
-            seq + 1,
-            &prev,
-            &pool.owner.id,
-            &new.key.public(),
-            &new.box_pub,
-            new_signer,
-        );
-        let chain = entry(
-            &pool.app,
-            &pool.id,
-            seq + 1,
-            &prev,
-            Kind::Rekey,
-            &pool.owner.id,
-            &payload,
-            entry_signer,
-        );
-        json!({ "chain": b64u(&chain) })
-    }
-
-    /// The body of a remove call: a remove entry signed by `signer`, as
-    /// `actor`.
-    pub async fn remove_body(
-        &self,
-        pool: &Pool,
-        actor: &Dev,
-        signer: &Dev,
-        device_id: &str,
-    ) -> Value {
-        let payload = fields(&[device_id.as_bytes()]);
-        let chain = self
-            .next_entry(
-                &pool.app,
-                &pool.id,
-                Kind::Remove,
-                &actor.id,
-                &signer.key,
-                &payload,
-            )
-            .await;
-        json!({ "chain": chain })
     }
 
     /// A DELETE of `uri` with `token` and `body`.
@@ -683,48 +509,6 @@ impl Harness {
         reply.body["challenge"].as_str().unwrap().to_owned()
     }
 
-    /// A create request whose genesis entry is signed by `owner`.
-    pub fn create_body(&self, pool: &str, app: &str, owner: &Dev, recovery: &SignKey) -> Value {
-        self.pools_app
-            .lock()
-            .unwrap()
-            .insert(pool.to_owned(), app.to_owned());
-        let kit_box = box_pub();
-        let genesis = fields(&[
-            owner.id.as_bytes(),
-            &owner.key.public(),
-            &owner.box_pub,
-            &recovery.public(),
-            &kit_id_for(&recovery.public()),
-            &kit_package_for(&recovery.public()),
-            &kit_box,
-            &kit_wrap_commit(),
-        ]);
-        let chain = b64u(&entry(
-            app,
-            pool,
-            0,
-            &[0; 64],
-            Kind::Genesis,
-            &owner.id,
-            &genesis,
-            &owner.key,
-        ));
-        json!({
-            "poolId": pool,
-            "app": app,
-            "protocol": 2,
-            "recovery": {
-                "signPub": b64u(&recovery.public()),
-                "boxPub": b64u(&kit_box),
-                "wrapCommit": b64u(&kit_wrap_commit()),
-                "wraps": [{"epoch": 1, "blob": wrap(1)}],
-            },
-            "device": owner.json(2, 2),
-            "chain": chain,
-        })
-    }
-
     /// The app a pool was made under, which its challenge signatures cover.
     pub fn app_of(&self, pool_id: &str) -> String {
         self.pools_app
@@ -733,32 +517,6 @@ impl Harness {
             .get(pool_id)
             .cloned()
             .unwrap_or_default()
-    }
-
-    pub async fn create_pool(&self, app: &str) -> Pool {
-        self.create_pool_owned_by(app, Dev::new()).await
-    }
-
-    /// A pool whose genesis is signed by `owner`, of whatever suite it holds.
-    pub async fn create_pool_owned_by(&self, app: &str, owner: Dev) -> Pool {
-        let id = pool_id();
-        let recovery = signing_key();
-        let reply = self
-            .post(
-                "/v1/pools",
-                None,
-                self.create_body(&id, app, &owner, &recovery),
-            )
-            .await;
-        reply.expect(201);
-        let token = reply.body["session"]["token"].as_str().unwrap().to_owned();
-        Pool {
-            id,
-            app: app.to_owned(),
-            owner,
-            recovery,
-            token,
-        }
     }
 
     pub fn session_body(&self, pool: &str, dev: &Dev, challenge: &str) -> Value {
@@ -790,151 +548,6 @@ impl Harness {
         reply.body["session"]["token"].as_str().unwrap().to_owned()
     }
 
-    pub async fn info(&self, pool: &Pool) -> Value {
-        let reply = self
-            .get(&format!("/v1/pools/{}", pool.id), Some(&pool.token))
-            .await;
-        reply.expect(200);
-        reply.body
-    }
-
-    /// The digits step of an offer: the pool's owner answers, then the new
-    /// device reveals its nonce. The server takes a welcome only after both.
-    pub async fn confirm_offer(&self, pool: &Pool, offer: &str) {
-        self.put(
-            &format!("/v1/pools/{}/offers/{offer}/answer", pool.id),
-            Some(&pool.token),
-            json!({"answer": b64u(b"sealed answer")}),
-        )
-        .await
-        .expect(204);
-        self.put(
-            &format!("/v1/offers/{offer}/reveal"),
-            Some(&owner_token(offer)),
-            json!({"reveal": b64u(b"sealed nonce")}),
-        )
-        .await
-        .expect(204);
-    }
-
-    /// The whole invite flow: the new device offers, the owner welcomes it.
-    /// The new device is left `invited`.
-    pub async fn invite(&self, pool: &Pool, new_device: &Dev) -> String {
-        let offer = offer_id();
-        self.put(
-            &format!("/v1/offers/{offer}"),
-            None,
-            json!({"app": pool.app, "hello": b64u(b"hello")}),
-        )
-        .await
-        .expect(201);
-        self.confirm_offer(pool, &offer).await;
-        let epoch = self.info(pool).await["currentEpoch"].clone();
-        let payload = fields(&[
-            new_device.id.as_bytes(),
-            &new_device.key.public(),
-            &new_device.box_pub,
-        ]);
-        let chain = self
-            .next_entry(
-                &pool.app,
-                &pool.id,
-                Kind::Add,
-                &pool.owner.id,
-                &pool.owner.key,
-                &payload,
-            )
-            .await;
-        self.put(
-            &format!("/v1/pools/{}/offers/{offer}", pool.id),
-            Some(&pool.token),
-            json!({
-                "device": new_device.json(2, 2),
-                "welcome": b64u(b"welcome"),
-                "epoch": epoch,
-                "chain": chain,
-            }),
-        )
-        .await
-        .expect(201);
-        offer
-    }
-
-    /// Invite then sign in, which activates the device. Returns its token.
-    pub async fn join(&self, pool: &Pool, dev: &Dev) -> String {
-        self.invite(pool, dev).await;
-        self.token(&pool.id, dev).await
-    }
-
-    /// Opens the live stream of `pool` with `token`. The body is read by the
-    /// caller, so a stream stays open until the test drops it.
-    /// A stream request from `ip`, the address a trusted proxy reports.
-    pub async fn events_from(&self, pool: &str, token: &str, ip: &str) -> Feed {
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri(format!("/v1/pools/{pool}/events"))
-            .header("authorization", format!("Bearer {token}"))
-            .header("x-forwarded-for", ip)
-            .body(Body::empty())
-            .unwrap();
-        let response = self.app.clone().oneshot(request).await.unwrap();
-        let (parts, body) = response.into_parts();
-        Feed {
-            status: parts.status,
-            headers: parts.headers,
-            body,
-            pending: String::new(),
-            wait: std::time::Duration::from_secs(5),
-        }
-    }
-
-    pub async fn events(&self, pool: &str, token: &str) -> Feed {
-        let request = Request::builder()
-            .method(Method::GET)
-            .uri(format!("/v1/pools/{pool}/events"))
-            .header("authorization", format!("Bearer {token}"))
-            .body(Body::empty())
-            .unwrap();
-        let response = self.app.clone().oneshot(request).await.unwrap();
-        let (parts, body) = response.into_parts();
-        Feed {
-            status: parts.status,
-            headers: parts.headers,
-            body,
-            pending: String::new(),
-            wait: std::time::Duration::from_secs(5),
-        }
-    }
-
-    pub async fn push(&self, pool: &str, token: &str, records: Value) -> Reply {
-        self.send(
-            Method::POST,
-            &format!("/v1/pools/{pool}/records"),
-            Some(token),
-            &[("Kodsync-Protocol", "2")],
-            Some(json!({"records": records})),
-        )
-        .await
-    }
-
-    /// Inserts `n` active filler devices straight into the table, to reach the device limit.
-    pub async fn fill_devices(&self, pool_id: &str, n: usize) {
-        for i in 0..n {
-            sqlx::query(
-                "INSERT INTO devices (pool_id, id, status, sign_pub, box_pub, platform, client, library,
-                    protocol_min, protocol_max, joined_on, joined_protocol, joined_library, last_seen_on)
-                 VALUES ($1, $2, 'active', $3, $4, 'a', 'c', '1', 2, 2, '2026-01-01', 2, '1', '2026-01-01')",
-            )
-            .bind(pool_id)
-            .bind(format!("filler-{i}"))
-            .bind(vec![0u8])
-            .bind(vec![0u8])
-            .execute(&self.state.db)
-            .await
-            .unwrap();
-        }
-    }
-
     pub async fn sql_i64(&self, sql: &'static str, bind: &str) -> i64 {
         sqlx::query_scalar(sql)
             .bind(bind)
@@ -942,74 +555,256 @@ impl Harness {
             .await
             .unwrap()
     }
+}
 
-    /// Moves a pool's open recovery `hours` into the past, as if the wait had
-    /// passed on the server's clock.
-    pub async fn age_recovery(&self, pool_id: &str, hours: i64) {
-        sqlx::query("UPDATE recoveries SET started_at = started_at - $1 WHERE pool_id = $2")
-            .bind(hours * 3600)
-            .bind(pool_id)
-            .execute(&self.state.db)
+/// The segment kinds a feed carries, as the segment format numbers them.
+pub const SEG_RECORD: u8 = 1;
+pub const SEG_CHAIN: u8 = 2;
+
+/// The payload of an add, a recover start: the device's id and keys.
+pub fn device_payload(dev: &Dev) -> Vec<u8> {
+    fields(&[dev.id.as_bytes(), &dev.key.public(), &dev.box_pub])
+}
+
+pub fn remove_payload(device_id: &str) -> Vec<u8> {
+    fields(&[device_id.as_bytes()])
+}
+
+/// The payload of a rekey: the new keys, a zero from-seq and an empty new
+/// signature. The server reads the keys and never checks the signature.
+pub fn rekey_payload(sign_pub: &[u8], box_pub: &[u8]) -> Vec<u8> {
+    let mut out = fields(&[sign_pub, box_pub]);
+    out.extend_from_slice(&0u64.to_be_bytes());
+    push_lp(&mut out, &[]).unwrap();
+    out
+}
+
+/// The payload of a kit change: the kit's sign key, id, sealed package, box key
+/// and wrap commitment.
+pub fn kit_payload(recovery: &SignKey, kit_id: &[u8], kit_box: &[u8]) -> Vec<u8> {
+    fields(&[
+        &recovery.public(),
+        kit_id,
+        &kit_package_for(&recovery.public()),
+        kit_box,
+        &kit_wrap_commit(),
+    ])
+}
+
+/// One feed segment as a device writes it: the P1 signature by `key` over the
+/// feed body. `entries` are (kind, bytes) pairs in order.
+pub fn segment(
+    app: &str,
+    pool_id: &str,
+    device_id: &str,
+    key: &SignKey,
+    seq: u64,
+    entries: &[(u8, Vec<u8>)],
+) -> Vec<u8> {
+    let mut body = b"KSFD".to_vec();
+    body.push(2);
+    push_lp(&mut body, app.as_bytes()).unwrap();
+    push_lp(&mut body, pool_id.as_bytes()).unwrap();
+    push_lp(&mut body, device_id.as_bytes()).unwrap();
+    body.extend_from_slice(&seq.to_be_bytes());
+    body.extend_from_slice(&[0u8; 64]);
+    body.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+    for (kind, bytes) in entries {
+        body.push(*kind);
+        body.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        body.extend_from_slice(bytes);
+    }
+    kodsync::cms::sign_p1(key, &body)
+}
+
+/// The genesis of a feed pool: the creator's signed entry, naming the kit.
+pub fn genesis_entry(app: &str, pool_id: &str, owner: &Dev, recovery: &SignKey) -> Vec<u8> {
+    let kit_box = box_pub();
+    let payload = fields(&[
+        owner.id.as_bytes(),
+        &owner.key.public(),
+        &owner.box_pub,
+        &recovery.public(),
+        &kit_id_for(&recovery.public()),
+        &kit_package_for(&recovery.public()),
+        &kit_box,
+        &kit_wrap_commit(),
+    ]);
+    entry(
+        app,
+        pool_id,
+        0,
+        &[0; 64],
+        Kind::Genesis,
+        &owner.id,
+        &payload,
+        &owner.key,
+    )
+}
+
+impl Harness {
+    /// Registers a feed pool whose genesis is signed by `owner`, and returns its
+    /// session as the pool's creator.
+    pub async fn create_pool_owned_by(&self, app: &str, owner: Dev) -> Pool {
+        let id = pool_id();
+        let recovery = signing_key();
+        self.pools_app
+            .lock()
+            .unwrap()
+            .insert(id.clone(), app.to_owned());
+        let reply = self
+            .post(
+                "/v1/feed-pools",
+                None,
+                json!({
+                    "poolId": id,
+                    "app": app,
+                    "protocol": 2,
+                    "device": owner.json(2, 2),
+                    "chain": b64u(&genesis_entry(app, &id, &owner, &recovery)),
+                }),
+            )
+            .await;
+        reply.expect(201);
+        let token = reply.body["session"]["token"].as_str().unwrap().to_owned();
+        Pool {
+            id,
+            app: app.to_owned(),
+            owner,
+            recovery,
+            token,
+        }
+    }
+
+    /// The body that registers a feed pool, as `POST /v1/feed-pools` takes it.
+    pub fn create_body(&self, pool: &str, app: &str, owner: &Dev, recovery: &SignKey) -> Value {
+        self.pools_app
+            .lock()
+            .unwrap()
+            .insert(pool.to_owned(), app.to_owned());
+        json!({
+            "poolId": pool,
+            "app": app,
+            "protocol": 2,
+            "device": owner.json(2, 2),
+            "chain": b64u(&genesis_entry(app, pool, owner, recovery)),
+        })
+    }
+
+    pub async fn create_pool(&self, app: &str) -> Pool {
+        self.create_pool_owned_by(app, Dev::new()).await
+    }
+
+    /// Writes one file of a pool under `path`, with `token` as the bearer.
+    pub async fn put_file(&self, pool: &str, token: &str, path: &str, bytes: Vec<u8>) -> Reply {
+        self.send_bytes(
+            Method::PUT,
+            &format!("/v1/pools/{pool}/files/{path}"),
+            Some(token),
+            &[],
+            bytes,
+        )
+        .await
+    }
+
+    pub async fn get_file(&self, pool: &str, token: &str, path: &str) -> Reply {
+        self.get(&format!("/v1/pools/{pool}/files/{path}"), Some(token))
             .await
-            .unwrap();
+    }
+
+    pub async fn list_files(&self, pool: &str, token: &str, dir: &str) -> Reply {
+        self.get(&format!("/v1/pools/{pool}/files?dir={dir}"), Some(token))
+            .await
+    }
+
+    pub async fn delete_file(&self, pool: &str, token: &str, path: &str) -> Reply {
+        self.delete(&format!("/v1/pools/{pool}/files/{path}"), Some(token))
+            .await
+    }
+
+    /// Writes a segment of `writer`'s feed, at `seq`, under `path`'s own name.
+    pub async fn write_segment(
+        &self,
+        pool: &Pool,
+        token: &str,
+        writer: &Dev,
+        seq: u64,
+        entries: &[(u8, Vec<u8>)],
+    ) -> Reply {
+        let bytes = segment(&pool.app, &pool.id, &writer.id, &writer.key, seq, entries);
+        self.put_file(
+            &pool.id,
+            token,
+            &format!("feeds/{}/{seq}.seg", writer.id),
+            bytes,
+        )
+        .await
+    }
+
+    /// Writes a kit-signed recovery file: `name` is `start` or `complete`.
+    pub async fn write_recovery(&self, pool: &Pool, name: &str, entry: Vec<u8>) -> Reply {
+        let token = self.kit_session(pool).await;
+        self.put_file(&pool.id, &token, &format!("recover/{name}"), entry)
+            .await
+    }
+
+    /// A session as the recovery kit, for its own writes under `recover/` and `clock/`.
+    pub async fn kit_session(&self, pool: &Pool) -> String {
+        let challenge = self.challenge().await;
+        let signature = sign_with(
+            &pool.recovery,
+            &pool.app,
+            "session",
+            &challenge,
+            &pool.id,
+            KIT_DEVICE,
+        );
+        let reply = self
+            .post(
+                "/v1/sessions",
+                None,
+                json!({
+                    "poolId": pool.id,
+                    "deviceId": KIT_DEVICE,
+                    "challenge": challenge,
+                    "signature": signature,
+                    "client": "kit/1.0.0",
+                    "library": "1.0.0",
+                    "protocolMin": 2,
+                    "protocolMax": 2,
+                }),
+            )
+            .await;
+        reply.expect(200);
+        reply.body["session"]["token"].as_str().unwrap().to_owned()
+    }
+
+    pub async fn put_offer(
+        &self,
+        offer: &str,
+        name: &str,
+        token: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Reply {
+        self.send_bytes(
+            Method::PUT,
+            &format!("/v1/offers/{offer}/{name}"),
+            token,
+            &[],
+            bytes,
+        )
+        .await
+    }
+
+    pub async fn get_offer(&self, offer: &str, name: &str) -> Reply {
+        self.get(&format!("/v1/offers/{offer}/{name}"), None).await
+    }
+
+    pub async fn delete_offer(&self, offer: &str, token: &str) -> Reply {
+        self.delete(&format!("/v1/offers/{offer}"), Some(token))
+            .await
     }
 }
 
-/// A live stream being read. Frames arrive as text; `next_block` splits them
-/// on the blank line that ends each event or comment.
-pub struct Feed {
-    pub status: StatusCode,
-    pub headers: HeaderMap,
-    body: Body,
-    pending: String,
-    /// How long a read waits before the test fails.
-    pub wait: std::time::Duration,
-}
-
-impl Feed {
-    /// The next event or comment block, without its terminator. `None` once
-    /// the server has closed the stream.
-    pub async fn next_block(&mut self) -> Option<String> {
-        loop {
-            if let Some(end) = self.pending.find("\n\n") {
-                let block = self.pending[..end].to_owned();
-                self.pending.drain(..end + 2);
-                return Some(block);
-            }
-            let frame = tokio::time::timeout(self.wait, self.body.frame())
-                .await
-                .expect("the stream sent nothing in time")?
-                .ok()?;
-            if let Ok(data) = frame.into_data() {
-                self.pending.push_str(&String::from_utf8_lossy(&data));
-            }
-        }
-    }
-
-    /// The next event's JSON. Comments are skipped.
-    pub async fn next_data(&mut self) -> Option<Value> {
-        loop {
-            let block = self.next_block().await?;
-            if let Some(data) = block.strip_prefix("data: ") {
-                return Some(serde_json::from_str(data).unwrap());
-            }
-        }
-    }
-
-    /// Reads to the end of a refused request, as a `Reply`.
-    pub async fn reply(mut self) -> Reply {
-        let mut bytes = Vec::new();
-        while let Some(frame) = self.body.frame().await {
-            if let Ok(data) = frame.unwrap().into_data() {
-                bytes.extend_from_slice(&data);
-            }
-        }
-        let body = serde_json::from_slice(&bytes)
-            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()));
-        Reply {
-            status: self.status,
-            headers: self.headers,
-            body,
-        }
-    }
-}
+/// The device id the recovery kit signs in as.
+pub const KIT_DEVICE: &str = "kodsyncRecoveryKitAAAA";

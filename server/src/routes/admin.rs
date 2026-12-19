@@ -15,7 +15,6 @@ use sqlx::FromRow;
 use crate::auth::Admin;
 use crate::db::Backend;
 use crate::error::ApiError;
-use crate::events::Notice;
 use crate::routes::pools::{DeviceRow, fetch_pool};
 use crate::routes::{protocol_range, server_version};
 use crate::state::AppState;
@@ -77,13 +76,13 @@ fn days_ago(days: i64) -> Result<String, ApiError> {
 
 pub async fn stats(State(state): State<AppState>, _admin: Admin) -> Result<Json<Value>, ApiError> {
     let db = &state.db;
-    let (pools, records, bytes, rotation_due): (i64, i64, i64, i64) = sqlx::query_as(
-        "SELECT COUNT(*), CAST(COALESCE(SUM(record_count), 0) AS BIGINT),
-                CAST(COALESCE(SUM(bytes), 0) AS BIGINT),
-                CAST(COALESCE(SUM(rotation_due), 0) AS BIGINT) FROM pools",
-    )
-    .fetch_one(db)
-    .await?;
+    let (pools, bytes): (i64, i64) =
+        sqlx::query_as("SELECT COUNT(*), CAST(COALESCE(SUM(bytes), 0) AS BIGINT) FROM pools")
+            .fetch_one(db)
+            .await?;
+    let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pool_files")
+        .fetch_one(db)
+        .await?;
     let devices: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices WHERE status != 'removed'")
         .fetch_one(db)
         .await?;
@@ -111,20 +110,21 @@ pub async fn stats(State(state): State<AppState>, _admin: Admin) -> Result<Json<
         .await?;
         inactive.insert(name.into(), json!(count));
     }
-    let offers_open: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM offers WHERE expires_at > $1")
-        .bind(crate::now())
-        .fetch_one(db)
-        .await?;
+    let offers_open: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM offer_files WHERE name = 'hello' AND expires_at > $1",
+    )
+    .bind(crate::now())
+    .fetch_one(db)
+    .await?;
     Ok(Json(json!({
         "pools": pools,
         "devices": devices,
-        "records": records,
+        "files": files,
         "bytes": bytes,
         "byProtocol": by_protocol.into_iter().map(|(p, n)| json!({"protocol": p, "pools": n})).collect::<Vec<_>>(),
         "byApp": by_app.into_iter().map(|(a, n)| json!({"app": a, "pools": n})).collect::<Vec<_>>(),
         "byLibrary": by_library.into_iter().map(|(l, n)| json!({"library": l, "devices": n})).collect::<Vec<_>>(),
         "inactive": inactive,
-        "rotationDue": rotation_due,
         "offersOpen": offers_open,
         "server": server_version(),
         "protocol": protocol_range(),
@@ -139,9 +139,7 @@ struct PoolSummary {
     created_on: String,
     last_activity: String,
     last_write_on: String,
-    record_count: i64,
     bytes: i64,
-    rotation_due: i64,
     devices: i64,
     min_protocol_max: Option<i64>,
     libraries: Option<String>,
@@ -188,7 +186,7 @@ pub async fn pools(
     let sql = format!(
         "SELECT p.id, p.app, p.protocol, p.created_on,
                 {last_active} AS last_activity, p.last_write_on,
-                p.record_count, p.bytes, p.rotation_due,
+                p.bytes,
                 (SELECT COUNT(*) FROM devices d WHERE d.pool_id = p.id AND d.status != 'removed') AS devices,
                 (SELECT MIN(d.protocol_max) FROM devices d WHERE d.pool_id = p.id AND d.status != 'removed') AS min_protocol_max,
                 (SELECT {libraries} FROM devices d WHERE d.pool_id = p.id AND d.status != 'removed') AS libraries
@@ -226,9 +224,7 @@ pub async fn pools(
                 "lastActivityOn": p.last_activity,
                 "lastWriteOn": p.last_write_on,
                 "devices": p.devices,
-                "records": p.record_count,
                 "bytes": p.bytes,
-                "rotationDue": p.rotation_due != 0,
                 "minProtocolMax": p.min_protocol_max,
                 "libraries": libraries,
             })
@@ -252,18 +248,15 @@ pub async fn pool(
     .fetch_all(&mut *conn)
     .await?
     .iter()
-    .map(|d| d.to_json(false))
+    .map(|d| d.to_json())
     .collect();
     Ok(Json(json!({
         "poolId": p.id,
         "app": p.app,
         "protocol": p.protocol,
-        "currentEpoch": p.current_epoch,
-        "rotationDue": p.rotation_due != 0,
         "createdOn": p.created_on,
         "lastActivityOn": p.last_write_on.clone().max(p.last_session_on),
         "lastWriteOn": p.last_write_on,
-        "recordCount": p.record_count,
         "bytes": p.bytes,
         "devices": devices,
     })))
@@ -283,6 +276,5 @@ pub async fn delete_pool(
     if deleted == 0 {
         return Err(ApiError::pool_not_found());
     }
-    state.hub.publish(&pool_id, Notice::Gone(None)).await;
     Ok(StatusCode::NO_CONTENT)
 }

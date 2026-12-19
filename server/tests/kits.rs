@@ -6,9 +6,7 @@ mod common;
 
 use axum::http::Method;
 use common::*;
-use kodsync::chain::Kind;
 use kodsync::db::Backend;
-use kodsync::protocol::KIT_PACKAGE_BYTES;
 use serde_json::json;
 
 const ADDRESS: &str = "198.51.100.9";
@@ -19,38 +17,6 @@ fn from(address: &str) -> [(&str, &str); 1] {
 
 fn fetch_uri(kit_id: &[u8]) -> String {
     format!("/v1/kits/{}", b64u(kit_id))
-}
-
-/// A kit change by the owner: its entry carries `kit`'s id and package, and
-/// the recovery body names the new keys.
-async fn change_kit(h: &Harness, pool: &Pool, kit: &SignKey, package: &[u8]) -> Reply {
-    let sign = kit.public();
-    let kit_box = box_pub();
-    let kit_id = kit_id_for(&sign);
-    let payload = fields(&[&sign, &kit_id, package, &kit_box, &kit_wrap_commit()]);
-    let chain = h
-        .next_entry(
-            &pool.app,
-            &pool.id,
-            Kind::Kit,
-            &pool.owner.id,
-            &pool.owner.key,
-            &payload,
-        )
-        .await;
-    let body = json!({
-        "signPub": b64u(&sign),
-        "boxPub": b64u(&kit_box),
-        "wrapCommit": b64u(&kit_wrap_commit()),
-        "wraps": [{"epoch": 1, "blob": wrap(1)}],
-        "chain": chain,
-    });
-    h.put(
-        &format!("/v1/pools/{}/recovery", pool.id),
-        Some(&pool.token),
-        body,
-    )
-    .await
 }
 
 #[tokio::test]
@@ -67,58 +33,6 @@ async fn the_genesis_entry_indexes_the_kit_package() {
     );
 }
 
-/// A kit change indexes its own package and retires the old id: the old one
-/// answers `kit_not_found`.
-#[tokio::test]
-async fn a_kit_change_retires_the_old_kit_id() {
-    let h = Harness::new().await;
-    let pool = h.create_pool("notes").await;
-    let new_kit = signing_key();
-    let package = kit_package_for(&new_kit.public());
-    change_kit(&h, &pool, &new_kit, &package).await.expect(204);
-
-    h.get(&fetch_uri(&kit_id_for(&pool.recovery.public())), None)
-        .await
-        .expect_error(404, "kit_not_found");
-    let reply = h
-        .get(&fetch_uri(&kit_id_for(&new_kit.public())), None)
-        .await;
-    reply.expect(200);
-    assert_eq!(reply.body["package"], json!(b64u(&package)));
-}
-
-/// The package the entry carried is the one served.
-#[tokio::test]
-async fn the_served_package_is_the_entry_package() {
-    let h = Harness::new().await;
-    let pool = h.create_pool("notes").await;
-    let new_kit = signing_key();
-    let package = vec![0x5a; KIT_PACKAGE_BYTES];
-    change_kit(&h, &pool, &new_kit, &package).await.expect(204);
-    let reply = h
-        .get(&fetch_uri(&kit_id_for(&new_kit.public())), None)
-        .await;
-    reply.expect(200);
-    assert_eq!(reply.body["package"], json!(b64u(&package)));
-}
-
-/// A kit package of any length but the fixed one is refused inside the entry:
-/// the kit change is `chain_invalid` and the old kit stays.
-#[tokio::test]
-async fn a_kit_package_of_another_length_is_refused_in_the_entry() {
-    let h = Harness::new().await;
-    let pool = h.create_pool("notes").await;
-    let new_kit = signing_key();
-    for len in [KIT_PACKAGE_BYTES - 1, KIT_PACKAGE_BYTES + 1] {
-        change_kit(&h, &pool, &new_kit, &vec![1u8; len])
-            .await
-            .expect_error(400, "chain_invalid");
-    }
-    h.get(&fetch_uri(&kit_id_for(&pool.recovery.public())), None)
-        .await
-        .expect(200);
-}
-
 /// A kit id names one pool. A second pool cannot be created on the same kit.
 #[tokio::test]
 async fn a_kit_id_of_another_pool_is_refused() {
@@ -127,7 +41,7 @@ async fn a_kit_id_of_another_pool_is_refused() {
     let owner = Dev::new();
     let id = pool_id();
     let body = h.create_body(&id, "notes", &owner, &first.recovery);
-    h.post("/v1/pools", None, body)
+    h.post("/v1/feed-pools", None, body)
         .await
         .expect_error(409, "kit_exists");
 }

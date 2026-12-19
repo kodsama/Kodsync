@@ -43,22 +43,15 @@ All from the environment. A bad value stops the server at start.
 | `KODSYNC_API_DOCS` | `false` | Serve `/openapi.yaml` and `/docs`. Off by default; set `true` to enable. The docs page loads pinned Swagger UI from jsDelivr. |
 | `KODSYNC_RATE_LIMITS` | `on` | `off` turns every rate limiter into allow-all and logs a warning at start. On a non-loopback `KODSYNC_ADDR` it refuses to start. For end-to-end runs from one address. Any other value refuses to start. |
 | `KODSYNC_POOL_BYTES` | `268435456` | Sealed bytes one pool may hold. |
-| `KODSYNC_POOL_RECORDS` | `200000` | Records one pool may hold. |
 | `KODSYNC_ENTITLEMENT_KEYS` | unset | `app=key,app=key`: public keys (base64url; raw ML-DSA-87, 2592 bytes) of app backends that sign entitlement tokens. Set, pool creation needs a token, see `docs/protocol.md`. Unset, creation needs `KODSYNC_OPEN_POOL_CREATION`. A malformed entry refuses to start. |
 | `KODSYNC_PUBLIC_ORIGIN` | unset | Canonical origin of this server, `https://host[:port]`, with no path, query, user or uppercase. Entitlement tokens must name it as `aud`. Required when `KODSYNC_ENTITLEMENT_KEYS` is set; startup fails otherwise. |
 | `KODSYNC_OPEN_POOL_CREATION` | `false` | `true` lets anyone create pools while `KODSYNC_ENTITLEMENT_KEYS` is unset; on a non-loopback `KODSYNC_ADDR` it refuses to start without the keys. Otherwise pool creation answers `403 pool_creation_closed`. The server logs its pool creation mode at start. |
-| `KODSYNC_RECOVERY_WAIT_HOURS` | `72` | Wait between a recovery's start and its completion. Clients refuse a completion after less than 72 hours, so a lower value only suits test servers; the server logs a warning at start. |
-| `KODSYNC_EPOCH_GRACE_HOURS` | `168` | Hours after the record floor rises before writes under the old epochs are refused. Devices re-seal their records in this window. |
 | `KODSYNC_MAX_CHALLENGES` | `100000` | Live challenges at which `POST /v1/challenges` answers `503 server_busy`. |
 | `KODSYNC_MAX_OFFERS` | `20000` | Live offers at which a new offer answers `503 server_busy`. |
 | `KODSYNC_MAX_POOLS` | `1000` | Pools at which pool creation answers `503 server_busy`. `0` is no limit. Bounds the disk pools can fill (256 MiB each by default). |
 | `KODSYNC_MAX_CONCURRENCY` | `512` | Requests in flight. A request past it answers `503 server_busy` at once; it is not queued. |
-| `KODSYNC_MAX_STREAMS` | `1024` | Open live change streams (`GET /v1/pools/{poolId}/events`) on this server. Past it a new stream answers `503 server_busy`. |
-| `KODSYNC_MAX_STREAMS_PER_DEVICE` | `4` | Open live change streams for one device. Past it the device's new stream answers `503 server_busy`. |
-| `KODSYNC_MAX_STREAMS_PER_POOL` | `32` | Open live change streams for one pool. Past it a new stream answers `503 server_busy`. |
 | `KODSYNC_PEERS` | `false` | Opt-in for the peer features: rendezvous (`/v1/rendezvous/{topic}`) and the WebSocket relay at `/v1/relay/{token}`, which pairs two peers that cannot reach each other directly. The relay copies their bytes, opaque, so enable it only when you accept that. Off, those routes answer `404` and `/v1/meta` has no `relay`. Each pairing is capped at 64 MiB and 10 minutes; a listener waits 60 seconds for a dialer; a site may hold 4 relay sockets (IPv6: per /48). Compose passes it through, default off. |
 | `KODSYNC_MAX_RELAY_PAIRINGS` | `64` | Relayed pairings open at once. Past it a dialer gets `503 server_busy` before the upgrade. Waiting listeners are capped at four per allowed pairing, and a listener past that gets `503 server_busy` before the upgrade. |
-| `KODSYNC_MAX_STREAMS_PER_ADDRESS` | `64` | Open live change streams per site: one IPv4 address, or one IPv6 /48. Past it a new stream answers `503 server_busy`. Streams do not take a request slot; these four limits bound them. |
 | `KODSYNC_MAX_CHALLENGES_PER_ADDRESS` | `200` | Live challenges per address (IPv6: per /48, so one site's /64s share it). Past it that source's `POST /v1/challenges` answers `503 server_busy`. |
 | `KODSYNC_MAX_OFFERS_PER_ADDRESS` | `200` | Live offers per address (IPv6: per /48). Past it that source's new offer answers `503 server_busy`. |
 | `KODSYNC_ADMIN_ADDR` | unset | Listen address for the admin routes alone, for example `0.0.0.0:8082`. Set, the public listener does not serve `/admin` at all. Unset, the admin routes share `KODSYNC_ADDR`, and answer on the public port, gated by the token (`404` without it). The compose file sets it. |
@@ -71,22 +64,17 @@ A server that binds a non-loopback address with `KODSYNC_OPEN_POOL_CREATION=true
 and `KODSYNC_ENTITLEMENT_KEYS` unset refuses to start, since anyone could then
 create pools. Set the keys or bind a loopback address.
 
-Everything else in the spec is a constant: record size 262144 bytes, batch 200,
-32 devices per pool, offers 600 s, invites 15 minutes, session tokens 3600 s,
-challenges 60 s. Bodies over 1 MiB answer `413`, except a blob chunk, which takes
-its own 4 MiB limit.
+Everything else is a constant: a pool file at most 8 MiB, a feed segment at most
+8 MiB, a chain entry at most 20 KiB, 32 devices per pool, offers open for 15
+minutes, session tokens 3600 s, challenges 60 s. A JSON body over 1 MiB answers
+`413 body_too_large`.
 
-A rotation needs a removal or a rekey first (`409 rotation_not_due` otherwise). A rekey at
-16 or more epochs beyond the record floor answers `409 rotation_pending` until every active device
-acknowledges the current epoch. A device may rekey 8 times a day. Neither rotations nor rekeys
-count toward `KODSYNC_POOL_BYTES`, so a full pool still revokes a removed device.
-
-Each device may make 2048 writes a minute, across all its pools, except rotations, acks,
-removals and rekeys, which have their own rules. A device past it answers `429 rate_limited`. The budget fits one largest blob (1024 chunks) in one minute.
+Each device may make 2048 file writes a minute, across all its pools. A device past
+it answers `429 rate_limited`.
 
 Rate limits are per address, with IPv6 clients counted by their /64. The challenge
 and offer tables share their per-source cap by /48, so one site's /64s cannot take a
-share each. The app reads a request body (up to 1 MiB, 4 MiB for a blob chunk, within 10
+share each. The app reads a request body (up to 1 MiB, or 8 MiB for a pool file, within 10
 seconds) before it checks these limits, so a refused request has already cost its body.
 The bundled proxy also limits sign-in and recovery requests to 5 a second per address,
 with bursts of 30, and every other route to 50 a second, with bursts of 100. Refused
@@ -146,16 +134,13 @@ default for one process; a SQLite file must not be shared by two processes.
 
 What the processes share, through the database:
 
-- Every write. Writes to one pool take an advisory lock on that pool, so its chain
-  sequence numbers, record revisions and quotas stay exact across processes. Writes
-  that check a server-wide cap (pool creation, offers) take one server-wide lock.
+- Every write. Writes to one pool take an advisory lock on that pool, so its files
+  and quota stay exact across processes. Writes that check a server-wide cap (pool
+  creation, offers) take one server-wide lock.
   Writes to different pools run in parallel. SQLite has one write lock for all.
 - Rate limits: one counter per client key and limit, in the `rate_windows` table.
   The key is an HMAC-SHA512 of the address, under a random secret that every process
   reads from `server_secrets`, so no row holds an address.
-- Live notices: a commit is announced with `NOTIFY` on the `kodsync_events`
-  channel, and each process delivers it to its own streams. A process that loses
-  its listener connection resyncs its streams, and reconnects.
 - Maintenance: a sweep takes a session advisory lock. A process that finds the lock
   taken skips the round; the sweeps of the other processes do the work.
 - Schema: migrations run at start, under the migrator's own lock, so processes may
@@ -166,16 +151,15 @@ What each process keeps for itself, and what to set the same everywhere:
 - The relay pairs listeners and dialers in memory. Two processes behind one address do not pair with
   each other, so run one process when `KODSYNC_PEERS=true` is on, or route every request for a relay
   token to the same process.
-- `KODSYNC_MAX_STREAMS`, `KODSYNC_MAX_STREAMS_PER_DEVICE`, `KODSYNC_MAX_STREAMS_PER_POOL`,
-  `KODSYNC_MAX_STREAMS_PER_ADDRESS`, `KODSYNC_MAX_BODY_BYTES`, `KODSYNC_MAX_BODY_BYTES_PER_ADDRESS` and
+- `KODSYNC_MAX_BODY_BYTES`, `KODSYNC_MAX_BODY_BYTES_PER_ADDRESS` and
   `KODSYNC_MAX_CONCURRENCY` count per process. With N processes the server admits about N times the value.
 - `KODSYNC_MAX_CHALLENGES`, `KODSYNC_MAX_OFFERS`, `KODSYNC_MAX_CHALLENGES_PER_ADDRESS`,
   `KODSYNC_MAX_OFFERS_PER_ADDRESS` and `KODSYNC_MAX_POOLS` count the
   rows of the database, read at most once a second per process, so a cap can be
   overshot by about one request per process in that second.
-- `KODSYNC_ENTITLEMENT_KEYS`, `KODSYNC_PUBLIC_ORIGIN`, `KODSYNC_OPEN_POOL_CREATION`, `KODSYNC_TRUST_PROXY`, `KODSYNC_POOL_BYTES` and
-  `KODSYNC_POOL_RECORDS` must match on every process, or the processes disagree
-  about who may create pools and how full a pool may get.
+- `KODSYNC_ENTITLEMENT_KEYS`, `KODSYNC_PUBLIC_ORIGIN`, `KODSYNC_OPEN_POOL_CREATION`, `KODSYNC_TRUST_PROXY`, `KODSYNC_POOL_BYTES`
+  must match on every process, or the processes disagree about who may create
+  pools and how full a pool may get.
 - `KODSYNC_ADMIN_TOKEN_FILE` must hold the same token on every process if the
   dashboard is to work through any of them.
 
@@ -258,7 +242,7 @@ The proxy bounds what reaches the app, per source address (IPv6: per /64):
 - Sign-ins and recovery: 5 requests a second, bursts of 30. Every other route: 50 a second,
   bursts of 100.
 - Request bodies pass to the app as they arrive, so its body budget sees every byte. Bodies
-  are capped at 1 MiB, and at 5 MiB for a blob chunk. The app then holds a chunk to its
+  are capped at 1 MiB, and at 8 MiB for a pool file. The app then holds a file to its
   4 MiB plus envelope.
 - Headers, bodies and idle keep-alive connections time out after 10, 15 and 15 seconds.
 - Container logs rotate at 10 MB, three files per service. The proxy logs no address or
@@ -371,8 +355,7 @@ admin view shows keys, only counts, versions and days.
 ## Stopping
 
 SIGINT (Ctrl-C) and SIGTERM (what `docker stop` sends) stop accepting connections and let open
-ones finish. After 5 seconds the process exits and closes what is left, live change streams
-included.
+ones finish. After 5 seconds the process exits and closes what is left.
 
 ## Maintenance
 
@@ -380,14 +363,10 @@ A background task runs `maintenance::sweep` every ten minutes. Each delete
 statement removes at most 5000 rows, in its own short transaction, so a large
 backlog never holds the write lock for long. It removes:
 
-- expired challenges and sessions;
-- offers still waiting for a welcome, at their expiry, and welcomed offers one
-  day past it;
-- invited devices whose 15-minute invite lapsed, and marks the pool
-  `rotationDue` when other devices remain;
+- expired challenges and sessions, and expired presences;
+- offer files at their expiry (an offer's four files expire together);
 - removed devices after 90 days;
-- tombstones whose `seq` every active device has read past. A pool with no
-  active device keeps its tombstones.
+- on Postgres, rate counters past the longest window.
 
 ## What the server stores
 
@@ -397,6 +376,17 @@ Activity is kept as days (`YYYY-MM-DD`),
 never times; only expiries are timestamps. IP addresses are never stored. Rate-limit
 counters live in memory on SQLite; on Postgres they are `rate_windows` rows keyed by
 an HMAC of the address, deleted a day after their window opened.
+
+Authority. A chain entry changes what the server lets write only when its signer
+holds the authority its kind needs. The owner alone makes an owner, a kit, or a
+removal of another device. A device may add a member, rekey its own keys, or
+remove itself. The recovery kit signs only recovery entries. An entry that fails
+this changes nothing, and the segment that carries it is still stored.
+
+Offer files. An `answer`, `reveal` or `welcome` file does not need the owner token.
+Every offer file is sealed and authenticated under keys derived from the QR secret,
+so a party without that secret can at most occupy a write-once file, which the
+operator could do anyway.
 
 ## Migrations
 
@@ -415,7 +405,7 @@ protocol:
    still on 2 now get an `upgrade_available` notice in `/v1/meta` and pool info.
 2. Add `Deprecation { protocol: 2, sunset: "YYYY-MM-DD", message: "..." }` to
    `DEPRECATIONS`. Those pools also get `protocol_deprecated` with the sunset.
-3. From the sunset day on, record writes to pools on that protocol answer
+3. From the sunset day on, file writes to pools on that protocol answer
    `426 protocol_retired`. Reads stay open so data can be exported or migrated.
 4. Once no pool is on the old protocol (see `byProtocol` in the admin stats),
    raise `PROTOCOL_MIN` and drop the entry. Devices that only speak the old
@@ -432,7 +422,7 @@ on Postgres 19, and weekly. Any finding fails the run.
 | Test file | Categories |
 |---|---|
 | `pentest_access.rs` | API1 object level, API2 authentication, API5 function level |
-| `pentest_input.rs` | API3 mass assignment, API10 unsafe consumption, decoder and chain-entry property test |
+| `pentest_input.rs` | API3 mass assignment, API10 unsafe consumption: malformed JSON, bad encodings, bad ids and paths, oversized bodies, bad segment bytes |
 | `pentest_resources.rs` | API4 resource consumption: body limits, query size, stalled uploads, per-address and per-instance budgets |
 | `pentest_flows.rs` | API6 business flows (offer races, replay, recovery, entitlement), API7 no outbound requests |
 | `pentest_misconfig.rs` | API8 misconfiguration: headers, CORS, redirects, method override, traversal |

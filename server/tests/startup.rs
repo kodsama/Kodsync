@@ -152,23 +152,12 @@ fn refuses_to_start_on_an_invalid_setting() {
 #[test]
 fn serves_health_and_warns_about_unsafe_settings() {
     let dir = TempDir::new().expect("temp dir");
-    let running = serve(
-        &dir,
-        "127.0.0.1",
-        &[
-            ("KODSYNC_RATE_LIMITS", "off"),
-            ("KODSYNC_RECOVERY_WAIT_HOURS", "1"),
-        ],
-    );
+    let running = serve(&dir, "127.0.0.1", &[("KODSYNC_RATE_LIMITS", "off")]);
     let status = health(&running);
     let log = stop(running);
 
     assert!(status.starts_with("HTTP/1.1 200"), "status: {status}");
     assert!(log.contains("rate limits are OFF"), "log: {log}");
-    assert!(
-        log.contains("KODSYNC_RECOVERY_WAIT_HOURS is 1"),
-        "log: {log}"
-    );
 }
 
 #[test]
@@ -201,17 +190,6 @@ fn a_gated_server_names_its_gated_apps_at_startup() {
     assert!(status.starts_with("HTTP/1.1 200"), "status: {status}");
     assert!(log.contains("gated: photos"), "log: {log}");
     assert!(!log.contains("pool creation is open"), "log: {log}");
-}
-
-#[test]
-fn hour_settings_stop_at_ten_years() {
-    for name in ["KODSYNC_RECOVERY_WAIT_HOURS", "KODSYNC_EPOCH_GRACE_HOURS"] {
-        let only = |value: &'static str| move |key: &str| (key == name).then(|| value.to_owned());
-        let read = |_: &std::path::Path| Ok(Vec::new());
-        assert!(kodsync::config::Config::from_lookup(only("87600"), read).is_ok());
-        let far = kodsync::config::Config::from_lookup(only("87601"), read);
-        assert!(far.is_err(), "{name} past ten years is refused");
-    }
 }
 
 /// With no pool creation setting, the log says creation is closed.

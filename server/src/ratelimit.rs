@@ -369,12 +369,9 @@ impl Bucket for CreatePoolDay {
 buckets! {
     Challenges => challenges,
     Sessions => sessions,
-    RecoverIp => recover_ip,
     OfferPut => offer_put,
     OfferGet => offer_get,
-    WelcomeGet => welcome_get,
     KitGet => kit_get,
-    ChainHeadGet => chain_head,
     RendezvousPut => rendezvous_put,
     RendezvousGet => rendezvous_get,
 }

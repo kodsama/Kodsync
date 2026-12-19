@@ -80,4 +80,39 @@ mod tests {
         let (_, body) = refusal(request).await;
         assert!(body.contains("not valid JSON for this route"), "{body}");
     }
+
+    #[tokio::test]
+    async fn a_body_past_the_limit_is_refused_as_too_large() {
+        use axum::extract::DefaultBodyLimit;
+        use tower::ServiceExt;
+        async fn take(Body(_): Body<Value>) -> &'static str {
+            "taken"
+        }
+        let app = axum::Router::new()
+            .route("/", axum::routing::post(take))
+            .layer(DefaultBodyLimit::max(64));
+        let request = Request::post("/")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(vec![b' '; 65]))
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn a_body_of_the_wrong_shape_is_refused_as_invalid() {
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Named {
+            name: String,
+        }
+        let request = Request::post("/")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from("{\"name\": 7}"))
+            .unwrap();
+        let Err(response) = Body::<Named>::from_request(request, &()).await else {
+            panic!("the wrong shape is accepted");
+        };
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
 }

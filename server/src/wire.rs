@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::cms;
 use crate::error::ApiError;
 use crate::protocol::SIGNATURE_MAX_BYTES;
-use crate::protocol::{WRAP_INNER_BYTES, box_pub_ok};
+use crate::protocol::box_pub_ok;
 use crate::sign::SignPub;
 
 pub const CROCKFORD: &str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -81,19 +81,6 @@ pub fn check_app(field: &str, text: &str) -> Result<(), ApiError> {
     }
 }
 
-/// A sealed blob of an exact length, e.g. a 1801-byte wrap.
-pub fn decode_blob(field: &str, text: &str, len: usize) -> Result<Vec<u8>, ApiError> {
-    let bytes = decode_b64u(field, text)?;
-    if bytes.len() == len {
-        Ok(bytes)
-    } else {
-        Err(ApiError::invalid(
-            field,
-            format!("Must decode to {len} bytes."),
-        ))
-    }
-}
-
 /// A box (KEM) key: a raw ML-KEM-1024 encapsulation key.
 pub fn decode_box_pub(field: &str, text: &str) -> Result<Vec<u8>, ApiError> {
     let bytes = decode_b64u(field, text)?;
@@ -127,19 +114,6 @@ pub fn decode_signature(field: &str, text: &str) -> Result<Vec<u8>, ApiError> {
         return Err(ApiError::invalid(
             field,
             "Must be a CMS SignedData signature (P1) with an ML-DSA-87 signer.",
-        ));
-    }
-    Ok(bytes)
-}
-
-/// A wrap: a P3 envelope under the wrap key whose content is the P2 envelope to
-/// the device's box key. The server checks the outer layer and the inner size.
-pub fn decode_wrap(field: &str, text: &str) -> Result<Vec<u8>, ApiError> {
-    let bytes = decode_b64u(field, text)?;
-    if !cms::check_wrap(&bytes, WRAP_INNER_BYTES) {
-        return Err(ApiError::invalid(
-            field,
-            "Must be a CMS P3 envelope under a 32-byte key id, with a 2011-byte inner P2.",
         ));
     }
     Ok(bytes)
@@ -272,31 +246,6 @@ mod tests {
             err.details.get("field").and_then(|v| v.as_str()),
             Some("boxPub")
         );
-    }
-
-    /// A wrap is a P3 envelope around the 2011-byte inner P2. Any other outer
-    /// or inner size, a 31-byte key id, or a bare P2 is refused.
-    #[test]
-    fn a_wrap_is_a_p3_envelope_around_the_inner_p2() {
-        use crate::cms::fixtures;
-        let inner = |content: usize| {
-            fixtures::p2(&[1; 32], &[2; 1568], &[3; 40], &vec![4; content], &[5; 16])
-        };
-        let wrap = |kek: &[u8], inner: &[u8]| fixtures::p3(kek, &[3; 40], inner, &[5; 16]);
-        assert!(decode_wrap("wrap", &b64u(&wrap(&[9; 32], &inner(196)))).is_ok());
-        assert!(
-            decode_wrap("wrap", &b64u(&wrap(&[9; 31], &inner(196)))).is_err(),
-            "a key id of 31 bytes"
-        );
-        assert!(
-            decode_wrap("wrap", &b64u(&wrap(&[9; 32], &inner(195)))).is_err(),
-            "a short inner P2"
-        );
-        assert!(
-            decode_wrap("wrap", &b64u(&inner(196))).is_err(),
-            "a bare P2 without the outer layer"
-        );
-        assert!(decode_wrap("wrap", &b64u(&[2u8; 1858])).is_err(), "not CMS");
     }
 
     #[test]

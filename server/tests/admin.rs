@@ -5,8 +5,6 @@ mod common;
 
 use axum::http::Method;
 use common::*;
-use kodsync::protocol::RECORD_MIN_BYTES;
-use serde_json::json;
 use sha2::{Digest, Sha512};
 
 async fn admin_harness() -> Harness {
@@ -18,16 +16,6 @@ async fn admin_harness() -> Harness {
 
 async fn admin_get(h: &Harness, uri: &str) -> Reply {
     h.get(uri, Some(ADMIN_TOKEN)).await
-}
-
-async fn age(h: &Harness, pool: &str, on: &str) {
-    sqlx::query("UPDATE pools SET last_write_on = $1, last_session_on = $2 WHERE id = $3")
-        .bind(on)
-        .bind(on)
-        .bind(pool)
-        .execute(&h.state.db)
-        .await
-        .unwrap();
 }
 
 #[tokio::test]
@@ -151,218 +139,6 @@ async fn the_page_and_script_are_self_contained() {
 }
 
 #[tokio::test]
-async fn stats_count_pools_devices_versions_and_inactivity() {
-    let h = admin_harness().await;
-    let notes = h.create_pool("notes").await;
-    let photos = h.create_pool("photos").await;
-    let old = h.create_pool("notes").await;
-    let member = Dev::new();
-    let member_token = h.join(&notes, &member).await;
-    h.push(
-        &notes.id,
-        &notes.token,
-        json!([{"id": offer_id(), "baseRev": 0, "deleted": false, "data": data(RECORD_MIN_BYTES)}]),
-    )
-    .await
-    .expect(200);
-    h.remove(&photos, &photos.owner.id).await.expect(204);
-    h.put(
-        &format!("/v1/offers/{}", offer_id()),
-        None,
-        json!({"app": "notes", "hello": b64u(b"x")}),
-    )
-    .await
-    .expect(201);
-    age(&h, &old.id, "2020-01-01").await;
-
-    let stats = admin_get(&h, "/admin/v1/stats").await;
-    stats.expect(200);
-    let s = &stats.body;
-    assert_eq!(
-        (s["pools"].as_i64(), s["devices"].as_i64()),
-        (Some(3), Some(3)),
-        "the removed device does not count"
-    );
-    assert_eq!(
-        (s["records"].as_i64(), s["bytes"].as_i64()),
-        (Some(1), Some(RECORD_MIN_BYTES as i64))
-    );
-    assert_eq!(s["byProtocol"], json!([{"protocol": 2, "pools": 3}]));
-    assert_eq!(
-        s["byApp"],
-        json!([{"app": "notes", "pools": 2}, {"app": "photos", "pools": 1}])
-    );
-    assert_eq!(s["byLibrary"], json!([{"library": "1.0.0", "devices": 3}]));
-    assert_eq!(s["inactive"], json!({"d30": 1, "d180": 1, "d365": 1}));
-    assert_eq!(s["rotationDue"], 0);
-    // The invite made by `join` was never collected, so it still counts.
-    assert_eq!(s["offersOpen"], 2);
-    assert_eq!(
-        s["server"],
-        format!("kodsync/{}", env!("CARGO_PKG_VERSION"))
-    );
-    assert_eq!(s["protocol"], json!({"min": 2, "max": 2, "recommended": 2}));
-
-    // A member left a pool that still has a device: that pool must rotate.
-    // The owner may not leave while others remain, so the member leaves.
-    let leave = h.remove_body(&notes, &member, &member, &member.id).await;
-    h.delete_with(
-        &format!("/v1/pools/{}/devices/{}", notes.id, member.id),
-        &member_token,
-        leave,
-    )
-    .await
-    .expect(204);
-    assert_eq!(
-        admin_get(&h, "/admin/v1/stats").await.body["rotationDue"],
-        1,
-        "one device remains and must rotate"
-    );
-}
-
-#[tokio::test]
-async fn the_pool_list_filters_orders_and_pages() {
-    let h = admin_harness().await;
-    let (a, b, c) = (
-        h.create_pool("notes").await,
-        h.create_pool("photos").await,
-        h.create_pool("notes").await,
-    );
-    age(&h, &a.id, "2024-05-01").await;
-    age(&h, &b.id, "2023-01-01").await;
-    h.join(&c, &Dev::new()).await;
-
-    let all = admin_get(&h, "/admin/v1/pools").await;
-    all.expect(200);
-    assert_eq!(all.body["total"], 3);
-    let ids: Vec<&str> = all.body["pools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["poolId"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        ids,
-        [b.id.as_str(), a.id.as_str(), c.id.as_str()],
-        "oldest activity first"
-    );
-    let first = &all.body["pools"][0];
-    assert_eq!(first["lastActivityOn"], "2023-01-01");
-    assert_eq!(
-        (
-            first["devices"].as_i64(),
-            first["protocol"].as_i64(),
-            first["minProtocolMax"].as_i64()
-        ),
-        (Some(1), Some(2), Some(2))
-    );
-    assert_eq!(first["libraries"], json!(["1.0.0"]));
-    assert_eq!(first["rotationDue"], false);
-    assert_eq!(all.body["pools"][2]["devices"], 2);
-
-    let by_app = admin_get(&h, "/admin/v1/pools?app=notes").await;
-    assert_eq!(by_app.body["total"], 2);
-    let by_protocol = admin_get(&h, "/admin/v1/pools?protocol=1").await;
-    assert_eq!(
-        (
-            by_protocol.body["total"].as_i64(),
-            by_protocol.body["pools"].as_array().unwrap().len()
-        ),
-        (Some(0), 0)
-    );
-    let inactive = admin_get(&h, "/admin/v1/pools?inactiveDays=365").await;
-    assert_eq!(inactive.body["total"], 2);
-    let both = admin_get(&h, "/admin/v1/pools?app=notes&inactiveDays=365").await;
-    assert_eq!(both.body["pools"][0]["poolId"], a.id);
-    let page = admin_get(&h, "/admin/v1/pools?limit=1&offset=1").await;
-    assert_eq!(
-        (
-            page.body["total"].as_i64(),
-            page.body["pools"][0]["poolId"].as_str()
-        ),
-        (Some(3), Some(a.id.as_str()))
-    );
-
-    for bad in [
-        "limit=0",
-        "limit=1001",
-        "offset=-1",
-        "protocol=x",
-        "inactiveDays=-3",
-        "inactiveDays=9223372036854775807",
-    ] {
-        admin_get(&h, &format!("/admin/v1/pools?{bad}"))
-            .await
-            .expect_error(400, "invalid_request");
-    }
-}
-
-#[tokio::test]
-async fn a_pool_detail_lists_devices_with_versions_and_no_keys() {
-    let h = admin_harness().await;
-    let pool = h.create_pool("notes").await;
-    let gone = Dev::new();
-    h.join(&pool, &gone).await;
-    h.remove(&pool, &gone.id).await.expect(204);
-
-    let reply = admin_get(&h, &format!("/admin/v1/pools/{}", pool.id)).await;
-    reply.expect(200);
-    assert_eq!(reply.body["app"], "notes");
-    assert_eq!(reply.body["rotationDue"], true);
-    let devices = reply.body["devices"].as_array().unwrap();
-    let removed = devices.iter().find(|d| d["id"] == gone.id).unwrap();
-    assert_eq!(removed["status"], "removed");
-    assert_eq!(
-        (
-            removed["protocolMin"].as_i64(),
-            removed["joinedProtocol"].as_i64()
-        ),
-        (Some(2), Some(2))
-    );
-    assert_eq!(removed["joinedLibrary"], "1.0.0");
-    let text = reply.body.to_string();
-    assert!(
-        !text.contains("signPub") && !text.contains("boxPub"),
-        "no keys in the admin view"
-    );
-    assert!(!devices.iter().any(|d| d.get("signPub").is_some()));
-
-    admin_get(&h, "/admin/v1/pools/0123456789ABCDEF")
-        .await
-        .expect_error(404, "pool_not_found");
-    admin_get(&h, "/admin/v1/pools/nope")
-        .await
-        .expect_error(400, "invalid_request");
-}
-
-#[tokio::test]
-async fn the_admin_can_delete_a_pool() {
-    let h = admin_harness().await;
-    let pool = h.create_pool("notes").await;
-    h.push(
-        &pool.id,
-        &pool.token,
-        json!([{"id": offer_id(), "baseRev": 0, "deleted": false, "data": data(RECORD_MIN_BYTES)}]),
-    )
-    .await
-    .expect(200);
-    h.delete(&format!("/admin/v1/pools/{}", pool.id), Some(ADMIN_TOKEN))
-        .await
-        .expect(204);
-    assert_eq!(
-        h.sql_i64("SELECT COUNT(*) FROM records WHERE pool_id = $1", &pool.id)
-            .await,
-        0
-    );
-    h.get(&format!("/v1/pools/{}", pool.id), Some(&pool.token))
-        .await
-        .expect_error(401, "token_invalid");
-    h.delete(&format!("/admin/v1/pools/{}", pool.id), Some(ADMIN_TOKEN))
-        .await
-        .expect_error(404, "pool_not_found");
-}
-
-#[tokio::test]
 async fn failed_admin_logins_are_limited_per_address_and_a_right_token_still_works() {
     let h = admin_harness().await;
     let from = [("x-forwarded-for", "198.51.100.50")];
@@ -388,4 +164,116 @@ async fn failed_admin_logins_are_limited_per_address_and_a_right_token_still_wor
     h.send(Method::GET, "/admin/v1/stats", Some(ADMIN_TOKEN), &[], None)
         .await
         .expect(200);
+}
+
+#[tokio::test]
+async fn the_stats_count_pools_devices_and_files() {
+    let h = admin_harness().await;
+    let notes = h.create_pool("notes").await;
+    h.create_pool("photos").await;
+    h.put_file(&notes.id, &notes.token, "blobs/a", vec![9; 10])
+        .await
+        .expect(201);
+    let stats = admin_get(&h, "/admin/v1/stats").await;
+    stats.expect(200);
+    assert_eq!(stats.body["pools"], 2);
+    // Each pool holds its creator and its kit's device row.
+    assert_eq!(stats.body["devices"], 4);
+    assert_eq!(stats.body["files"], 1);
+    assert_eq!(stats.body["bytes"], 10);
+    assert_eq!(
+        stats.body["byApp"][0],
+        serde_json::json!({"app": "notes", "pools": 1})
+    );
+}
+
+#[tokio::test]
+async fn the_pool_list_filters_pages_and_refuses_bad_numbers() {
+    let h = admin_harness().await;
+    h.create_pool("notes").await;
+    h.create_pool("notes").await;
+    h.create_pool("photos").await;
+    assert_eq!(admin_get(&h, "/admin/v1/pools").await.body["total"], 3);
+    assert_eq!(
+        admin_get(&h, "/admin/v1/pools?app=notes").await.body["total"],
+        2
+    );
+    assert_eq!(
+        admin_get(&h, "/admin/v1/pools?protocol=3").await.body["total"],
+        0
+    );
+    let page = admin_get(&h, "/admin/v1/pools?limit=2&offset=2").await;
+    assert_eq!(page.body["total"], 3);
+    assert_eq!(page.body["pools"].as_array().unwrap().len(), 1);
+    // Fresh pools are active today, so none are inactive for a long time.
+    assert_eq!(
+        admin_get(&h, "/admin/v1/pools?inactiveDays=365").await.body["total"],
+        0
+    );
+    admin_get(&h, "/admin/v1/pools?limit=0")
+        .await
+        .expect_error(400, "invalid_request");
+    admin_get(&h, "/admin/v1/pools?protocol=-1")
+        .await
+        .expect_error(400, "invalid_request");
+}
+
+#[tokio::test]
+async fn a_pool_detail_lists_devices_without_their_keys() {
+    let h = admin_harness().await;
+    let pool = h.create_pool("notes").await;
+    let detail = admin_get(&h, &format!("/admin/v1/pools/{}", pool.id)).await;
+    detail.expect(200);
+    assert_eq!(detail.body["poolId"], pool.id);
+    assert_eq!(detail.body["app"], "notes");
+    let owner = detail.body["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == pool.owner.id)
+        .expect("the owner is listed");
+    assert_eq!(owner["status"], "active");
+    assert!(owner.get("signPub").is_none(), "no keys in the admin view");
+    admin_get(&h, "/admin/v1/pools/0123456789ABCDEF")
+        .await
+        .expect_error(404, "pool_not_found");
+    admin_get(&h, "/admin/v1/pools/not-a-pool")
+        .await
+        .expect_error(400, "invalid_request");
+}
+
+#[tokio::test]
+async fn an_admin_can_delete_a_pool() {
+    let h = admin_harness().await;
+    let pool = h.create_pool("notes").await;
+    let deleted = h
+        .send(
+            Method::DELETE,
+            &format!("/admin/v1/pools/{}", pool.id),
+            Some(ADMIN_TOKEN),
+            &[],
+            None,
+        )
+        .await;
+    deleted.expect(204);
+    admin_get(&h, &format!("/admin/v1/pools/{}", pool.id))
+        .await
+        .expect_error(404, "pool_not_found");
+    h.send(
+        Method::DELETE,
+        &format!("/admin/v1/pools/{}", pool.id),
+        Some(ADMIN_TOKEN),
+        &[],
+        None,
+    )
+    .await
+    .expect_error(404, "pool_not_found");
+}
+
+#[tokio::test]
+async fn an_inactivity_window_too_long_to_count_is_refused() {
+    let h = admin_harness().await;
+    admin_get(&h, &format!("/admin/v1/pools?inactiveDays={}", i64::MAX))
+        .await
+        .expect_error(400, "invalid_request");
 }

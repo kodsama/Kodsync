@@ -70,8 +70,8 @@
     return el('section', {}, [
       el('h2', { text: 'Stats' }),
       el('div', { class: 'cards' }, [
-        card('pools', s.pools), card('devices', s.devices), card('records', s.records), card('stored', bytes(s.bytes)),
-        card('rotation due', s.rotationDue), card('offers open', s.offersOpen),
+        card('pools', s.pools), card('devices', s.devices), card('files', s.files), card('stored', bytes(s.bytes)),
+        card('offers open', s.offersOpen),
         card('inactive 30 days', s.inactive.d30), card('inactive 180 days', s.inactive.d180), card('inactive 365 days', s.inactive.d365)
       ]),
       el('div', { class: 'breakdown' }, [
@@ -107,11 +107,11 @@
   }
 
   function renderPools(data, detailBox) {
-    var head = el('tr', {}, ['Pool', 'App', 'Proto', 'Devices', 'Records', 'Size', 'Last activity', 'Rotation', 'Min max', 'Libraries'].map(function (h) {
+    var head = el('tr', {}, ['Pool', 'App', 'Proto', 'Devices', 'Size', 'Last activity', 'Min max', 'Libraries'].map(function (h) {
       return el('th', { text: h });
     }));
     var body = el('tbody', {}, data.pools.map(function (p) {
-      var cells = [p.poolId, p.app, p.protocol, p.devices, p.records, bytes(p.bytes), p.lastActivityOn, p.rotationDue ? 'due' : '', p.minProtocolMax === null ? '' : p.minProtocolMax, p.libraries.join(', ')];
+      var cells = [p.poolId, p.app, p.protocol, p.devices, bytes(p.bytes), p.lastActivityOn, p.minProtocolMax === null ? '' : p.minProtocolMax, p.libraries.join(', ')];
       return el('tr', { class: 'pool', onclick: function () { openPool(p.poolId, detailBox); } }, cells.map(function (c, i) {
         return el('td', { text: String(c), class: i >= 3 && i <= 5 ? 'num' : '' });
       }));
@@ -131,8 +131,8 @@
   function openPool(id, box) {
     clear(box);
     api('GET', '/admin/v1/pools/' + encodeURIComponent(id)).then(function (p) {
-      var rows = [['Pool', p.poolId], ['App', p.app], ['Protocol', p.protocol], ['Epoch', p.currentEpoch], ['Rotation due', p.rotationDue ? 'yes' : 'no'],
-        ['Created', p.createdOn], ['Last activity', p.lastActivityOn], ['Last write', p.lastWriteOn], ['Records', p.recordCount], ['Size', bytes(p.bytes)]];
+      var rows = [['Pool', p.poolId], ['App', p.app], ['Protocol', p.protocol],
+        ['Created', p.createdOn], ['Last activity', p.lastActivityOn], ['Last write', p.lastWriteOn], ['Size', bytes(p.bytes)]];
       var dl = el('dl', {}, []);
       rows.forEach(function (r) { dl.appendChild(el('dt', { text: r[0] })); dl.appendChild(el('dd', { text: String(r[1]) })); });
       var head = el('tr', {}, ['Device', 'Status', 'Platform', 'Client', 'Library', 'Range', 'Joined', 'Joined at', 'Last seen'].map(function (h) { return el('th', { text: h }); }));

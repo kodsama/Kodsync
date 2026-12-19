@@ -11,7 +11,6 @@ use tokio::sync::{Mutex, Semaphore};
 use crate::config::Config;
 use crate::db::Backend;
 use crate::error::ApiError;
-use crate::events::{Hub, StreamCaps};
 use crate::protocol::BUSY_RETRY_SECS;
 use crate::ratelimit::{Clock, RateLimiter, bucket_of, site_key, system_clock};
 use crate::relay::Relay;
@@ -29,35 +28,21 @@ pub struct Limits {
     /// hourly budget spent for a whole day of pools.
     pub create_day: RateLimiter,
     pub sessions: RateLimiter,
-    pub recover_ip: RateLimiter,
-    pub recover_pool: RateLimiter,
     pub offer_put: RateLimiter,
     pub offer_get: RateLimiter,
-    pub welcome_get: RateLimiter,
     /// Kit package reads per address. Recovery reads them before it has a device.
     pub kit_get: RateLimiter,
     /// Rendezvous posts and reads per address. A post is sealed, so the limit
     /// stops a source from filling its share of presences faster than they expire.
     pub rendezvous_put: RateLimiter,
     pub rendezvous_get: RateLimiter,
-    /// Public chain-head reads. Their own budget, so a head read never spends
-    /// the recovery budget and recovery never starves head reads.
-    pub chain_head: RateLimiter,
     /// Charged only by refused admin tokens, so a correct token is never limited.
     pub admin_failures: RateLimiter,
-    /// Writes per device, keyed by pool and device. Sized so one largest blob
-    /// (1024 chunks) fits a window, so the budget never stops an honest upload.
+    /// Writes per device, keyed by pool and device, for the files a pool takes.
     pub device_writes: RateLimiter,
-    /// Rekeys per device per day. A rekey is never charged to the data quota,
-    /// so this is what bounds the chain bytes a device can add.
-    pub rekey: RateLimiter,
     /// Failed bearer lookups per site. A bearer that matches no session costs a read;
     /// past the budget the site gets `429` instead.
     pub bearer_failures: RateLimiter,
-    /// Removals, rotations and acks per device. These skip the write budget so
-    /// a rotation is never stalled by blob uploads, so they get a budget of
-    /// their own: honest clients send a handful a minute at most.
-    pub key_writes: RateLimiter,
 }
 
 impl Limits {
@@ -77,19 +62,13 @@ impl Limits {
             create: limiter("create", 10, HOUR),
             create_day: limiter("create_day", 20, DAY),
             sessions: limiter("sessions", 30, MINUTE),
-            recover_ip: limiter("recover_ip", 10, HOUR),
-            recover_pool: limiter("recover_pool", 10, HOUR),
             offer_put: limiter("offer_put", 5, HOUR),
             offer_get: limiter("offer_get", 120, MINUTE),
-            welcome_get: limiter("welcome_get", 120, MINUTE),
             kit_get: limiter("kit_get", 120, MINUTE),
-            chain_head: limiter("chain_head", 120, MINUTE),
             rendezvous_put: limiter("rendezvous_put", 30, MINUTE),
             rendezvous_get: limiter("rendezvous_get", 60, MINUTE),
             admin_failures: limiter("admin_failures", 10, MINUTE),
             device_writes: limiter("device_writes", 2048, MINUTE),
-            rekey: limiter("rekey", 8, DAY),
-            key_writes: limiter("key_writes", 60, MINUTE),
             bearer_failures: limiter("bearer_failures", 300, MINUTE),
         }
     }
@@ -195,12 +174,12 @@ pub struct Gauges {
 pub struct AppState {
     pub config: Arc<Config>,
     pub backend: Backend,
+    /// Pairings the peer relay holds open.
+    pub relay: Arc<Relay>,
     pub db: AnyPool,
     pub limits: Arc<Limits>,
     pub gauges: Arc<Gauges>,
     pub health: Arc<DbHealth>,
-    pub hub: Arc<Hub>,
-    pub relay: Arc<Relay>,
     /// One permit per request in flight. Past `KODSYNC_MAX_CONCURRENCY`
     /// requests are refused, not queued.
     pub inflight: Arc<Semaphore>,
@@ -248,23 +227,16 @@ impl AppState {
                 "SELECT COUNT(*) FROM challenges WHERE expires_at > $1",
                 true,
             ),
-            offers: Gauge::new("SELECT COUNT(*) FROM offers WHERE expires_at > $1", true),
+            offers: Gauge::new(
+                "SELECT COUNT(*) FROM offer_files WHERE name = 'hello' AND expires_at > $1",
+                true,
+            ),
             pools: Gauge::new("SELECT COUNT(*) FROM pools", false),
             presences: Gauge::new("SELECT COUNT(*) FROM presences WHERE expires_at > $1", true),
         });
         let pairs = Arc::new(Relay::new(config.max_relay_pairings));
         let inflight = Arc::new(Semaphore::new(config.max_concurrency));
         let body_bytes = Arc::new(Semaphore::new(config.max_body_bytes));
-        let relay = (backend == Backend::Postgres).then(|| db.clone());
-        let hub = Arc::new(Hub::new(
-            StreamCaps {
-                total: config.max_streams,
-                per_device: config.max_streams_per_device,
-                per_pool: config.max_streams_per_pool,
-                per_address: config.max_streams_per_address,
-            },
-            relay,
-        ));
 
         Self {
             backend,
@@ -273,7 +245,6 @@ impl AppState {
             limits,
             gauges,
             health: Arc::default(),
-            hub,
             relay: pairs,
             inflight,
             body_bytes,

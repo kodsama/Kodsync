@@ -4,8 +4,6 @@
 mod common;
 
 use axum::http::Method;
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::*;
 use kodsync::auth::challenge_message;
 use kodsync::chain::Kind;
@@ -44,7 +42,9 @@ async fn every_response_carries_the_api_header() {
         let reply = h.get(uri, None).await;
         assert_eq!(reply.headers["kodsync-api"], "1", "{uri}");
     }
-    let failed = h.get("/v1/pools/0123456789ABCDEF", Some("nope")).await;
+    let failed = h
+        .get("/v1/pools/0123456789ABCDEF/files?dir=feeds", Some("nope"))
+        .await;
     failed.expect_error(401, "token_invalid");
     assert_eq!(failed.headers["kodsync-api"], "1");
 }
@@ -56,8 +56,10 @@ async fn a_genesis_entry_works_once() {
     let recovery = signing_key();
     let id = pool_id();
     let body = h.create_body(&id, "notes", &owner, &recovery);
-    h.post("/v1/pools", None, body.clone()).await.expect(201);
-    h.post("/v1/pools", None, body)
+    h.post("/v1/feed-pools", None, body.clone())
+        .await
+        .expect(201);
+    h.post("/v1/feed-pools", None, body)
         .await
         .expect_error(409, "pool_exists");
 }
@@ -70,12 +72,12 @@ async fn a_genesis_entry_is_bound_to_its_pool_and_app() {
     let id = pool_id();
     let mut other_pool = h.create_body(&id, "notes", &owner, &recovery);
     other_pool["poolId"] = json!(pool_id());
-    h.post("/v1/pools", None, other_pool)
+    h.post("/v1/feed-pools", None, other_pool)
         .await
         .expect_error(401, "signature_invalid");
     let mut other_app = h.create_body(&id, "notes", &owner, &recovery);
     other_app["app"] = json!("photos");
-    h.post("/v1/pools", None, other_app)
+    h.post("/v1/feed-pools", None, other_app)
         .await
         .expect_error(401, "signature_invalid");
 }
@@ -87,7 +89,7 @@ async fn a_genesis_signed_by_another_key_is_refused() {
     let recovery = signing_key();
     let id = pool_id();
     let mut body = h.create_body(&id, "notes", &owner, &recovery);
-    let kit_box = body["recovery"]["boxPub"].clone();
+    let kit_box = box_pub();
     let payload = fields(&[
         owner.id.as_bytes(),
         &owner.key.public(),
@@ -95,7 +97,7 @@ async fn a_genesis_signed_by_another_key_is_refused() {
         &recovery.public(),
         &kit_id_for(&recovery.public()),
         &kit_package_for(&recovery.public()),
-        &URL_SAFE_NO_PAD.decode(kit_box.as_str().unwrap()).unwrap(),
+        &kit_box,
         &kit_wrap_commit(),
     ]);
     // The kit's key signs an entry that names the owner as actor.
@@ -109,26 +111,26 @@ async fn a_genesis_signed_by_another_key_is_refused() {
         &payload,
         &recovery,
     )));
-    h.post("/v1/pools", None, body)
+    h.post("/v1/feed-pools", None, body)
         .await
         .expect_error(401, "signature_invalid");
 }
 
 #[tokio::test]
-async fn a_genesis_must_describe_the_request() {
+async fn a_genesis_must_be_well_formed() {
     let h = Harness::new().await;
     let owner = Dev::new();
     let recovery = signing_key();
     let id = pool_id();
     let mut body = h.create_body(&id, "notes", &owner, &recovery);
-    // Correctly signed, but the kit it names is not the one in the request.
+    // A kit id that is not 32 bytes: the genesis payload does not parse.
     let payload = fields(&[
         owner.id.as_bytes(),
         &owner.key.public(),
         &owner.box_pub,
-        &signing_key().public(),
-        &kit_id_for(&[8u8; 4]),
-        &kit_package_for(&[8u8; 4]),
+        &recovery.public(),
+        &[3u8; 31],
+        &kit_package_for(&recovery.public()),
         &box_pub(),
         &kit_wrap_commit(),
     ]);
@@ -142,42 +144,31 @@ async fn a_genesis_must_describe_the_request() {
         &payload,
         &owner.key,
     )));
-    h.post("/v1/pools", None, body)
+    h.post("/v1/feed-pools", None, body)
         .await
         .expect_error(400, "chain_invalid");
 }
 
 #[tokio::test]
-async fn creating_a_pool_returns_the_session_and_info() {
+async fn creating_a_pool_returns_the_session() {
     let h = Harness::new().await;
     let owner = Dev::new();
     let recovery = signing_key();
     let id = pool_id();
     let reply = h
         .post(
-            "/v1/pools",
+            "/v1/feed-pools",
             None,
             h.create_body(&id, "notes", &owner, &recovery),
         )
         .await;
     reply.expect(201);
-    let pool = &reply.body["pool"];
-    assert_eq!(pool["poolId"], id);
-    assert_eq!(pool["app"], "notes");
-    assert_eq!(pool["protocol"], 2);
-    assert_eq!(pool["currentEpoch"], 1);
-    assert_eq!(pool["rotationDue"], false);
-    assert_eq!(pool["recordCount"], 0);
-    assert_eq!(pool["devices"][0]["id"], owner.id);
-    assert_eq!(pool["devices"][0]["status"], "active");
-    assert_eq!(pool["devices"][0]["joinedProtocol"], 2);
-    assert_eq!(pool["createdOn"], pool["lastWriteOn"]);
-    assert_eq!(pool["notices"], json!([]));
+    assert!(reply.body.get("pool").is_none(), "no hosted pool info");
     let token = reply.body["session"]["token"].as_str().unwrap();
-    h.get(&format!("/v1/pools/{id}"), Some(token))
+    h.get(&format!("/v1/pools/{id}/files?dir=feeds"), Some(token))
         .await
         .expect(200);
-    // The server keeps the token's SHA-256, never the token.
+    // The server keeps the token's SHA-512, never the token.
     let stored: Vec<u8> = sqlx::query_scalar("SELECT token_hash FROM sessions")
         .fetch_one(&h.state.db)
         .await
@@ -192,7 +183,7 @@ async fn a_taken_pool_id_is_a_conflict() {
     let other = Dev::new();
     let recovery = signing_key();
     h.post(
-        "/v1/pools",
+        "/v1/feed-pools",
         None,
         h.create_body(&pool.id, "photos", &other, &recovery),
     )
@@ -222,27 +213,18 @@ async fn malformed_fields_are_named_in_the_error() {
         ("device.protocolMin", |b| {
             b["device"]["protocolMin"] = json!(3)
         }),
-        ("recovery.wraps[0].blob", |b| {
-            b["recovery"]["wraps"][0]["blob"] = json!(b64u(&[0u8; 139]))
-        }),
-        ("recovery.wraps", |b| {
-            b["recovery"]["wraps"][0]["epoch"] = json!(2)
-        }),
-        ("recovery.wrapCommit", |b| {
-            b["recovery"]["wrapCommit"] = json!(b64u(&[0u8; 63]))
-        }),
     ];
     for (field, mutate) in cases {
         let mut body = h.create_body(&pool_id(), "notes", &owner, &recovery);
         mutate(&mut body);
-        let reply = h.post("/v1/pools", None, body).await;
+        let reply = h.post("/v1/feed-pools", None, body).await;
         reply.expect_error(400, "invalid_request");
         assert_eq!(reply.body["error"]["field"], field);
     }
     let reply = h
         .send(
             Method::POST,
-            "/v1/pools",
+            "/v1/feed-pools",
             None,
             &[],
             Some(json!("not an object")),
@@ -259,7 +241,7 @@ async fn a_protocol_the_server_lacks_is_426() {
     let mut body = h.create_body(&pool_id(), "notes", &owner, &recovery);
     body["protocol"] = json!(3);
     body["device"]["protocolMax"] = json!(3);
-    let reply = h.post("/v1/pools", None, body).await;
+    let reply = h.post("/v1/feed-pools", None, body).await;
     reply.expect_error(426, "protocol_unsupported");
     assert_eq!(reply.body["error"]["serverMin"], 2);
     assert_eq!(reply.body["error"]["serverMax"], 2);
@@ -269,56 +251,8 @@ async fn a_protocol_the_server_lacks_is_426() {
 async fn a_body_over_one_mib_is_413() {
     let h = Harness::new().await;
     let big = "a".repeat(1024 * 1024 + 1);
-    let reply = h.post("/v1/pools", None, json!({"poolId": big})).await;
+    let reply = h.post("/v1/feed-pools", None, json!({"poolId": big})).await;
     reply.expect_error(413, "body_too_large");
-}
-
-#[tokio::test]
-async fn signing_in_activates_an_invited_device_and_records_its_versions() {
-    let h = Harness::new().await;
-    let pool = h.create_pool("notes").await;
-    let device = Dev::new();
-    h.invite(&pool, &device).await;
-    let info = h
-        .get(&format!("/v1/pools/{}", pool.id), Some(&pool.token))
-        .await;
-    let listed = info.body["devices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|d| d["id"] == device.id)
-        .unwrap()
-        .clone();
-    assert_eq!(listed["status"], "invited");
-
-    let challenge = h.challenge().await;
-    let mut body = h.session_body(&pool.id, &device, &challenge);
-    body["client"] = json!("testapp/2.0.0");
-    body["library"] = json!("1.2.0");
-    body["protocolMax"] = json!(2);
-    let reply = h.post("/v1/sessions", None, body).await;
-    reply.expect(200);
-    assert_eq!(reply.body["status"], "active");
-    assert_eq!(reply.body["poolProtocol"], 2);
-    assert!(reply.body["session"]["expiresAt"].as_i64().unwrap() > 0);
-
-    let info = h
-        .get(&format!("/v1/pools/{}", pool.id), Some(&pool.token))
-        .await;
-    let listed = info.body["devices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|d| d["id"] == device.id)
-        .unwrap()
-        .clone();
-    assert_eq!(listed["status"], "active");
-    assert_eq!(listed["client"], "testapp/2.0.0");
-    assert_eq!(listed["library"], "1.2.0");
-    assert_eq!(
-        listed["joinedLibrary"], "1.0.0",
-        "the join version does not move"
-    );
 }
 
 #[tokio::test]
@@ -368,45 +302,38 @@ async fn a_session_signature_for_another_app_is_refused() {
 }
 
 #[tokio::test]
-async fn an_expired_invite_cannot_sign_in() {
-    let h = Harness::new().await;
-    let pool = h.create_pool("notes").await;
-    let device = Dev::new();
-    h.invite(&pool, &device).await;
-    sqlx::query("UPDATE devices SET invite_expires_at = 1 WHERE id = $1")
-        .bind(&device.id)
-        .execute(&h.state.db)
-        .await
-        .unwrap();
-    h.sign_in(&pool.id, &device)
-        .await
-        .expect_error(410, "invite_expired");
-}
-
-#[tokio::test]
 async fn tokens_are_checked_for_existence_expiry_and_pool() {
     let h = Harness::new().await;
     let a = h.create_pool("notes").await;
     let b = h.create_pool("notes").await;
-    h.get(&format!("/v1/pools/{}", a.id), None)
+    h.get(&format!("/v1/pools/{}/files?dir=feeds", a.id), None)
         .await
         .expect_error(401, "token_invalid");
-    h.get(&format!("/v1/pools/{}", a.id), Some("bogus"))
-        .await
-        .expect_error(401, "token_invalid");
-    h.get(&format!("/v1/pools/{}", a.id), Some(&b.token))
-        .await
-        .expect_error(403, "pool_mismatch");
-    h.get("/v1/pools/not-a-pool", Some(&a.token))
+    h.get(
+        &format!("/v1/pools/{}/files?dir=feeds", a.id),
+        Some("bogus"),
+    )
+    .await
+    .expect_error(401, "token_invalid");
+    h.get(
+        &format!("/v1/pools/{}/files?dir=feeds", a.id),
+        Some(&b.token),
+    )
+    .await
+    .expect_error(403, "pool_mismatch");
+    h.get("/v1/pools/not-a-pool/files?dir=feeds", Some(&a.token))
         .await
         .expect_error(400, "invalid_request");
     sqlx::query("UPDATE sessions SET expires_at = 1")
         .execute(&h.state.db)
         .await
         .unwrap();
-    h.get(&format!("/v1/pools/{}", a.id), Some(&a.token))
-        .await
-        .expect_error(401, "token_invalid");
+    h.get(
+        &format!("/v1/pools/{}/files?dir=feeds", a.id),
+        Some(&a.token),
+    )
+    .await
+    .expect_error(401, "token_invalid");
 }
 
 #[tokio::test]
@@ -479,27 +406,45 @@ async fn a_signature_needs_both_halves() {
 async fn keys_of_the_wrong_size_are_refused() {
     let h = Harness::new().await;
     let owner = Dev::new();
+    let recovery = signing_key();
     // A signing key with a suite byte in front, and one cut short.
     let mut prefixed = vec![2u8];
     prefixed.extend(owner.key.public());
-    let mut body = h.create_body(&pool_id(), "notes", &owner, &signing_key());
+    let mut body = h.create_body(&pool_id(), "notes", &owner, &recovery);
     body["device"]["signPub"] = json!(b64u(&prefixed));
-    h.post("/v1/pools", None, body.clone())
+    h.post("/v1/feed-pools", None, body.clone())
         .await
         .expect_error(400, "invalid_request");
     body["device"]["signPub"] = json!(b64u(&owner.key.public()[..2591]));
-    h.post("/v1/pools", None, body)
+    h.post("/v1/feed-pools", None, body)
         .await
         .expect_error(400, "invalid_request");
-    let mut body = h.create_body(&pool_id(), "notes", &owner, &signing_key());
-    body["recovery"]["boxPub"] = json!(b64u(&random::<32>()));
-    h.post("/v1/pools", None, body.clone())
+    // The kit's box key sits in the genesis payload; a short one is refused there.
+    let id = pool_id();
+    let payload = fields(&[
+        owner.id.as_bytes(),
+        &owner.key.public(),
+        &owner.box_pub,
+        &recovery.public(),
+        &kit_id_for(&recovery.public()),
+        &kit_package_for(&recovery.public()),
+        &random::<32>(),
+        &kit_wrap_commit(),
+    ]);
+    let mut body = h.create_body(&id, "notes", &owner, &recovery);
+    body["chain"] = json!(b64u(&entry(
+        "notes",
+        &id,
+        0,
+        &[0; 64],
+        Kind::Genesis,
+        &owner.id,
+        &payload,
+        &owner.key,
+    )));
+    h.post("/v1/feed-pools", None, body)
         .await
-        .expect_error(400, "invalid_request");
-    body["recovery"]["boxPub"] = json!(b64u(&random::<1569>()));
-    h.post("/v1/pools", None, body)
-        .await
-        .expect_error(400, "invalid_request");
+        .expect_error(400, "chain_invalid");
 }
 
 #[tokio::test]
@@ -518,25 +463,12 @@ async fn a_device_holds_a_bounded_number_of_sessions() {
         .await
         .unwrap();
     assert_eq!(live, kodsync::protocol::SESSIONS_PER_DEVICE as i64);
-    h.get(&format!("/v1/pools/{}", pool.id), Some(&newest))
-        .await
-        .expect(200);
-}
-
-#[tokio::test]
-async fn a_genesis_carries_exactly_one_wrap() {
-    let h = Harness::new().await;
-    let owner = Dev::new();
-    let recovery = signing_key();
-    let none = json!([]);
-    let two = json!([{"epoch": 1, "blob": wrap(1)}, {"epoch": 1, "blob": wrap(2)}]);
-    for wraps in [none, two] {
-        let mut body = h.create_body(&pool_id(), "notes", &owner, &recovery);
-        body["recovery"]["wraps"] = wraps;
-        let reply = h.post("/v1/pools", None, body).await;
-        reply.expect_error(400, "invalid_request");
-        assert_eq!(reply.body["error"]["field"], "recovery.wraps");
-    }
+    h.get(
+        &format!("/v1/pools/{}/files?dir=feeds", pool.id),
+        Some(&newest),
+    )
+    .await
+    .expect(200);
 }
 
 #[tokio::test]
@@ -574,7 +506,7 @@ async fn a_genesis_device_must_speak_the_pool_protocol() {
     let mut body = h.create_body(&pool_id(), "notes", &owner, &recovery);
     body["device"]["protocolMin"] = json!(1);
     body["device"]["protocolMax"] = json!(1);
-    let reply = h.post("/v1/pools", None, body).await;
+    let reply = h.post("/v1/feed-pools", None, body).await;
     reply.expect_error(400, "invalid_request");
     assert_eq!(reply.body["error"]["field"], "device.protocolMin");
 }
@@ -584,4 +516,20 @@ async fn health_reports_unavailable_when_the_database_is_closed() {
     let h = Harness::new().await;
     h.state.db.close().await;
     h.get("/healthz", None).await.expect_error(503, "unhealthy");
+}
+
+#[tokio::test]
+async fn a_server_at_its_pool_cap_refuses_a_new_pool() {
+    let h = Harness::with_config(|c| c.max_pools = 1).await;
+    h.create_pool("notes").await;
+    let owner = Dev::new();
+    let refused = h
+        .post(
+            "/v1/feed-pools",
+            None,
+            h.create_body(&pool_id(), "notes", &owner, &signing_key()),
+        )
+        .await;
+    refused.expect_error(503, "server_busy");
+    assert!(refused.headers.contains_key("retry-after"));
 }
