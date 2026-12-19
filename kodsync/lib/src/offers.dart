@@ -11,6 +11,7 @@ import 'errors.dart';
 import 'members.dart';
 import 'padding.dart';
 import 'wrap.dart';
+import 'models.dart' show PoolRoute;
 
 /// Everything derived from one offer secret, which only the QR code carries.
 class OfferKeys {
@@ -280,6 +281,7 @@ class Welcome {
     required this.invitedAtMs,
     this.folder,
     this.peer = false,
+    this.routes = const [],
   });
 
   /// The epoch keys by number. Each field has the size its kind of value
@@ -339,6 +341,13 @@ class Welcome {
         final bool b => b,
         _ => throw const FormatException('malformed peer flag'),
       },
+      routes: switch (j['routes']) {
+        null => const [],
+        final List<Object?> list => [
+          for (final r in list) PoolRoute.fromJson(r),
+        ],
+        _ => throw const FormatException('malformed routes'),
+      },
     );
   }
 
@@ -372,6 +381,10 @@ class Welcome {
   /// its own device folder, filled by the member over the offer session.
   final bool peer;
 
+  /// Where the pool's files live off the device: the new device opens each
+  /// route it can and syncs its replica with them.
+  final List<PoolRoute> routes;
+
   Map<String, Object?> toJson() => {
     'v': 1,
     'app': app,
@@ -397,6 +410,7 @@ class Welcome {
     'invitedAtMs': invitedAtMs,
     if (folder != null) 'folder': folder,
     if (peer) 'peer': true,
+    if (routes.isNotEmpty) 'routes': [for (final r in routes) r.toJson()],
   };
 }
 

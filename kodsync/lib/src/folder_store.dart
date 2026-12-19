@@ -115,6 +115,14 @@ class FolderLimitException extends KodsyncException {
   const FolderLimitException(super.message);
 }
 
+/// Raised by a store that could not be reached or refused the request as a
+/// whole, such as an HTTP error from its provider. A sync then skips that
+/// route and goes on through the others; a refusal of one file or listing is
+/// a plain [KodsyncException] and refuses only that feed.
+class RouteUnavailableException extends KodsyncException {
+  const RouteUnavailableException(super.message);
+}
+
 /// Buffers [body], refusing before the first byte past [limit] is kept.
 Future<Uint8List> readCapped(
   Stream<List<int>> body,

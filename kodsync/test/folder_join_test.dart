@@ -35,6 +35,7 @@ Kodsync _device(
   random: Random(seed),
   sleep: sleep ?? (_) async {},
   // One archive for every folder, as an app gives it.
+  deviceFolder: replicaOf(),
   openFolder: openTestFolder(MemoryFeedArchive()),
   joinFolders: [for (final f in folders) folderDescriptor(f)],
 );
@@ -197,6 +198,7 @@ void main() {
       final b = await TestDevice.create(
         env,
         'B',
+        deviceFolder: replicaOf(),
         openFolder: openTestFolder(MemoryFeedArchive()),
         joinFolders: [folderDescriptor(fy)],
       );

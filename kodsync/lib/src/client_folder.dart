@@ -16,6 +16,61 @@ extension _FolderPools on Kodsync {
     return open(descriptor);
   }
 
+  /// One sync of a feed pool: the peers first when the pool has them, then
+  /// the feed engine over the replica and its routes, then each route that
+  /// missed something catches up. A route that fails is reported, not thrown.
+  Future<SyncReport> _syncPool(SyncAdapter adapter) async {
+    final store = _requireFolder.store;
+    if (store is! PoolStore) {
+      return _requirePool.peer ? _syncPeer(adapter) : _syncFolder(adapter);
+    }
+    store
+      ..reset()
+      ..syncing = true;
+    final SyncReport report;
+    try {
+      report = _requirePool.peer
+          ? await _syncPeer(adapter)
+          : await _syncFolder(adapter);
+      await store.catchUp(self: _dev.id);
+    } finally {
+      store.syncing = false;
+    }
+    final routes = store.routes;
+    return report.withRoutes([
+      for (final r in routes) RouteOutcome(r.route, error: r.error),
+    ]);
+  }
+
+  /// The files of pool [poolId] as the feed engine sees them: this device's
+  /// replica, kept in step with each of [routes] that is a store. A route
+  /// whose folder the app cannot open throws [FolderRequiredException].
+  Future<FolderMode> _poolFolder(
+    String poolId,
+    List<PoolRoute> routes, {
+    bool scoped = true,
+    bool folderArchive = false,
+  }) async {
+    final device = _deviceFolder ?? (throw const FolderRequiredException());
+    final replica = scoped ? scopeToPool(device, poolId, peer: true) : device;
+    var archive = replica.archive;
+    final opened = <OpenRoute>[];
+    for (final route in routes) {
+      if (route is FolderPoolRoute) {
+        final shared = await _openSharedFolder(route.descriptor);
+        opened.add(OpenRoute(route, shared.store));
+        if (folderArchive && opened.length == 1) {
+          archive = scopeToPool(shared, poolId, peer: false).archive;
+        }
+      }
+    }
+    return FolderMode(
+      store: PoolStore(replica.store, opened),
+      archive: archive,
+      limits: replica.limits,
+    );
+  }
+
   /// The folder's verified chain as the [ChainState] the key helpers take.
   ChainState _folderChain(ChainView chain, String poolId) =>
       ChainState.fromVerifiedView(
@@ -86,13 +141,9 @@ extension _FolderPools on Kodsync {
   /// record in this device's first segment. The wrap is written before any
   /// segment names the chain, so a reader never sees a pool without its wrap.
   /// A folder pool. A peer pool is one too, in a device-local folder.
-  Future<RecoveryKit> _createFolderPool(
-    FolderMode folder, {
-    bool peer = false,
-    Map<String, Object?>? descriptor,
-  }) async {
+  Future<RecoveryKit> _createFolderPool(List<PoolRoute> routes) async {
     final poolId = newPoolId(_random);
-    folder = scopeToPool(folder, poolId, peer: peer);
+    final folder = await _poolFolder(poolId, routes);
     _folder = folder;
     final firstKey = randomBytes(_random, kKeyBytes);
     final keys = PoolKeys(
@@ -160,8 +211,7 @@ extension _FolderPools on Kodsync {
             ),
           )
           ..folder = true
-          ..peer = peer
-          ..folderDescriptor = descriptor;
+          ..routes = routes;
     await _persistPool();
     await _folderWriter(poolId).append([
       FeedEntry(FeedKind.chain, genesis),
@@ -296,9 +346,10 @@ extension _FolderPools on Kodsync {
   }) async {
     // A peer pool has no provider clock: its recovery completes only with a
     // member's countersign.
-    final asPeer =
-        peer || (_pool?.peer == true && _pool!.keys.poolId == poolId);
     final store = folder.store;
+    final asPeer = store is PoolStore
+        ? !store.hasClock
+        : peer || (_pool?.peer == true && _pool!.keys.poolId == poolId);
     final limits = folder.limits;
     // A delete keeps its tombstone segment, so an empty feed listing means the
     // folder was emptied by someone else. The archive still holds the feeds
@@ -410,7 +461,9 @@ extension _FolderPools on Kodsync {
             ),
     );
     final lapsed = await _lapsedFolderInvites(folder, view);
-    return _settleFolderView(view, poolId, bytes, lapsed);
+    final settled = await _settleFolderView(view, poolId, bytes, lapsed);
+    if (store is PoolStore) await store.fillFrom(folder.archive, settled.seen);
+    return settled;
   }
 
   /// Settles a verified view: refuses a rollback, adopts the chain it proves,
@@ -697,6 +750,10 @@ extension _FolderPools on Kodsync {
     final p = _requirePool;
     final folder = _requireFolder;
     final hello = preview.hello;
+    // A route that missed an earlier try's segment gets it first: the new
+    // device reads its admission from the route it waits on.
+    final store = folder.store;
+    if (store is PoolStore) await store.catchUp(strict: true, self: _dev.id);
     // A segment whose write failed is rewritten first, as a sync does, so the
     // read below does not take this device's own feed for a rollback.
     await _folderWriter(p.keys.poolId).repair();
@@ -768,6 +825,7 @@ extension _FolderPools on Kodsync {
       // own device folder.
       folder: p.folderDescriptor ?? const {},
       peer: p.peer,
+      routes: p.routes,
     );
     final blob = await sealWelcome(
       keys: preview.keys,
@@ -952,8 +1010,7 @@ extension _FolderPools on Kodsync {
             ),
           )
           ..folder = true
-          ..peer = w.peer
-          ..folderDescriptor = incoming.folderDescriptor
+          ..routes = incoming.routes
           ..wipePending = true;
     await _persistPool();
     await _finishWipe(adapter);
@@ -2029,7 +2086,7 @@ extension _FolderPools on Kodsync {
     FolderMode folder, {
     Uri? server,
     bool peer = false,
-    Map<String, Object?>? descriptor,
+    required List<PoolRoute> routes,
   }) async {
     await _writeRecoveryComplete(poolId, kit, folder, peer: peer);
     return _openRecoveredFolder(
@@ -2039,7 +2096,7 @@ extension _FolderPools on Kodsync {
       folder,
       server: server,
       peer: peer,
-      descriptor: descriptor,
+      routes: routes,
     );
   }
 
@@ -2130,7 +2187,7 @@ extension _FolderPools on Kodsync {
     FolderMode folder, {
     Uri? server,
     bool peer = false,
-    Map<String, Object?>? descriptor,
+    required List<PoolRoute> routes,
   }) async {
     final after = await _readFolderView(folder, poolId, peer: peer);
     if (!after.chain.isActive(_dev.id)) {
@@ -2201,8 +2258,7 @@ extension _FolderPools on Kodsync {
             ),
           )
           ..folder = true
-          ..folderDescriptor = descriptor
-          ..peer = peer
+          ..routes = routes
           ..wipePending = true;
     await _persistPool();
     await _finishWipe(adapter);

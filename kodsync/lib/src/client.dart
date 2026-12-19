@@ -42,6 +42,7 @@ import 'tls/relay.dart';
 import 'tls/tls_session.dart';
 import 'pool_keys.dart';
 import 'pool_scope.dart';
+import 'pool_store.dart';
 import 'rendezvous.dart';
 import 'wrap.dart';
 
@@ -212,12 +213,21 @@ class _Pool {
   /// folder, and [server] is only the app's default, kept for the membership.
   bool folder = false;
 
-  /// A peer pool: a folder pool whose folder is device-local, synced with peers.
-  bool peer = false;
+  /// Where a feed pool's files live off this device. Empty for a hosted pool.
+  List<PoolRoute> routes = const [];
 
-  /// How this device reaches a shared folder pool's folder, as [OpenFolder]
-  /// takes it. Null for a hosted or peer pool.
-  Map<String, Object?>? folderDescriptor;
+  /// A pool whose members sync with each other directly.
+  bool get peer => routes.any((r) => r is PeersPoolRoute);
+
+  /// How this device reaches the pool's first shared folder, or null.
+  Map<String, Object?>? get folderDescriptor => [
+    for (final r in routes)
+      if (r is FolderPoolRoute) r.descriptor,
+  ].firstOrNull;
+
+  /// A pool a 1.1 device made in a shared folder: its archive stays the one
+  /// the app gave with that folder, so nothing it verified is read again.
+  bool folderArchive = false;
 
   /// The archive, and a peer pool's device folder, are kept apart by pool
   /// (`pool_scope.dart`). False only for a pool a 1.0 device made or joined,
@@ -532,21 +542,35 @@ class Kodsync {
     final poolBytes = await _readPoolBody();
     if (poolBytes != null) {
       final j = _unjson(poolBytes);
+      // A 1.1 record names its one folder or its peer flag; a 1.2 record
+      // lists its routes.
       final descriptor = j['folder'] as Map<String, Object?>?;
-      final peer = j['peer'] == true;
-      final FolderMode? folder;
-      if (peer) {
-        folder = _deviceFolder ?? (throw const FolderRequiredException());
+      final listed = j['routes'] as List<Object?>?;
+      final List<PoolRoute> routes;
+      if (listed != null) {
+        routes = [for (final r in listed) PoolRoute.fromJson(r)];
+      } else if (j['peer'] == true) {
+        routes = const [PoolRoute.peers()];
       } else if (j['mode'] == 'folder') {
-        folder = await _openSharedFolder(
-          descriptor ?? (throw const FolderRequiredException()),
-        );
+        routes = [
+          PoolRoute.folder(
+            descriptor ?? (throw const FolderRequiredException()),
+          ),
+        ];
       } else {
-        folder = null;
+        routes = const [];
       }
-      _folder = folder != null && j['scoped'] == true
-          ? scopeToPool(folder, j['poolId']! as String, peer: peer)
-          : folder;
+      final folderArchive =
+          j['folderArchive'] == true ||
+          (listed == null && j['mode'] == 'folder' && j['peer'] != true);
+      _folder = j['mode'] == 'folder'
+          ? await _poolFolder(
+              j['poolId']! as String,
+              routes,
+              scoped: j['scoped'] == true,
+              folderArchive: folderArchive,
+            )
+          : null;
       final keys = PoolKeys(
         app: config.appId,
         poolId: j['poolId']! as String,
@@ -580,9 +604,9 @@ class Kodsync {
                     ),
             )
             ..folder = j['mode'] == 'folder'
-            ..peer = j['peer'] == true
+            ..routes = routes
+            ..folderArchive = folderArchive
             ..scoped = j['scoped'] == true
-            ..folderDescriptor = j['peer'] == true ? null : descriptor
             ..wipePending = j['wipePending'] == true
             ..maxEpoch = (j['maxEpoch'] as int?) ?? 0
             ..maxRecordSeq = (j['maxRecordSeq'] as int?) ?? 0
@@ -766,8 +790,8 @@ class Kodsync {
         'folderSnapshotSeq': p.folderSnapshotSeq,
         'chain': p.chain.toJson(),
         if (p.folder) 'mode': 'folder',
-        if (p.peer) 'peer': true,
-        'folder': ?p.folderDescriptor,
+        if (p.folder) 'routes': [for (final r in p.routes) r.toJson()],
+        if (p.folderArchive) 'folderArchive': true,
         if (p.folder && p.scoped) 'scoped': true,
         if (p.peerEndpoints.isNotEmpty) 'peerEndpoints': p.peerEndpoints,
         if (p.wipePending) 'wipePending': true,
@@ -1353,16 +1377,10 @@ class Kodsync {
     switch (mode) {
       case PoolMode.folder:
         if (_pool != null) throw const AlreadyInPoolException();
-        return _createFolderPool(
-          await _openSharedFolder(folder!),
-          descriptor: folder,
-        );
+        return _createFolderPool([PoolRoute.folder(folder!)]);
       case PoolMode.peer:
         if (_pool != null) throw const AlreadyInPoolException();
-        return _createFolderPool(
-          _deviceFolder ?? (throw const FolderRequiredException()),
-          peer: true,
-        );
+        return _createFolderPool(const [PoolRoute.peers()]);
       case PoolMode.hosted:
         return _createHostedPool(server: server, entitlement: entitlement);
     }
@@ -1608,11 +1626,7 @@ class Kodsync {
     final id = normalizePoolId(poolId);
     if (id == null) throw const InvalidCodeException('Not a pool id.');
     if (peer) {
-      final device = scopeToPool(
-        _deviceFolder ?? (throw const FolderRequiredException()),
-        id,
-        peer: true,
-      );
+      final device = await _poolFolder(id, const [PoolRoute.peers()]);
       final srv = server ?? config.server;
       checkServer(srv);
       return _startPeerRecovery(
@@ -1623,11 +1637,7 @@ class Kodsync {
       );
     }
     if (folder != null) {
-      final shared = scopeToPool(
-        await _openSharedFolder(folder),
-        id,
-        peer: false,
-      );
+      final shared = await _poolFolder(id, [PoolRoute.folder(folder)]);
       return _startFolderRecovery(
         shared,
         id,
@@ -1674,11 +1684,7 @@ class Kodsync {
     final id = normalizePoolId(poolId);
     if (id == null) throw const InvalidCodeException('Not a pool id.');
     if (peer) {
-      final device = scopeToPool(
-        _deviceFolder ?? (throw const FolderRequiredException()),
-        id,
-        peer: true,
-      );
+      final device = await _poolFolder(id, const [PoolRoute.peers()]);
       final srv = server ?? config.server;
       checkServer(srv);
       return _completePeerRecovery(
@@ -1690,17 +1696,13 @@ class Kodsync {
       );
     }
     if (folder != null) {
-      final shared = scopeToPool(
-        await _openSharedFolder(folder),
-        id,
-        peer: false,
-      );
+      final shared = await _poolFolder(id, [PoolRoute.folder(folder)]);
       return _completeFolderRecovery(
         id,
         await _folderKit(await _readFolderView(shared, id), words),
         adapter,
         shared,
-        descriptor: folder,
+        routes: [PoolRoute.folder(folder)],
       );
     }
     final srv = server ?? config.server;
@@ -2562,7 +2564,7 @@ class Kodsync {
     }
     Uri? server;
     FolderMode? folder;
-    Map<String, Object?>? descriptor;
+    var routes = const <PoolRoute>[];
     switch (route) {
       case ServerRoute():
         try {
@@ -2574,22 +2576,15 @@ class Kodsync {
           );
         }
       case FolderRoute():
-        folder = scopeToPool(route.folder, welcome.poolId, peer: false);
-        descriptor = route.descriptor;
-      case PeerRoute() when welcome.peer:
-        folder = scopeToPool(
-          _deviceFolder ?? (throw const FolderRequiredException()),
-          welcome.poolId,
-          peer: true,
-        );
-        await _movePeerOfferFiles(offer.offerId, route.mailbox, folder.store);
+        // This device keeps reaching the folder the way it found the offer.
+        routes = _welcomeRoutes(welcome, reachedBy: route.descriptor);
+        folder = await _poolFolder(welcome.poolId, routes);
       case PeerRoute():
-        descriptor = welcome.folder!;
-        folder = scopeToPool(
-          await _openSharedFolder(descriptor),
-          welcome.poolId,
-          peer: false,
-        );
+        routes = _welcomeRoutes(welcome);
+        folder = await _poolFolder(welcome.poolId, routes);
+        if (welcome.peer) {
+          await _movePeerOfferFiles(offer.offerId, route.mailbox, folder.store);
+        }
     }
     final Compatibility compatibility;
     if (_pool?.keys.poolId == welcome.poolId) {
@@ -2608,8 +2603,31 @@ class Kodsync {
       compatibility: compatibility,
       digits: digits,
       folder: folder,
-      folderDescriptor: descriptor,
+      routes: routes,
     );
+  }
+
+  /// The routes [welcome] names. A 1.1 member's welcome names one folder or
+  /// the peer flag instead. [reachedBy] stands in for the first shared
+  /// folder: this device's own way to reach it.
+  List<PoolRoute> _welcomeRoutes(
+    Welcome welcome, {
+    Map<String, Object?>? reachedBy,
+  }) {
+    final listed = welcome.routes.isNotEmpty
+        ? welcome.routes
+        : welcome.peer
+        ? const [PoolRoute.peers()]
+        : [PoolRoute.folder(welcome.folder!)];
+    if (reachedBy == null) return listed;
+    var replaced = false;
+    return [
+      for (final r in listed)
+        if (r is FolderPoolRoute && !replaced && (replaced = true))
+          PoolRoute.folder(reachedBy)
+        else
+          r,
+    ];
   }
 
   /// Runs the four ordered steps: activate the new session, leave the old
@@ -3919,7 +3937,7 @@ class Kodsync {
   /// are dropped and the app's data is left to the app.
   Future<SyncReport> sync(SyncAdapter adapter) => _exclusive(() async {
     final p = _requirePool;
-    if (p.folder) return p.peer ? _syncPeer(adapter) : _syncFolder(adapter);
+    if (p.folder) return _syncPool(adapter);
     if (p.wipePending) await _finishWipe(adapter);
     var info = await _call((api, t) => api.poolInfo(p.keys.poolId, t));
     // A protocol this build does not support is an "update required" refusal.

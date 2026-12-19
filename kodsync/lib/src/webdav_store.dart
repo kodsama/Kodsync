@@ -306,7 +306,7 @@ class WebDavStore implements FolderStore {
       response.stream.listen(null).cancel();
 
   KodsyncException _failed(String method, int status) =>
-      KodsyncException('WebDAV $method failed with $status');
+      RouteUnavailableException('WebDAV $method failed with $status');
 }
 
 final RegExp _hrefPattern = RegExp(

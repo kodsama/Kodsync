@@ -223,6 +223,7 @@ void main() {
         env,
         'A',
         openFolder: openTestFolder(MemoryFeedArchive()),
+        deviceFolder: replicaOf(),
       );
       await d.sync.createPool(
         mode: PoolMode.folder,

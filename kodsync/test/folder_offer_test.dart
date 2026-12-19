@@ -75,6 +75,7 @@ void main() {
           random: Random(2),
           sleep: (_) async {},
           clock: () => DateTime.now().subtract(behind),
+          deviceFolder: replicaOf(),
           openFolder: openTestFolder(MemoryFeedArchive()),
           joinFolders: [folderDescriptor(paired.folder)],
         );
@@ -115,6 +116,7 @@ void main() {
           now = now.add(d);
         },
         clock: () => now,
+        deviceFolder: replicaOf(),
         openFolder: openTestFolder(MemoryFeedArchive()),
       );
       await a.open();

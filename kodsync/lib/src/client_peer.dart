@@ -1480,6 +1480,7 @@ extension _PeerRecoveryPaths on Kodsync {
       folder,
       server: server,
       peer: true,
+      routes: const [PoolRoute.peers()],
     );
   }
 

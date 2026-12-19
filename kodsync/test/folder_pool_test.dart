@@ -34,6 +34,7 @@ Kodsync _device(String name, int seed, {FeedArchive? archive}) => Kodsync(
   secrets: MemorySecretStore(),
   state: MemorySyncStateStore(),
   random: Random(seed),
+  deviceFolder: replicaOf(archive),
   openFolder: openTestFolder(archive ?? MemoryFeedArchive()),
 );
 

@@ -233,7 +233,7 @@ class IncomingWelcome {
     required this.compatibility,
     required this.digits,
     this.folder,
-    this.folderDescriptor,
+    this.routes = const [],
   });
 
   /// Library internals; not part of the contract.
@@ -248,11 +248,11 @@ class IncomingWelcome {
   @internal
   final FolderMode? folder;
 
-  /// How this device reaches a shared folder, kept so each start opens it
-  /// again. Null for a hosted or peer pool. Library internals; not part of
-  /// the contract.
+  /// Where the pool's files live off the device, as this device reaches
+  /// them. Empty for a hosted pool. Library internals; not part of the
+  /// contract.
   @internal
-  final Map<String, Object?>? folderDescriptor;
+  final List<PoolRoute> routes;
 
   /// Where the pool keeps its data.
   PoolMode get mode => welcome.folder == null
@@ -634,6 +634,7 @@ class SyncReport {
     this.serverWarnings = const [],
     this.forks = const [],
     this.peers = const [],
+    this.routes = const [],
   });
 
   /// Local changes the pool accepted.
@@ -687,23 +688,47 @@ class SyncReport {
   /// unless the pool is a peer pool.
   final List<PeerRoundOutcome> peers;
 
+  /// Each store route of the pool in this sync: whether it was reached. A
+  /// route that failed was skipped; the sync went on through the others and
+  /// the device's own replica, and the route catches up on a later sync.
+  final List<RouteOutcome> routes;
+
   /// A copy with [peers] set to the outcomes of one peer round.
   @internal
-  SyncReport withPeers(List<PeerRoundOutcome> outcomes) => SyncReport(
-    pushed: pushed,
-    pulled: pulled,
-    conflicts: conflicts,
-    rotated: rotated,
-    unreadable: unreadable,
-    oversized: oversized,
-    changedSegments: changedSegments,
-    refusals: refusals,
-    recoveryAttempt: recoveryAttempt,
-    writesHeld: writesHeld,
-    serverWarnings: serverWarnings,
-    forks: forks,
-    peers: outcomes,
-  );
+  SyncReport withPeers(List<PeerRoundOutcome> outcomes) =>
+      _copy(outcomes, routes);
+
+  /// A copy with [routes] set to what this sync saw of each route.
+  @internal
+  SyncReport withRoutes(List<RouteOutcome> outcomes) => _copy(peers, outcomes);
+
+  SyncReport _copy(List<PeerRoundOutcome> p, List<RouteOutcome> r) =>
+      SyncReport(
+        pushed: pushed,
+        pulled: pulled,
+        conflicts: conflicts,
+        rotated: rotated,
+        unreadable: unreadable,
+        oversized: oversized,
+        changedSegments: changedSegments,
+        refusals: refusals,
+        recoveryAttempt: recoveryAttempt,
+        writesHeld: writesHeld,
+        serverWarnings: serverWarnings,
+        forks: forks,
+        peers: p,
+        routes: r,
+      );
+}
+
+/// One store route in a sync: [error] is null when the route was reached.
+class RouteOutcome {
+  const RouteOutcome(this.route, {this.error});
+
+  final PoolRoute route;
+
+  /// Why the route was skipped, such as a network error; null on success.
+  final Object? error;
 }
 
 /// What one peer exchange did: segments received, records applied, and the
@@ -765,6 +790,107 @@ class OfferApproval {
 /// Folder pools keep it in a folder the person controls. Peer pools keep it in
 /// a device-local folder and move it only between devices, over peer sessions.
 enum PoolMode { hosted, folder, peer }
+
+/// A place off the device where a pool's files live. A pool lists one or
+/// more; each device keeps its own replica and syncs it with every route it
+/// reaches, so a route that goes down leaves the others working.
+sealed class PoolRoute {
+  const PoolRoute();
+
+  /// A Kodsync server, the app's own when [origin] is null.
+  const factory PoolRoute.server([Uri? origin]) = ServerPoolRoute;
+
+  /// A shared folder, as the app's [OpenFolder] reaches it from [descriptor].
+  const factory PoolRoute.folder(Map<String, Object?> descriptor) =
+      FolderPoolRoute;
+
+  /// The members themselves, over TLS, directly or through a relay.
+  const factory PoolRoute.peers() = PeersPoolRoute;
+
+  /// The stored form, also what a welcome carries.
+  Map<String, Object?> toJson();
+
+  /// Reads [json] back, or throws [FormatException].
+  static PoolRoute fromJson(Object? json) {
+    if (json is! Map<String, Object?>) {
+      throw const FormatException('a route is not an object');
+    }
+    return switch (json['kind']) {
+      'server' => ServerPoolRoute(
+        json['origin'] is String
+            ? Uri.parse(json['origin']! as String)
+            : throw const FormatException('a server route needs its origin'),
+      ),
+      'folder' => FolderPoolRoute(
+        json['descriptor'] is Map<String, Object?>
+            ? json['descriptor']! as Map<String, Object?>
+            : throw const FormatException('a folder route needs a descriptor'),
+      ),
+      'peers' => const PeersPoolRoute(),
+      _ => throw const FormatException('unknown route kind'),
+    };
+  }
+}
+
+final class ServerPoolRoute extends PoolRoute {
+  const ServerPoolRoute([this.origin]);
+
+  /// Null until the pool is made: then the app's server is filled in.
+  final Uri? origin;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'kind': 'server',
+    'origin': origin.toString(),
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is ServerPoolRoute && other.origin == origin;
+
+  @override
+  int get hashCode => origin.hashCode;
+}
+
+final class FolderPoolRoute extends PoolRoute {
+  const FolderPoolRoute(this.descriptor);
+
+  final Map<String, Object?> descriptor;
+
+  @override
+  Map<String, Object?> toJson() => {'kind': 'folder', 'descriptor': descriptor};
+
+  @override
+  bool operator ==(Object other) =>
+      other is FolderPoolRoute && _sameJson(other.descriptor, descriptor);
+
+  @override
+  int get hashCode => Object.hashAllUnordered(descriptor.keys);
+}
+
+final class PeersPoolRoute extends PoolRoute {
+  const PeersPoolRoute();
+
+  @override
+  Map<String, Object?> toJson() => const {'kind': 'peers'};
+
+  @override
+  bool operator ==(Object other) => other is PeersPoolRoute;
+
+  @override
+  int get hashCode => 0;
+}
+
+bool _sameJson(Object? a, Object? b) => switch ((a, b)) {
+  (final Map<String, Object?> x, final Map<String, Object?> y) =>
+    x.length == y.length &&
+        x.keys.every((k) => y.containsKey(k) && _sameJson(x[k], y[k])),
+  (final List<Object?> x, final List<Object?> y) =>
+    x.length == y.length &&
+        [for (var i = 0; i < x.length; i++) i]
+            .every((i) => _sameJson(x[i], y[i])),
+  _ => a == b,
+};
 
 /// The storage a folder or peer pool uses on this device. [store] is the
 /// folder; [archive] is this device's durable record of what it has verified,

@@ -75,26 +75,29 @@ void main() {
       },
     );
 
-    test(
-      'a fully emptied folder is refused as emptied and keeps local data',
-      () async {
-        final g = await folderGroup(2);
-        g.ownerAdapter.put('notes', 'n1', 'v1', modifiedMs: 1);
-        await g.syncAll();
-        g.folder.files.clear();
-        final wipes0 = g.adapters[1].wipes;
+    test('a fully emptied folder is filled again from a member\'s own replica, '
+        'and no local data is lost', () async {
+      final g = await folderGroup(2);
+      g.ownerAdapter.put('notes', 'n1', 'v1', modifiedMs: 1);
+      await g.syncAll();
+      g.folder.files.clear();
+      final wipes0 = g.adapters[1].wipes;
 
-        final report = await g.devices[1].sync(g.adapters[1]);
-        expect(report.refusals.map((r) => r.kind), [FolderRefusalKind.emptied]);
-        expect(g.devices[1].pool, isNotNull);
-        expect(g.adapters[1].wipes, wipes0);
-        expect(g.adapters[1].rows, isNotEmpty);
-        expect(g.folder.files, isEmpty);
-
-        final status = await g.devices[1].status();
-        expect(status.refusals.map((r) => r.kind), [FolderRefusalKind.emptied]);
-      },
-    );
+      final report = await g.devices[1].sync(g.adapters[1]);
+      expect(report.refusals, isEmpty);
+      expect(report.routes.single.error, isNull);
+      expect(g.devices[1].pool, isNotNull);
+      expect(g.adapters[1].wipes, wipes0);
+      expect(g.adapters[1].rows, isNotEmpty);
+      // Every feed the member verified is back, the owner's included.
+      for (final device in [g.owner.device.id, g.devices[1].device.id]) {
+        expect(await g.folder.list('feeds/$device'), isNotEmpty);
+      }
+      g.ownerAdapter.put('notes', 'n2', 'v2', modifiedMs: 2);
+      await g.owner.sync(g.ownerAdapter);
+      await g.devices[1].sync(g.adapters[1]);
+      expect(g.adapters[1].text('notes', 'n2'), 'v2');
+    });
     test('a delete signed by a member wipes nothing', () async {
       final g = await folderGroup(2);
       g.ownerAdapter.put('notes', 'n1', 'v1', modifiedMs: 1);

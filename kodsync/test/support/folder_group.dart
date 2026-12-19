@@ -124,6 +124,13 @@ Map<String, Object?> folderDescriptor(FolderStore store) {
   return {'folder': id};
 }
 
+/// A device's own replica for a test device built by hand, recording what
+/// it verified in [archive].
+FolderMode replicaOf([FeedArchive? archive]) => FolderMode(
+  store: MemoryFolderStore(),
+  archive: archive ?? MemoryFeedArchive(),
+);
+
 /// Opens the folder a test descriptor names, with this device's [archive].
 OpenFolder openTestFolder(
   FeedArchive archive, {
@@ -152,6 +159,45 @@ Kodsync folderDevice(
   DateTime Function()? clock,
   Future<void> Function(Duration)? sleep,
   http.Client? httpClient,
+}) {
+  // The archive is the device's record of what it verified: it goes with the
+  // device's own replica, which every pool keeps.
+  final verified = archive ?? MemoryFeedArchive();
+  return _folderKodsync(
+    name,
+    seed,
+    secrets: secrets,
+    folder: folder,
+    verified: verified,
+    limits: limits,
+    openFolder: openFolder,
+    deviceFolder:
+        deviceFolder ??
+        FolderMode(
+          store: MemoryFolderStore(),
+          archive: verified,
+          limits: limits,
+        ),
+    peerHosts: peerHosts,
+    clock: clock,
+    sleep: sleep,
+    httpClient: httpClient,
+  );
+}
+
+Kodsync _folderKodsync(
+  String name,
+  int seed, {
+  required SecretStore? secrets,
+  required FolderStore? folder,
+  required FeedArchive verified,
+  required FolderLimits limits,
+  required OpenFolder? openFolder,
+  required FolderMode deviceFolder,
+  required List<String> peerHosts,
+  required DateTime Function()? clock,
+  required Future<void> Function(Duration)? sleep,
+  required http.Client? httpClient,
 }) => Kodsync(
   config: SyncConfig(
     appId: folderTestApp,
@@ -164,9 +210,7 @@ Kodsync folderDevice(
   state: MemorySyncStateStore(),
   random: Random(seed),
   sleep: sleep ?? (_) async {},
-  openFolder:
-      openFolder ??
-      openTestFolder(archive ?? MemoryFeedArchive(), limits: limits),
+  openFolder: openFolder ?? openTestFolder(verified, limits: limits),
   joinFolders: [if (folder != null) folderDescriptor(folder)],
   deviceFolder: deviceFolder,
   peerHosts: () async => peerHosts,

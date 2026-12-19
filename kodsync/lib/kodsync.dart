@@ -13,5 +13,10 @@ export 'src/config.dart'
         kProtocolVersion;
 export 'src/errors.dart';
 export 'src/events.dart' show PoolChange, PoolChangeKind;
-export 'src/folder_store.dart' show FolderLimits, FolderStore;
+export 'src/folder_store.dart'
+    show
+        FolderLimitException,
+        FolderLimits,
+        FolderStore,
+        RouteUnavailableException;
 export 'src/models.dart' hide OfferRoute, ServerRoute, FolderRoute, PeerRoute;

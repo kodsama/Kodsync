@@ -31,6 +31,7 @@ Kodsync _device(
 }) => Kodsync(
   // [store] stands in for the folder the pool names, as a provider that
   // serves other bytes would.
+  deviceFolder: replicaOf(archive),
   openFolder: store == null
       ? openTestFolder(archive ?? MemoryFeedArchive())
       : (_) =>
@@ -478,7 +479,7 @@ void main() {
 
   group('own feed behind its archive', () {
     test('a provider that accepts this device\'s rewritten newest segment but '
-        'does not show it is a rollback that throws', () async {
+        'does not show it is reported on its route', () async {
       final root = Directory.systemTemp.createTempSync('kodsync-own-');
       addTearDown(() => root.deleteSync(recursive: true));
       final archivePath = '${root.path}/archive';
@@ -510,9 +511,14 @@ void main() {
         store: hiding,
       );
       await rolledBack.open();
-      await expectLater(
-        rolledBack.sync(s.adA),
-        throwsA(isA<IntegrityException>()),
+      final report = await rolledBack.sync(s.adA);
+      expect(
+        report.routes.single.error,
+        isA<RouteUnavailableException>().having(
+          (e) => e.message,
+          'message',
+          contains('does not show'),
+        ),
       );
     });
   });

@@ -114,6 +114,8 @@ Future<Kodsync> _restart(
     name,
     seed,
     secrets: secrets,
+    archive: folder.archive,
+    limits: folder.limits,
     openFolder: (_) => folder,
   );
   await d.open();

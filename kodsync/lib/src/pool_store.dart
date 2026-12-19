@@ -1,0 +1,269 @@
+import 'dart:typed_data';
+
+import 'errors.dart';
+import 'feed_archive.dart';
+import 'feed_writer.dart' show segmentPath, segmentSeqOf;
+import 'folder_store.dart';
+import 'models.dart';
+
+/// One route of a pool, opened for this session: where the pool's files live
+/// off the device. [error] is the first failure seen on it since [reset].
+/// During a sync a route that failed is skipped for the rest of the sync, so
+/// a dead server costs one timeout, not one per file.
+class OpenRoute {
+  OpenRoute(this.route, this.store);
+
+  final PoolRoute route;
+  final FolderStore store;
+  Object? error;
+  StackTrace? _stack;
+  bool _down = false;
+
+  bool get up => !_down;
+
+  void reset() {
+    error = null;
+    _stack = null;
+    _down = false;
+  }
+}
+
+/// A pool's files as the feed engine sees them: the device's replica, kept
+/// in step with every route the pool has.
+///
+/// - Feeds, wraps and recovery files are read from the first route that has
+///   them, and from the replica when none does: with a route reachable the
+///   engine judges what the route shows, as a folder pool always did, and the
+///   replica carries the pool when every route is down. Feed segments reach
+///   the replica only once verified ([fillFrom]); a route can withhold, never
+///   plant.
+/// - Every write goes to the replica and to each route that is up. Outside a
+///   sync, a write no route took throws, so the call can be tried again; the
+///   replica keeps it either way.
+/// - Offers, clock probes and blobs live on the routes alone: they belong to
+///   one route's pairing or clock, or are too large to copy to every device.
+///   A pool with no store route (peers only) keeps them in the replica.
+/// - A route that fails is marked down for the rest of the sync, and the
+///   replica carries on: a sync with every route down still commits locally.
+class PoolStore implements FolderStore {
+  PoolStore(this.replica, this.routes);
+
+  final FolderStore replica;
+  final List<OpenRoute> routes;
+
+  Iterable<OpenRoute> get _up => routes.where((r) => r.up);
+
+  /// True during a sync: a route that fails is then skipped until it ends,
+  /// and its failures are reported, not thrown.
+  bool syncing = false;
+
+  void reset() {
+    for (final r in routes) {
+      r.reset();
+    }
+  }
+
+  static bool _onReplica(String path) =>
+      path.startsWith('feeds/') ||
+      path.startsWith('wraps/') ||
+      path.startsWith('recover/') ||
+      path == 'feeds' ||
+      path == 'wraps' ||
+      path == 'recover';
+
+  bool _local(String path) => routes.isEmpty || _onReplica(path);
+
+  Future<T?> _on<T>(OpenRoute r, Future<T> Function(FolderStore s) call) async {
+    try {
+      return await call(r.store);
+    } on KodsyncException catch (e) {
+      // A refusal of one file or listing goes to the engine, which refuses
+      // that feed alone, as with one folder.
+      if (e is! RouteUnavailableException) rethrow;
+      return _down(r, e, StackTrace.current);
+    } on Object catch (e, st) {
+      return _down(r, e, st);
+    }
+  }
+
+  T? _down<T>(OpenRoute r, Object e, StackTrace st) {
+    if (r.error == null) {
+      r.error = e;
+      r._stack = st;
+    }
+    if (syncing) r._down = true;
+    return null;
+  }
+
+  @override
+  Future<List<String>> list(String dir) async {
+    final names = <String>{if (_local(dir)) ...await replica.list(dir)};
+    for (final r in _up.toList()) {
+      names.addAll(await _on(r, (s) => s.list(dir)) ?? const []);
+    }
+    return names.toList()..sort();
+  }
+
+  @override
+  Future<Uint8List?> read(String path) async {
+    for (final r in _up.toList()) {
+      final bytes = await _on(r, (s) => s.read(path));
+      if (bytes != null) return bytes;
+    }
+    return _local(path) ? replica.read(path) : null;
+  }
+
+  /// False when any store already held [path]: the caller compares bytes,
+  /// as it would with one folder.
+  @override
+  Future<bool> writeOnce(String path, Uint8List bytes) async {
+    var wrote = true;
+    if (_local(path)) wrote = await replica.writeOnce(path, bytes);
+    OpenRoute? failed;
+    var took = false;
+    for (final r in _up.toList()) {
+      final before = r.error;
+      final ok = await _on(r, (s) => s.writeOnce(path, bytes));
+      if (ok == null) {
+        if (before == null) failed ??= r;
+        continue;
+      }
+      took = true;
+      if (!ok) wrote = false;
+    }
+    final f = failed;
+    if (f != null && !took && (!syncing || !_local(path))) {
+      Error.throwWithStackTrace(f.error!, f._stack!);
+    }
+    return wrote;
+  }
+
+  @override
+  Future<void> delete(String path) async {
+    if (_local(path)) await replica.delete(path);
+    for (final r in _up.toList()) {
+      await _on(r, (s) => s.delete(path));
+    }
+  }
+
+  /// A route's time first: the provider's clock is the one a recovery wait
+  /// trusts, never this device's. The replica's time only when no route has
+  /// the file.
+  @override
+  Future<int?> modifiedMs(String path) async {
+    for (final r in _up.toList()) {
+      final ms = await _on(r, (s) => s.modifiedMs(path));
+      if (ms != null) return ms;
+    }
+    return _local(path) ? replica.modifiedMs(path) : null;
+  }
+
+  /// Whether some route measures time for a recovery wait. A pool with
+  /// peers alone has none, and needs a member's countersign instead.
+  bool get hasClock => routes.isNotEmpty;
+
+  /// Copies into the replica every segment the archive verified that the
+  /// replica lacks, up to [seen] per device, so the next sync reads them
+  /// with every route down.
+  Future<void> fillFrom(FeedArchive archive, Map<String, int> seen) async {
+    if (routes.isEmpty) return;
+    for (final MapEntry(key: device, value: high) in seen.entries) {
+      final have = {
+        for (final n in await replica.list('feeds/$device')) segmentSeqOf(n),
+      };
+      for (var seq = 0; seq <= high; seq++) {
+        if (have.contains(seq)) continue;
+        final raw = await archive.segment(device, seq);
+        if (raw != null) await replica.writeOnce(segmentPath(device, seq), raw);
+      }
+    }
+  }
+
+  /// Pushes to each route that is up what the replica holds and it lacks:
+  /// segments, and the wraps and recovery files this device wrote. A writer's
+  /// segment goes only above the lowest seq the route holds of that writer,
+  /// so a feed its writer compacted is not brought back; a route that holds
+  /// nothing of a writer gets the whole feed. This is how a route that was
+  /// down, or one added later, catches up.
+  Future<void> catchUp({bool strict = false, String? self}) async {
+    for (final r in _up.toList()) {
+      final before = r.error;
+      await _on(r, (s) async {
+        for (final device in await replica.list('feeds')) {
+          try {
+            await _catchUpFeed(s, device, self: device == self);
+          } on KodsyncException catch (e) {
+            // A feed the route refuses to list is refused by the engine too;
+            // the route's other feeds still catch up.
+            if (e is RouteUnavailableException) rethrow;
+          }
+        }
+        for (final root in const ['wraps', 'recover']) {
+          try {
+            await _copyTree(replica, s, root);
+          } on KodsyncException catch (e) {
+            if (e is RouteUnavailableException) rethrow;
+          }
+        }
+      });
+      if (strict && before == null && r.error != null) {
+        Error.throwWithStackTrace(r.error!, r._stack!);
+      }
+    }
+  }
+
+  /// Pushes one writer's missing segments to [route]. For this device's own
+  /// feed it then checks the route shows them: a provider that takes a
+  /// segment and hides it would read as a rollback on every other device.
+  Future<void> _catchUpFeed(
+    FolderStore route,
+    String device, {
+    required bool self,
+  }) async {
+    final ours = _seqs(await replica.list('feeds/$device'));
+    final theirs = _seqs(await route.list('feeds/$device'));
+    final floor = theirs.isEmpty ? -1 : theirs.reduce(_min);
+    final pushed = <int>[];
+    for (final seq in ours) {
+      if (seq <= floor || theirs.contains(seq)) continue;
+      final raw = await replica.read(segmentPath(device, seq));
+      if (raw == null) continue;
+      await route.writeOnce(segmentPath(device, seq), raw);
+      pushed.add(seq);
+    }
+    if (!self || pushed.isEmpty) return;
+    final shown = _seqs(await route.list('feeds/$device'));
+    for (final seq in pushed) {
+      if (!shown.contains(seq)) {
+        throw RouteUnavailableException(
+          'the route took segment $seq of this device and does not show it',
+        );
+      }
+    }
+  }
+
+  static int _min(int a, int b) => a < b ? a : b;
+
+  static Set<int> _seqs(List<String> names) => {
+    for (final n in names)
+      if (segmentSeqOf(n) case final int seq) seq,
+  };
+
+  /// Copies each file under [dir] in [from] that [to] lacks.
+  static Future<void> _copyTree(
+    FolderStore from,
+    FolderStore to,
+    String dir,
+  ) async {
+    final there = (await to.list(dir)).toSet();
+    for (final name in await from.list(dir)) {
+      final path = '$dir/$name';
+      final bytes = await from.read(path);
+      if (bytes != null) {
+        if (!there.contains(name)) await to.writeOnce(path, bytes);
+      } else {
+        await _copyTree(from, to, path);
+      }
+    }
+  }
+}

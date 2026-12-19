@@ -17,6 +17,7 @@ import 'support/memory_feed_archive.dart';
 // reached for it would fail, so each assertion below also proves that no call
 // on a folder pool went to the server.
 Kodsync _liveDevice(String name, int seed, MemoryFolderStore folder) => Kodsync(
+  deviceFolder: replicaOf(),
   openFolder: openTestFolder(MemoryFeedArchive()),
   joinFolders: [folderDescriptor(folder)],
   config: SyncConfig(
@@ -268,11 +269,13 @@ void main() {
         'a membership change',
       );
 
-      final saved = Map.of(store.files);
-      store.files.clear();
-      await _settle(() => errors.isNotEmpty, 'an error for the emptied folder');
+      store.unreadable = true;
+      await _settle(
+        () => errors.isNotEmpty,
+        'an error for the unreadable folder',
+      );
       expect(errors.first, isA<KodsyncException>());
-      store.files.addAll(saved);
+      store.unreadable = false;
       final seenBefore = seen.length;
       g.ownerAdapter.put('notes', 'n-after', 'v', modifiedMs: 9);
       await g.owner.sync(g.ownerAdapter);
@@ -308,9 +311,15 @@ Future<void> _settle(bool Function() done, String what) async {
 class _CountingFolder extends MemoryFolderStore {
   int feedListings = 0;
 
+  /// Refuses the feed listing, as a folder whose listing cannot be read.
+  bool unreadable = false;
+
   @override
   Future<List<String>> list(String dir) {
-    if (dir == 'feeds') feedListings++;
+    if (dir == 'feeds') {
+      feedListings++;
+      if (unreadable) throw const KodsyncException('the listing is unreadable');
+    }
     return super.list(dir);
   }
 }
