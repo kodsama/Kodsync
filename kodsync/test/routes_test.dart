@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 import 'package:kodsync/testing.dart'
-    show FakeServer, MemoryAdapter, MemorySecretStore, MemorySyncStateStore;
+    show FakeServer, MemoryAdapter, MemorySecretStore;
 import 'package:test/test.dart';
 
 import 'support/admit.dart';
@@ -177,7 +177,6 @@ void main() {
           deviceName: 'phone',
         ),
         secrets: MemorySecretStore(),
-        state: MemorySyncStateStore(),
         random: Random(40),
         sleep: (_) async {},
         httpClient: fake.client,

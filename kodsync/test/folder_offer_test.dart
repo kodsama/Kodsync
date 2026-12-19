@@ -3,8 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:kodsync/kodsync.dart';
-import 'package:kodsync/testing.dart'
-    show MemoryAdapter, MemorySecretStore, MemorySyncStateStore;
+import 'package:kodsync/testing.dart' show MemoryAdapter, MemorySecretStore;
 import 'package:test/test.dart';
 
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
@@ -71,7 +70,6 @@ void main() {
             deviceName: 'B',
           ),
           secrets: MemorySecretStore(),
-          state: MemorySyncStateStore(),
           random: Random(2),
           sleep: (_) async {},
           clock: () => DateTime.now().subtract(behind),
@@ -109,7 +107,6 @@ void main() {
           deviceName: 'A',
         ),
         secrets: MemorySecretStore(),
-        state: MemorySyncStateStore(),
         random: Random(1),
         sleep: (d) async {
           if (++sleeps > 10000) throw StateError('poll has no local deadline');

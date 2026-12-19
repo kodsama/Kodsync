@@ -113,25 +113,11 @@ class WrongRecoveryWordsException extends InvalidCodeException {
     : super('The words do not match this pool.');
 }
 
-class UnknownDeviceException extends KodsyncException {
-  const UnknownDeviceException(this.deviceIds)
-    : super('The pool lists devices that no member admitted.');
-
-  final List<String> deviceIds;
-}
-
-/// The server lists recovery keys that no member vouched for. Rotation
-/// stops, so no epoch key is wrapped for them.
-class UnknownRecoveryKeyException extends KodsyncException {
-  const UnknownRecoveryKeyException()
-    : super('The recovery key on the server does not match the pool record.');
-}
-
 /// One record is too big to sync even after compression. Sync goes on
 /// without it; split the row or keep it out of sync.
 class RecordTooLargeException extends KodsyncException {
   const RecordTooLargeException(this.collection, this.id)
-    : super('A record is larger than the server accepts.');
+    : super('A record is larger than a route accepts.');
 
   final String collection;
   final String id;

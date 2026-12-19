@@ -31,7 +31,6 @@ Kodsync _device(
     deviceName: name,
   ),
   secrets: MemorySecretStore(),
-  state: MemorySyncStateStore(),
   random: Random(seed),
   sleep: sleep ?? (_) async {},
   // One archive for every folder, as an app gives it.

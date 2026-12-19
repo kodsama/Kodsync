@@ -206,10 +206,6 @@ class _Pool {
   /// When this device last read the pool to its end, in epoch milliseconds.
   int? lastFullSyncMs;
 
-  /// Forks found so far, by record id. Kept across restarts: a fork is not
-  /// cleared by a later answer, only reported.
-  final Map<String, ForkEvidence> forks = {};
-
   /// The folder pool's feed seq at its newest snapshot, so compaction counts
   /// the segments written since.
   int folderSnapshotSeq = 0;
@@ -268,7 +264,6 @@ class Kodsync {
   Kodsync({
     required this.config,
     required this._secrets,
-    required this._state,
     http.Client? httpClient,
     // Production always draws from the secure source; a test may inject a
     // seeded one to make its keys repeatable.
@@ -301,7 +296,6 @@ class Kodsync {
 
   final DateTime Function() _clock;
   final SecretStore _secrets;
-  final SyncStateStore _state;
   final Random _random;
   final Future<void> Function(Duration) _sleep;
   final http.Client _http;
@@ -533,10 +527,6 @@ class Kodsync {
             ..wipePending = j['wipePending'] == true
             ..lastFullSyncMs = j['lastFullSyncMs'] as int?
             ..folderSnapshotSeq = (j['folderSnapshotSeq'] as int?) ?? 0;
-      for (final f in (j['forks'] as List<Object?>?) ?? const []) {
-        final fork = _forkFromJson(f! as Map<String, Object?>);
-        _pool!.forks[fork.recordId] = fork;
-      }
       for (final e
           in ((j['peerEndpoints'] as Map<String, Object?>?) ?? const {})
               .entries) {
@@ -709,7 +699,6 @@ class Kodsync {
         if (p.scoped) 'scoped': true,
         if (p.peerEndpoints.isNotEmpty) 'peerEndpoints': p.peerEndpoints,
         if (p.wipePending) 'wipePending': true,
-        'forks': [for (final f in p.forks.values) _forkJson(f)],
         if (p.lastFullSyncMs != null) 'lastFullSyncMs': p.lastFullSyncMs,
         'members': {for (final e in _members.entries) e.key: e.value.toJson()},
         if (_recoveryKit case final k?) 'recovery': _kitToJson(k),
@@ -743,7 +732,6 @@ class Kodsync {
   Future<void> _finishWipe(SyncAdapter adapter) async {
     final p = _requirePool;
     await runAppCallback(() => adapter.wipe());
-    await _state.clear();
     await _secrets.delete(_folderBasesKey);
     p.wipePending = false;
     await _persistPool();
@@ -761,7 +749,6 @@ class Kodsync {
     _poolSlot = null;
     await _secrets.delete(_folderBasesKey);
     await _secrets.delete(_admissionKey);
-    await _state.clear();
     _pool?.keys.dispose();
     _pool = null;
     _members = {};
@@ -2235,7 +2222,6 @@ class Kodsync {
     ]) {
       await _secrets.delete(name);
     }
-    await _state.clear();
     _pool?.keys.dispose();
     _pool = null;
     _poolSlot = null;
@@ -2504,19 +2490,3 @@ class Kodsync {
     return _syncPool(adapter);
   });
 }
-
-Map<String, Object?> _forkJson(ForkEvidence f) => {
-  'recordId': f.recordId,
-  'writerDeviceId': f.writerDeviceId,
-  'writerSeq': f.writerSeq,
-  'writerHash': b64u(f.writerHash),
-  if (f.ourHash case final h?) 'ourHash': b64u(h),
-};
-
-ForkEvidence _forkFromJson(Map<String, Object?> j) => ForkEvidence(
-  recordId: j['recordId']! as String,
-  writerDeviceId: j['writerDeviceId']! as String,
-  writerSeq: j['writerSeq']! as int,
-  writerHash: unb64u(j['writerHash']! as String),
-  ourHash: j['ourHash'] == null ? null : unb64u(j['ourHash']! as String),
-);

@@ -1,8 +1,7 @@
 import 'dart:math';
 
 import 'package:kodsync/kodsync.dart';
-import 'package:kodsync/testing.dart'
-    show MemorySecretStore, MemorySyncStateStore;
+import 'package:kodsync/testing.dart' show MemorySecretStore;
 import 'package:kodsync/src/codec.dart';
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/feed_archive.dart';
@@ -32,7 +31,6 @@ SyncConfig _config(String name) => SyncConfig(
 Kodsync _device(String name, int seed, {FeedArchive? archive}) => Kodsync(
   config: _config(name),
   secrets: MemorySecretStore(),
-  state: MemorySyncStateStore(),
   random: Random(seed),
   deviceFolder: replicaOf(archive),
   openFolder: openTestFolder(archive ?? MemoryFeedArchive()),

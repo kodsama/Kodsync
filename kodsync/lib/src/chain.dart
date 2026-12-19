@@ -163,21 +163,6 @@ class ChainHead {
   static final Uint8List zeroHash = Uint8List(kChainHashBytes);
 }
 
-/// What a device's epoch acknowledgement signs. It names the app, pool, device
-/// and epoch, so an ack cannot be replayed for another pool, device or epoch.
-Uint8List epochAckMessage(
-  String app,
-  String poolId,
-  String deviceId,
-  int epoch,
-) => cat([
-  versioned('epoch-ack\n'),
-  lpStr(app),
-  lpStr(poolId),
-  lpStr(deviceId),
-  u32(epoch),
-]);
-
 /// What a rekey entry's new keys sign. It names the entry's position, so the
 /// new-key signature cannot be moved to another entry. [fromSeq] is the first
 /// feed segment the new key signs; it is signed too, so the old key's end

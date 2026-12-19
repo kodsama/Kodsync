@@ -67,7 +67,6 @@ class _Device {
         openSslLibcrypto: openSslLibPath('crypto'),
       ),
       secrets: store,
-      state: MemorySyncStateStore(),
       httpClient: fake.client,
       sleep: _yield,
       deviceFolder: deviceFolder

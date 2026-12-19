@@ -115,48 +115,6 @@ class MemorySecretStore implements SecretStore {
   Future<void> delete(String key) async => _data.remove(key);
 }
 
-/// Holds the pull cursor and the revision of each record this device has seen.
-abstract interface class SyncStateStore {
-  /// The last server sequence this device has pulled; 0 before the first sync.
-  Future<int> cursor();
-
-  /// Stores the new [cursor].
-  Future<void> setCursor(int seq);
-
-  /// 0 when the record was never seen.
-  Future<int> rev(String recordId);
-
-  /// Stores the revision of each record id in [revs].
-  Future<void> setRevs(Map<String, int> revs);
-
-  /// Forgets the cursor and every revision.
-  Future<void> clear();
-}
-
-/// A [SyncStateStore] in memory, for tests. It forgets everything on exit.
-class MemorySyncStateStore implements SyncStateStore {
-  int _cursor = 0;
-  final Map<String, int> _revs = {};
-
-  @override
-  Future<int> cursor() async => _cursor;
-
-  @override
-  Future<void> setCursor(int seq) async => _cursor = seq;
-
-  @override
-  Future<int> rev(String recordId) async => _revs[recordId] ?? 0;
-
-  @override
-  Future<void> setRevs(Map<String, int> revs) async => _revs.addAll(revs);
-
-  @override
-  Future<void> clear() async {
-    _cursor = 0;
-    _revs.clear();
-  }
-}
-
 final RegExp _platformPattern = RegExp(r'^[a-z0-9-]{1,32}$');
 final RegExp _clientPattern = RegExp(r'^[\x20-\x7e]{1,64}$');
 

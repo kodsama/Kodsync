@@ -5,8 +5,7 @@ import 'dart:typed_data';
 
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
-import 'package:kodsync/testing.dart'
-    show MemoryAdapter, MemorySecretStore, MemorySyncStateStore;
+import 'package:kodsync/testing.dart' show MemoryAdapter, MemorySecretStore;
 import 'package:kodsync/src/chain.dart';
 import 'package:kodsync/src/feed.dart';
 import 'package:kodsync/src/feed_archive.dart';
@@ -45,7 +44,6 @@ Kodsync _device(
     deviceName: name,
   ),
   secrets: secrets ?? MemorySecretStore(),
-  state: MemorySyncStateStore(),
   random: Random(seed),
   sleep: (_) async {},
 );

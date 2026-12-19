@@ -43,7 +43,6 @@ Future<Kodsync> _restart(TestDevice d, Env env, FolderMode folder) async {
       deviceName: 'restarted',
     ),
     secrets: d.secrets,
-    state: d.state,
     httpClient: env.client,
     sleep: (_) async {},
     deviceFolder: folder,

@@ -4,8 +4,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:kodsync/kodsync.dart';
-import 'package:kodsync/testing.dart'
-    show MemoryAdapter, MemorySecretStore, MemorySyncStateStore;
+import 'package:kodsync/testing.dart' show MemoryAdapter, MemorySecretStore;
 import 'package:kodsync/src/envelope.dart';
 import 'package:kodsync/src/feed.dart';
 import 'package:kodsync/src/feed_archive.dart';
@@ -207,7 +206,6 @@ Kodsync _folderKodsync(
     deviceName: name,
   ),
   secrets: secrets ?? MemorySecretStore(),
-  state: MemorySyncStateStore(),
   random: Random(seed),
   sleep: sleep ?? (_) async {},
   openFolder: openFolder ?? openTestFolder(verified, limits: limits),

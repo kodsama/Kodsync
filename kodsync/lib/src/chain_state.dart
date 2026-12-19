@@ -223,17 +223,6 @@ class ChainState implements ChainFacts {
       ? ChainHead(-1, ChainHead.zeroHash)
       : ChainHead(hashes.length - 1, hashes.last);
 
-  /// The hash this device verified for entry [seq], or null past its head.
-  Uint8List? hashAt(int seq) =>
-      seq >= 0 && seq < hashes.length ? hashes[seq] : null;
-
-  /// Whether [h] is an entry on this device's verified chain. A head this
-  /// device does not hold, or that differs at its sequence, is on another chain.
-  bool holds(ChainHead h) {
-    final ours = hashAt(h.seq);
-    return ours != null && constantTimeEquals(ours, h.hash);
-  }
-
   final Map<String, ChainDevice> devices;
   @override
   final String owner;

@@ -193,13 +193,8 @@ class RendezvousEntry {
 class EpochBlob {
   const EpochBlob(this.epoch, this.blob);
 
-  factory EpochBlob.fromJson(Json j) =>
-      EpochBlob(j['epoch']! as int, unb64u(j['blob']! as String));
-
   final int epoch;
   final Uint8List blob;
-
-  Json toJson() => {'epoch': epoch, 'blob': b64u(blob)};
 }
 
 /// A recovery the server holds open. The times are the server's clock:
@@ -212,14 +207,6 @@ class RecoveryAttempt {
     required this.startedAt,
     required this.completesAt,
   });
-
-  factory RecoveryAttempt.fromJson(Json j) => RecoveryAttempt(
-    deviceId: j['deviceId']! as String,
-    client: j['client']! as String,
-    platform: j['platform']! as String,
-    startedAt: _serverTime(j['startedAt']! as int),
-    completesAt: _serverTime(j['completesAt']! as int),
-  );
 
   /// The device that started the recovery, not necessarily one the person
   /// owns.
@@ -237,9 +224,6 @@ class RecoveryAttempt {
   /// When that device may complete the recovery, in UTC. The wait is 72 hours.
   final DateTime completesAt;
 }
-
-DateTime _serverTime(int unixSeconds) =>
-    DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000, isUtc: true);
 
 /// One method per HTTP route of API v1. Throws [SyncApiException] for every
 /// non-2xx answer.
@@ -371,14 +355,6 @@ class SyncApi {
       ),
     );
     return (status: response.statusCode, body: _parseBytes(response.bodyBytes));
-  }
-
-  /// A redirect is not followed, so it answers a non-200 and the check fails.
-  Future<bool> health() async {
-    final request = http.Request('GET', _uri('/healthz'))
-      ..followRedirects = false;
-    final r = await _readBounded(await _http.send(request), kMaxAnswerBytes);
-    return r.statusCode == 200;
   }
 
   Future<ServerMeta> meta() async {

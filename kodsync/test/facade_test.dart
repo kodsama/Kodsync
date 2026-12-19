@@ -74,7 +74,6 @@ void main() {
         deviceName: 'x',
       ),
       secrets: MemorySecretStore(),
-      state: MemorySyncStateStore(),
     );
     expect(() => make('http://sync.example.com'), throwsArgumentError);
     expect(() => SyncApi(Uri.parse('http://10.0.0.5')), throwsArgumentError);
@@ -96,7 +95,6 @@ void main() {
           deviceName: 'x',
         ),
         secrets: MemorySecretStore(),
-        state: MemorySyncStateStore(),
       ),
       throwsArgumentError,
     );

@@ -115,10 +115,8 @@ extension _FolderPools on Kodsync {
   /// the feed engine over the replica and its routes, then each route that
   /// missed something catches up. A route that fails is reported, not thrown.
   Future<SyncReport> _syncPool(SyncAdapter adapter) async {
-    final store = _requireFolder.store;
-    if (store is! PoolStore) {
-      return _requirePool.peer ? _syncPeer(adapter) : _syncFolder(adapter);
-    }
+    // Every pool this device opens reads through a PoolStore (_poolFolder).
+    final store = _requireFolder.store as PoolStore;
     store
       ..reset()
       ..syncing = true;
@@ -384,7 +382,6 @@ extension _FolderPools on Kodsync {
     )) {
       throw const KodsyncException('a route already holds this pool');
     }
-    await _state.clear();
     await _secrets.delete(_folderBasesKey);
     _members = {};
     _recoveryKit = null;
@@ -1098,8 +1095,7 @@ extension _FolderPools on Kodsync {
       // Admitted, and the device's own first segment is on a route: it took
       // the welcome and wrote its member record. A pool of peers alone hears
       // from the device only at a later exchange, so admission is enough.
-      final store = folder.store;
-      final viaPeers = store is! PoolStore || store.routes.isEmpty;
+      final viaPeers = (folder.store as PoolStore).routes.isEmpty;
       if (view.chain.isActive(preview.deviceId) &&
           (viaPeers || view.seen.containsKey(preview.deviceId))) {
         return true;
@@ -2594,8 +2590,8 @@ extension _FolderPools on Kodsync {
     ]);
     // The removal must reach a route before this device forgets the pool, or
     // the members would never see it leave.
-    final store = _requireFolder.store;
-    if (store is PoolStore && store.routes.isNotEmpty) {
+    final store = _requireFolder.store as PoolStore;
+    if (store.routes.isNotEmpty) {
       await store.catchUp(strict: true, self: _dev.id);
     }
     _members.remove(_dev.id);

@@ -41,16 +41,6 @@ class OutgoingChange {
 
   /// How hard the sync hides the size of the body.
   final Sensitivity sensitivity;
-
-  /// A copy with a new [body] and [modifiedMs], for a merge.
-  OutgoingChange withBody(Uint8List? body, int modifiedMs) => OutgoingChange(
-    collection: collection,
-    id: id,
-    body: body,
-    modifiedMs: modifiedMs,
-    schema: schema,
-    sensitivity: sensitivity,
-  );
 }
 
 /// A change another device made, for [SyncAdapter.applyRemote].

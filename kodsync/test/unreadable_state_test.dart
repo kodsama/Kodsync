@@ -75,7 +75,6 @@ void main() {
           deviceName: 'A',
         ),
         secrets: a.secrets,
-        state: a.state,
         httpClient: env.client,
       );
       await expectLater(again.open(), throwsA(isA<UnreadableStateException>()));

@@ -3,8 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:kodsync/kodsync.dart';
-import 'package:kodsync/testing.dart'
-    show MemorySecretStore, MemorySyncStateStore;
+import 'package:kodsync/testing.dart' show MemorySecretStore;
 import 'package:test/test.dart';
 
 import 'support/folder_group.dart';
@@ -28,7 +27,6 @@ Kodsync _liveDevice(String name, int seed, MemoryFolderStore folder) => Kodsync(
     deviceName: name,
   ),
   secrets: MemorySecretStore(),
-  state: MemorySyncStateStore(),
   random: Random(seed),
   sleep: (d) => Future<void>.delayed(d),
 );

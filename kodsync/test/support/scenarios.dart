@@ -99,18 +99,11 @@ Future<void> dropStoredKit(SecretStore secrets) async {
 }
 
 class TestDevice {
-  TestDevice._(
-    this.sync,
-    this.adapter,
-    this.secrets,
-    this.state,
-    this.deviceFolder,
-  );
+  TestDevice._(this.sync, this.adapter, this.secrets, this.deviceFolder);
 
   final Kodsync sync;
   final MemoryAdapter adapter;
   final SecretStore secrets;
-  final MemorySyncStateStore state;
 
   /// The device's replica, kept across a restart.
   final FolderMode deviceFolder;
@@ -129,7 +122,6 @@ class TestDevice {
     List<String> peerHosts = const [],
   }) async {
     final store = secrets ?? MemorySecretStore();
-    final state = MemorySyncStateStore();
     // Every pool keeps a replica on the device.
     final replica =
         deviceFolder ??
@@ -145,7 +137,6 @@ class TestDevice {
         openSslLibcrypto: openSslLibPath('crypto'),
       ),
       secrets: store,
-      state: state,
       httpClient: env.client,
       sleep: sleep,
       clock: clock,
@@ -158,7 +149,7 @@ class TestDevice {
       peerHosts: () async => peerHosts,
     );
     await sync.open();
-    final d = TestDevice._(sync, MemoryAdapter(), store, state, replica);
+    final d = TestDevice._(sync, MemoryAdapter(), store, replica);
     d.adapter.deviceId = sync.device.id;
     return d;
   }
@@ -174,13 +165,12 @@ class TestDevice {
         deviceName: 'restarted',
       ),
       secrets: secrets,
-      state: state,
       httpClient: env.client,
       sleep: (_) async {},
       deviceFolder: deviceFolder,
     );
     await again.open();
-    final d = TestDevice._(again, adapter, secrets, state, deviceFolder);
+    final d = TestDevice._(again, adapter, secrets, deviceFolder);
     return d;
   }
 
@@ -557,7 +547,6 @@ void defineScenarios(Future<Env> Function() makeEnv) {
       throwsA(isA<DeviceRemovedException>()),
     );
     expect(b.sync.pool, isNull);
-    expect(await b.state.cursor(), 0);
     expect(await b.secrets.read('kodsync.notes.pool'), isNull);
     expect(b.adapter.wipes, wipesBefore);
     await expectLater(

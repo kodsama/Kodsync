@@ -60,7 +60,6 @@ void main() {
           deviceName: 'x',
         ),
         secrets: MemorySecretStore(),
-        state: MemorySyncStateStore(),
         httpClient: FakeServer().client,
       );
       await expectLater(sync.createPool(), throwsStateError);
@@ -172,7 +171,6 @@ void main() {
           openSslLibcrypto: openSslLibPath('crypto'),
         ),
         secrets: MemorySecretStore(),
-        state: MemorySyncStateStore(),
         httpClient: FakeServer().client,
       );
     });
@@ -209,7 +207,6 @@ void main() {
           openSslLibcrypto: openSslLibPath('crypto'),
         ),
         secrets: d.secrets,
-        state: d.state,
         httpClient: env.client,
       );
       await expectLater(

@@ -40,6 +40,17 @@ void main() {
 
   Future<String> idOf(PoolKeys k) => k.recordId('notes', 'n1');
 
+  test('a record that does not compress below the cap is refused', () async {
+    // Random bytes do not deflate, so the plain body stays over the cap.
+    final body = Uint8List.fromList([
+      for (var i = 0; i < kPlainMaxBytes; i++) random.nextInt(256),
+    ]);
+    await expectLater(
+      seal(keys(), body: body),
+      throwsA(isA<RecordTooLargeException>()),
+    );
+  });
+
   test('round trip keeps every field', () async {
     final k = keys();
     final body = bytes(100);
