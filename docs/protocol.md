@@ -12,7 +12,7 @@ Three version numbers exist. They move independently.
 | --- | --- | --- | --- |
 | API | URL path `/v1/` | 1 | an HTTP route or JSON field breaks. Additive changes stay in v1. |
 | Protocol | `pool.protocol`, every envelope's first byte, `kProtocolVersion` | 2 | anything a device must understand to read another device's bytes: keys, envelopes, offers, wraps. |
-| Library | `kodsync` semver, `client` and `library` strings | 1.1.0 | every release. A library supports a closed range of protocols. |
+| Library | `kodsync` semver, `client` and `library` strings | 1.1.1 | every release. A library supports a closed range of protocols. |
 
 ## Terms
 
@@ -434,7 +434,7 @@ the device id. Only a holder of a pool key can write one, so the server cannot a
 devices will trust. Body (JSON, UTF-8):
 
 ```json
-{"name": "Pixel Watch", "client": "notes/2.3.1", "library": "1.1.0", "protocols": [2, 2]}
+{"name": "Pixel Watch", "client": "notes/2.3.1", "library": "1.1.1", "protocols": [2, 2]}
 ```
 
 - The pool creator writes its own at creation. The approving member writes the new device's after

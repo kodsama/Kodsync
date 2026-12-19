@@ -2144,7 +2144,9 @@ class Kodsync {
   ///
   /// - posted on [server], the app's server by default, for a hosted pool;
   /// - served on a listener at this device's network addresses, which the QR
-  ///   names, for a folder or peer pool whose member reaches this device;
+  ///   names, for a folder or peer pool whose member reaches this device.
+  ///   Only when the constructor got a deviceFolder or an openFolder: an app
+  ///   with hosted pools alone opens no port;
   /// - written into each of the constructor's joinFolders, for a folder pool
   ///   kept there.
   ///
@@ -2191,7 +2193,12 @@ class Kodsync {
               onError: (Object e, StackTrace st) => (e, st),
             );
         final mailbox = MemoryFolderStore();
-        final peer = await _startPeerOffer(keys, helloBlob, mailbox, srv);
+        // Only a device that can hold a peer or folder pool listens: a
+        // hosted-only app opens no port and raises no local network prompt.
+        final direct = _deviceFolder != null || _openFolder != null;
+        final peer = direct
+            ? await _startPeerOffer(keys, helloBlob, mailbox, srv)
+            : null;
         if (peer != null) routes.add(PeerRoute(mailbox));
         var expiresAt = _clock().add(kInviteWindow);
         Object? serverError;

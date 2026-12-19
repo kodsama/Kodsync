@@ -391,6 +391,37 @@ void main() {
   });
 
   group('storage the app did not give', () {
+    test('an app with hosted pools only opens no listener and puts no address '
+        'in the code', () async {
+      final member = await poolOf(PoolMode.hosted);
+      final joiner = await _Device.create(
+        fake,
+        'joiner',
+        deviceFolder: false,
+        openFolder: false,
+      );
+      final offer = await joiner.sync.openOffer(adapter: joiner.adapter);
+      expect(
+        OfferCode.parse(offer.qrText, expectedApp: 'notes').direct,
+        isFalse,
+      );
+      final approval = await member.sync.approveOffer(
+        await member.sync.readOffer(offer.qrText),
+      );
+      final (welcome, _) = await admitOffer(
+        member.sync,
+        approval,
+        joiner.sync,
+        offer,
+      );
+      await joiner.sync.acceptWelcome(
+        welcome!,
+        digits: welcome.digits,
+        adapter: joiner.adapter,
+      );
+      expect(joiner.sync.pool!.mode, PoolMode.hosted);
+    });
+
     test(
       'a device with no device folder refuses a peer pool, and says why',
       () async {

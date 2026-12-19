@@ -287,7 +287,7 @@ Replacing a kit takes two calls. `newRecoveryKit()` makes the new words and retu
 `openOffer(adapter: ...)` opens the offer. The new device does not know which kind of pool it will join, so it never asks: the offer goes out on every route the device has, and the member's pool takes the one it uses.
 
 - Posted on the server (`SyncConfig.server`, or `server:` for a self-hosted one): a hosted pool's member reads it there.
-- Served on a listener at this device's network addresses, which the library finds itself and the QR names: a folder or peer pool's member dials it directly.
+- Served on a listener at this device's network addresses, which the library finds itself and the QR names: a folder or peer pool's member dials it directly. Only a `Kodsync` given a `deviceFolder` or an `openFolder` listens; an app with hosted pools alone opens no port and its QR names no address.
 - Written into each of `joinFolders`: a folder pool kept there reads it from the folder.
 
 A route that fails is left out: with the server down, the direct and folder routes still carry the offer. `openOffer` throws the server's error only when no route works. `offer.server` is null when the offer could not be posted there. Show:
@@ -657,7 +657,7 @@ dependencies:
     git:
       url: https://github.com/kodsama/Kodsync.git
       path: kodsync
-      ref: v1.1.0
+      ref: v1.1.1
 ```
 
 `pubspec.lock` pins the commit, so every machine builds the same code. Upgrade by moving `ref` to a newer tag after reading `CHANGELOG.md`; a protocol or API break is listed there. 

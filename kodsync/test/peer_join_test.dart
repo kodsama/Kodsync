@@ -200,6 +200,7 @@ void main() {
         'B',
         sleep: (_) async {},
         clock: jumping,
+        deviceFolder: _folder(_store()),
         peerHosts: const ['127.0.0.1'],
       );
       final offer = await b.sync.openOffer(adapter: b.adapter);

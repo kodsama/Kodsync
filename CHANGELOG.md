@@ -4,6 +4,24 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Tags `v*` start the release
 workflow, which publishes the server image, its SBOM and checksums, signed with ML-DSA-87.
 
+## 1.1.1 - 2026-12-19
+
+Protocol 2, API `/v1/`. No API change.
+
+### Fixed
+
+- A device whose `Kodsync` has neither a `deviceFolder` nor an `openFolder` no longer opens a
+  listener when it offers to join, so an app with hosted pools alone opens no port and raises no
+  firewall or local network prompt. Its QR code names no address.
+
+### Docs
+
+- The README shows how data, a join and the keys flow, as diagrams.
+
+### Server
+
+- No change but the version.
+
 ## 1.1.0 - 2026-12-19
 
 Adding a device no longer asks which kind of pool it joins. Protocol 2, API `/v1/`. Both devices

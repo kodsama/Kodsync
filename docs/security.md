@@ -105,7 +105,8 @@ bytes and the metadata listed below, and cannot forge data, keys or members.
   a shared folder only a folder pool, so a welcome that claims another kind is refused before its
   keys are read.
 - During an offer the new device listens on every interface, as it cannot know which network the
-  member shares. A connection there gets nothing until it pins the device's key and proves the
+  member shares. A device that can hold no folder or peer pool (no `deviceFolder`, no
+  `openFolder`) opens no listener. A connection there gets nothing until it pins the device's key and proves the
   offer secret; at most eight handshakes run at once, each under a deadline, and the listener
   closes when the offer ends or its first answer comes on another route.
 - Confirmation digits are a human check, not a cryptographic one. Six decimal digits carry about

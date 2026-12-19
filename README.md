@@ -47,6 +47,57 @@ code, so adding a device on one network needs no server either, and a server tha
 not stop it. There is no other local-network discovery: a member finds another through the
 rendezvous or an address it remembers. [modes.md](docs/modes.md) has the details.
 
+## How it works
+
+Every device seals what the app gives it before it leaves the device. Where the sealed data goes
+depends on the pool's mode:
+
+```mermaid
+flowchart LR
+  subgraph device[Each device]
+    app[App database] -->|SyncAdapter| ks[Kodsync]
+    ks -->|"seal: AES-256-GCM under the pool's epoch key"| sealed[Sealed records and blobs]
+  end
+  sealed -->|hosted| server[(Kodsync server<br/>sealed records, public keys)]
+  sealed -->|folder| folder[(WebDAV or synced folder<br/>signed feed segments)]
+  sealed -->|peer| peers[Other devices<br/>TLS 1.3, direct, punched or relayed]
+```
+
+Adding a device needs no account and no mode choice. The new device shows a QR code, offers
+itself on every route it has, and the member's pool takes the one it uses. The pool's keys move
+only after the person has compared six digits on both screens:
+
+```mermaid
+sequenceDiagram
+  participant N as New device
+  participant R as Route (server, folder or direct)
+  participant M as Member
+  N->>N: Show QR: 256-bit secret, own addresses, server
+  M->>N: Scan QR
+  N->>R: Hello, sealed under the QR secret
+  R->>M: Hello
+  M->>R: Answer
+  R->>N: Answer
+  N->>R: Reveal the committed nonce
+  R->>M: Reveal
+  Note over N,M: Both screens show 6 digits from the secret, answer and nonce
+  M->>M: Person confirms, member signs the add into the chain
+  M->>R: Welcome: epoch keys sealed to the new device
+  R->>N: Welcome
+  N->>N: Person confirms, device checks the chain, keeps the pool
+```
+
+Membership is a chain of signed entries that every device checks. Data is sealed under epoch
+keys, and each removal starts a new epoch:
+
+```mermaid
+flowchart TB
+  chain["Membership chain<br/>genesis, add, remove, rotate, recovery<br/>each entry signed with ML-DSA-87"] --> epochs
+  epochs["Epoch keys, 512-bit<br/>wrapped to each member with ML-KEM-1024<br/>plus a secret it already holds"] --> data
+  data["Records, blobs, backups<br/>AES-256-GCM"]
+  kit["Recovery kit words"] -.->|"opens the kit wrap after a delay any member can veto"| epochs
+```
+
 ## How to start
 
 1. **Run a server** (hosted and peer pools; a folder pool needs none). For development:
@@ -67,7 +118,7 @@ rendezvous or an address it remembers. [modes.md](docs/modes.md) has the details
        git:
          url: https://github.com/kodsama/Kodsync.git
          path: kodsync
-         ref: v1.1.0
+         ref: v1.1.1
    ```
 
    OpenSSL comes with it: a build hook bundles a prebuilt OpenSSL 4.1.1 for the target, checked
