@@ -62,6 +62,9 @@ app makes a new pool. Folder and peer pools from 1.1 open as before.
 - `SyncReport.rotated` is true when the sync rotated the keys.
 - A pool whose routes include peers dials its members as 1.1 peer pools did.
 - `createPool` rejects an empty `routes` list. An entitlement needs a server route.
+- `package:kodsync/crypto.dart` exports ML-KEM-1024 (`KemKey`, `encapsulate`), AES-256-GCM,
+  HKDF-SHA-512, SHA-512 and `OpenSslRandom`, for an app that seals its own data (#18).
+- `legacyFolder` on the constructor reopens a 1.0.0 folder pool.
 
 ### Fixed
 

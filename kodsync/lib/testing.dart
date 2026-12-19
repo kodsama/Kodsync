@@ -6,8 +6,8 @@
 /// `httpClient` of each [Kodsync] and use a loopback `server` URL such as
 /// `http://127.0.0.1:8080`. [MemoryAdapter] and [MemorySecretStore] stand in
 /// for the app's storage. [buildQrText] makes a well-formed offer code with a
-/// chosen secret, for testing how an app handles a scanned code. Not a reference server: the end-to-end suite covers
-/// the real one.
+/// chosen secret, for testing how an app handles a scanned code. Not a
+/// reference server: the end-to-end suite covers the real one.
 library;
 
 import 'kodsync.dart' show Kodsync;

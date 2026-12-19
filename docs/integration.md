@@ -156,7 +156,7 @@ final bytes = await sync.getBlob(file);
 - A blob counts toward the pool quota, and a chunk costs 4 MiB whatever the file's real size. A failed upload deletes its own chunks. To cover a crash mid-upload, keep the id `onStart` hands you until the record naming the blob is saved; on the next start, free leftovers with `deleteBlobId(id)`.
 - Chunks go to every store route that is up (server and shared folders) and are read from the first route that has them. A pool with peers alone keeps its blobs on the device only, so other members cannot read them. Give such a pool a server or folder route for files.
 
-The `FakeServer` in `package:kodsync/testing.dart` stores chunks and checks their size. It does not enforce the quota.
+The `FakeServer` in `package:kodsync/testing.dart` stores chunks, checks their size, and answers `507 quota_exceeded` past 256 MiB a pool.
 
 ## Routes
 
@@ -381,6 +381,8 @@ After either, fall back to the first-launch prompt.
 ## CNSA 2.0 only
 
 Every key, seal, signature and transport uses CNSA 2.0 algorithms and nothing else: ML-DSA-87, ML-KEM-1024, AES-256-GCM and SHA-512, in CMS containers and TLS 1.3 (see `docs/security.md`, Cryptographic inventory). There is no switch to turn it on or off. The cryptography is not in a FIPS 140-3 validated module.
+
+An app that seals its own data, outside a pool, can use the same primitives from `package:kodsync/crypto.dart`: `KemKey` and `encapsulate` (ML-KEM-1024), `aes256GcmSeal` and `aes256GcmOpen`, `hkdfSha512`, `sha512`, and `OpenSslRandom` for keys and nonces. They run in the OpenSSL the package bundles, so the app needs no second crypto library. The protocol around them is the app's: bind the context in the AAD, and never reuse a nonce under one key.
 
 ## When to run `sync`
 
