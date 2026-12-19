@@ -22,6 +22,11 @@ Future<Uint8List> kitWrapCommitment(Uint8List wrapKey) =>
 /// The actor name of a recovery kit. It is not a device id.
 const String kKitActor = 'recovery';
 
+/// The device id a pool's recovery kit signs in to a server as, to read the
+/// pool and write its recovery files before the recovering device is a
+/// member. A device's own id is random and never this one.
+const String kKitDevice = 'kodsyncRecoveryKitAAAA';
+
 enum ChainKind {
   genesis(1),
   add(2),

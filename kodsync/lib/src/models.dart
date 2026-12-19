@@ -125,13 +125,13 @@ sealed class OfferRoute {}
 /// The offer posted on a server, which a hosted pool's member answers.
 @internal
 final class ServerRoute extends OfferRoute {
-  ServerRoute(this.server, this.owner);
+  ServerRoute(this.server, this.mailbox);
 
   final Uri server;
 
-  /// The secret the server wants before it cancels the offer or hands over
-  /// its welcome. Someone who only saw the QR cannot do either.
-  final String owner;
+  /// The server's offer mailbox, holding the offer's files as a shared
+  /// folder would. Only this device can remove the offer from it.
+  final FolderStore mailbox;
 }
 
 /// The offer written to a shared folder this device already reaches, where a

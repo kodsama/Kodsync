@@ -7,6 +7,7 @@ pub mod blobs;
 pub mod events;
 pub mod files;
 pub mod kits;
+pub mod mailbox;
 pub mod offers;
 pub mod pools;
 pub mod records;
@@ -196,17 +197,11 @@ fn api_routes(peers: bool) -> Router<AppState> {
             "/v1/pools/{poolId}/recover/{deviceId}/cancel",
             post(pools::cancel_recovery),
         )
+        .route("/v1/offers/{offerId}", delete(mailbox::delete))
         .route(
-            "/v1/offers/{offerId}",
-            get(offers::get).put(offers::put).delete(offers::cancel),
+            "/v1/offers/{offerId}/{name}",
+            get(mailbox::get).put(mailbox::put),
         )
-        .route("/v1/pools/{poolId}/offers/{offerId}", put(offers::welcome))
-        .route(
-            "/v1/pools/{poolId}/offers/{offerId}/answer",
-            put(offers::answer),
-        )
-        .route("/v1/offers/{offerId}/welcome", get(offers::collect))
-        .route("/v1/offers/{offerId}/reveal", put(offers::reveal))
         .route(
             "/v1/pools/{poolId}/records",
             get(records::pull).post(records::push),

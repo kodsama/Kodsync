@@ -28,6 +28,12 @@ use crate::state::AppState;
 const ROOTS: [&str; 6] = ["feeds", "wraps", "recover", "offers", "clock", "blobs"];
 const PATH_MAX_BYTES: usize = 512;
 const PATH_DEPTH_MAX: usize = 6;
+/// The device id a pool's recovery kit signs in as. Its key is the kit's sign
+/// key; a recovering device uses it to read the pool and to write its
+/// recovery files before it is a member. No device draws this id: theirs are
+/// random.
+pub const KIT_DEVICE: &str = "kodsyncRecoveryKitAAAA";
+
 /// The header a read carries the store's write time in, in milliseconds.
 pub const WRITTEN_HEADER: &str = "x-kodsync-written-ms";
 
@@ -135,6 +141,11 @@ pub async fn put(
                 "A pool file is at most 8 MiB.",
             )
         })?;
+    // The kit writes only what a recovery writes: its recovery files and the
+    // probes that read the store's clock.
+    if auth.device_id == KIT_DEVICE && !matches!(parts[0], "recover" | "clock") {
+        return Err(chain::not_permitted());
+    }
     let mut tx = begin_write(&state, Scope::Pool(&pool_id)).await?;
     auth.recheck(&mut tx).await?;
     let pool = fetch_pool(&mut tx, &pool_id).await?;
@@ -183,7 +194,9 @@ pub async fn delete(
 ) -> Result<StatusCode, ApiError> {
     auth.for_pool(&pool_id)?;
     let parts = check_path(&path)?;
-    if parts[0] == "feeds" && parts.get(1).is_some_and(|d| *d != auth.device_id) {
+    if parts[0] == "feeds" && parts.get(1).is_some_and(|d| *d != auth.device_id)
+        || auth.device_id == KIT_DEVICE && parts[0] != "clock"
+    {
         return Err(chain::not_permitted());
     }
     let mut tx = begin_write(&state, Scope::Pool(&pool_id)).await?;
@@ -232,6 +245,9 @@ async fn check_segment(
         return Err(bad_path());
     };
     let writer = *writer;
+    if writer == KIT_DEVICE {
+        return Err(chain::not_permitted());
+    }
     let seq = segment_seq(name).ok_or_else(bad_path)?;
     let segment = Segment::parse(data).map_err(invalid)?;
     if segment.app != pool.app
@@ -367,15 +383,36 @@ async fn apply_entry(conn: &mut AnyConnection, pool: &PoolRow, raw: &[u8]) -> Re
                 .execute(&mut *conn)
                 .await?;
         }
-        Payload::Kit { sign_pub, box_pub, .. } => {
+        Payload::Kit {
+            sign_pub,
+            box_pub,
+            kit_id,
+            kit_package,
+            ..
+        } => {
+            crate::routes::kits::replace(conn, &pool.id, &crate::wire::b64u(&kit_id), &kit_package)
+                .await?;
             sqlx::query(
                 "UPDATE pools SET recovery_sign_pub = $1, recovery_box_pub = $2 WHERE id = $3",
             )
-            .bind(sign_pub)
-            .bind(box_pub)
+            .bind(&sign_pub)
+            .bind(&box_pub)
             .bind(&pool.id)
             .execute(&mut *conn)
             .await?;
+            // The old kit's sessions end with it: its words no longer recover.
+            sqlx::query("UPDATE devices SET sign_pub = $1, box_pub = $2 WHERE pool_id = $3 AND id = $4")
+                .bind(sign_pub)
+                .bind(box_pub)
+                .bind(&pool.id)
+                .bind(KIT_DEVICE)
+                .execute(&mut *conn)
+                .await?;
+            sqlx::query("DELETE FROM sessions WHERE pool_id = $1 AND device_id = $2")
+                .bind(&pool.id)
+                .bind(KIT_DEVICE)
+                .execute(&mut *conn)
+                .await?;
         }
         _ => {}
     }

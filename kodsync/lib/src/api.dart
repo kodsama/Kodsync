@@ -1334,108 +1334,37 @@ class SyncApi {
     );
   }
 
-  /// Returns the expiry in Unix seconds.
-  /// [owner] is the secret that alone may later cancel the offer or collect
-  /// its welcome.
-  Future<int> putOffer(
-    String offerId, {
-    required String app,
-    required Uint8List hello,
-    required String owner,
+  /// One sealed file of an offer: `hello`, `answer`, `reveal` or `welcome`,
+  /// or null when the offer holds none (or is gone).
+  Future<Uint8List?> getOfferFile(String offerId, String name) async {
+    final response = await _exchange('GET', '/v1/offers/$offerId/$name');
+    if (response.statusCode == 404) return null;
+    _check(response);
+    return response.bodyBytes;
+  }
+
+  /// Writes one sealed file of an offer once: false when the name holds one.
+  /// The hello needs [owner], the secret that alone may remove the offer.
+  Future<bool> putOfferFile(
+    String offerId,
+    String name,
+    Uint8List bytes, {
+    String? owner,
   }) async {
-    final r = await _send(
+    final response = await _exchange(
       'PUT',
-      '/v1/offers/$offerId',
+      '/v1/offers/$offerId/$name',
       token: owner,
-      body: {'app': app, 'hello': b64u(hello)},
+      raw: bytes,
     );
-    final j = r.body;
-    return _answer(
-      'PUT /v1/offers/{offerId}',
-      r.status,
-      () => j['expiresAt']! as int,
-    );
+    if (response.statusCode == 409) return false;
+    _check(response);
+    return true;
   }
 
-  Future<OfferInfo> getOffer(String offerId) async {
-    final r = await _send('GET', '/v1/offers/$offerId');
-    final j = r.body;
-    return _answer(
-      'GET /v1/offers/{offerId}',
-      r.status,
-      () => OfferInfo(
-        app: j['app']! as String,
-        hello: unb64u(j['hello']! as String),
-        expiresAt: j['expiresAt']! as int,
-        state: j['state']! as String,
-        answer: j['answer'] == null ? null : unb64u(j['answer']! as String),
-        reveal: j['reveal'] == null ? null : unb64u(j['reveal']! as String),
-      ),
-    );
-  }
-
+  /// Removes an offer and its files.
   Future<void> deleteOffer(String offerId, String owner) async {
     await _send('DELETE', '/v1/offers/$offerId', token: owner);
-  }
-
-  Future<void> putAnswer(
-    String poolId,
-    String offerId,
-    String token,
-    Uint8List answer,
-  ) async {
-    await _send(
-      'PUT',
-      '/v1/pools/$poolId/offers/$offerId/answer',
-      token: token,
-      body: {'answer': b64u(answer)},
-    );
-  }
-
-  Future<void> putReveal(String offerId, String owner, Uint8List reveal) async {
-    await _send(
-      'PUT',
-      '/v1/offers/$offerId/reveal',
-      token: owner,
-      body: {'reveal': b64u(reveal)},
-    );
-  }
-
-  Future<void> postWelcome(
-    String poolId,
-    String offerId,
-    String token, {
-    required DeviceIn device,
-    required Uint8List welcome,
-    required int epoch,
-    required Uint8List chain,
-  }) async {
-    await _send(
-      'PUT',
-      '/v1/pools/$poolId/offers/$offerId',
-      token: token,
-      body: {
-        'device': device.toJson(),
-        'welcome': b64u(welcome),
-        'epoch': epoch,
-        'chain': b64u(chain),
-      },
-    );
-  }
-
-  Future<WelcomePoll> getWelcome(String offerId, String owner) async {
-    final r = await _send('GET', '/v1/offers/$offerId/welcome', token: owner);
-    final j = r.body;
-    return _answer('GET /v1/offers/{offerId}/welcome', r.status, () {
-      if (r.status == 202) {
-        return WelcomePoll.waiting(expiresAt: j['expiresAt'] as int?);
-      }
-      return WelcomePoll.ready(
-        poolId: j['poolId']! as String,
-        welcome: unb64u(j['welcome']! as String),
-        inviteExpiresAt: j['inviteExpiresAt'] as int?,
-      );
-    });
   }
 
   /// Stores one sealed chunk. The server answers `413 chunk_too_large` or

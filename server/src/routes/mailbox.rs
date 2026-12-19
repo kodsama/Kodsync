@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Offers as a mailbox: the four sealed files of one pairing, each written
+//! once. A join through the server runs the same pairing as one through a
+//! shared folder; the server holds bytes sealed under a secret it never sees,
+//! and keeps them only for the pairing window.
+
+use axum::body::Body as RawBody;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+
+use crate::auth::{OfferOwner, sha512};
+use crate::db::{Scope, begin_write};
+use crate::error::ApiError;
+use crate::protocol::{HELLO_MAX_BYTES, INVITE_TTL_SECS, REVEAL_MAX_BYTES, WELCOME_MAX_BYTES};
+use crate::ratelimit::{Admit, ClientIp, OfferGet, OfferPut};
+use crate::state::{AppState, check_share};
+use crate::wire::{check_id22, decode_exact};
+
+/// Live offers one source may hold. See `CHALLENGES_HELD`.
+const OFFERS_HELD: &str =
+    "SELECT COUNT(*) FROM offer_files WHERE name = 'hello' AND source = $1 AND expires_at > $2";
+
+/// The largest file of each name.
+fn max_bytes(name: &str) -> Option<usize> {
+    match name {
+        "hello" | "answer" => Some(HELLO_MAX_BYTES),
+        "reveal" => Some(REVEAL_MAX_BYTES),
+        "welcome" => Some(WELCOME_MAX_BYTES),
+        _ => None,
+    }
+}
+
+/// Writes one file of an offer. The hello comes first and opens the offer
+/// for the pairing window; it needs the owner token the device keeps. The
+/// other files need a live hello. `201` when written, `409` when the name
+/// holds a file already.
+pub async fn put(
+    State(state): State<AppState>,
+    _gate: Admit<OfferPut>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+    Path((offer_id, name)): Path<(String, String)>,
+    body: RawBody,
+) -> Result<StatusCode, ApiError> {
+    check_id22("offerId", &offer_id)?;
+    let max = max_bytes(&name).ok_or_else(ApiError::not_found)?;
+    let data = axum::body::to_bytes(body, max).await.map_err(|_| {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "file_too_large",
+            "The offer file is over its size.",
+        )
+    })?;
+    let now = crate::now();
+    let source = state.site_of(&ip);
+    let mut tx = begin_write(&state, Scope::Server).await?;
+    let hello: Option<i64> = sqlx::query_scalar(
+        "SELECT expires_at FROM offer_files WHERE offer_id = $1 AND name = 'hello' AND expires_at > $2",
+    )
+    .bind(&offer_id)
+    .bind(now)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (expires_at, owner_hash) = if name == "hello" {
+        let token = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .ok_or_else(ApiError::token_invalid)?;
+        let owner = sha512(&decode_exact::<64>("Authorization", token)?);
+        if hello.is_some() {
+            return Ok(StatusCode::CONFLICT);
+        }
+        state
+            .gauges
+            .offers
+            .admit(&state.db, state.config.max_offers)
+            .await?;
+        check_share(
+            &mut *tx,
+            OFFERS_HELD,
+            &source,
+            state.config.max_offers_per_address,
+        )
+        .await?;
+        // An expired offer under this id is gone; its files go with it.
+        sqlx::query("DELETE FROM offer_files WHERE offer_id = $1")
+            .bind(&offer_id)
+            .execute(&mut *tx)
+            .await?;
+        (now + INVITE_TTL_SECS, Some(owner.to_vec()))
+    } else {
+        (hello.ok_or_else(ApiError::offer_gone)?, None)
+    };
+    let written = sqlx::query(
+        "INSERT INTO offer_files (offer_id, name, data, owner_hash, source, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (offer_id, name) DO NOTHING",
+    )
+    .bind(&offer_id)
+    .bind(&name)
+    .bind(data.as_ref())
+    .bind(owner_hash)
+    .bind(&source)
+    .bind(expires_at)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(if written == 1 {
+        StatusCode::CREATED
+    } else {
+        StatusCode::CONFLICT
+    })
+}
+
+/// One file of a live offer, or `404`.
+pub async fn get(
+    State(state): State<AppState>,
+    _gate: Admit<OfferGet>,
+    Path((offer_id, name)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    check_id22("offerId", &offer_id)?;
+    max_bytes(&name).ok_or_else(ApiError::not_found)?;
+    let data: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT data FROM offer_files WHERE offer_id = $1 AND name = $2 AND expires_at > $3",
+    )
+    .bind(&offer_id)
+    .bind(&name)
+    .bind(crate::now())
+    .fetch_optional(&state.db)
+    .await?;
+    let data = data.ok_or_else(ApiError::not_found)?;
+    let mut response = data.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    Ok(response)
+}
+
+/// Removes an offer and its files. Only the device that posted the hello
+/// holds the token.
+pub async fn delete(
+    State(state): State<AppState>,
+    OfferOwner(owner): OfferOwner,
+    Path(offer_id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    check_id22("offerId", &offer_id)?;
+    let mut tx = begin_write(&state, Scope::Server).await?;
+    let stored: Option<Option<Vec<u8>>> = sqlx::query_scalar(
+        "SELECT owner_hash FROM offer_files WHERE offer_id = $1 AND name = 'hello'",
+    )
+    .bind(&offer_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match stored {
+        None => return Ok(StatusCode::NO_CONTENT),
+        Some(Some(hash)) if hash == owner.to_vec() => {}
+        Some(_) => return Err(ApiError::token_invalid()),
+    }
+    sqlx::query("DELETE FROM offer_files WHERE offer_id = $1")
+        .bind(&offer_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}

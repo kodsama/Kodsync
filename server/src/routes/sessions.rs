@@ -329,7 +329,7 @@ pub async fn create_feed_pool(
         },
     )
     .await?;
-    let (creator, kit_sign, kit_box) =
+    let ((kit_id, kit_package), creator, kit_sign, kit_box) =
         match Payload::parse(checked.entry().kind, &checked.entry().payload)
             .map_err(chain::invalid_entry)?
         {
@@ -339,8 +339,11 @@ pub async fn create_feed_pool(
                 box_pub,
                 kit_sign_pub,
                 kit_box_pub,
+                kit_id,
+                kit_package,
                 ..
             } => (
+                (kit_id, kit_package),
                 crate::wire::Device {
                     id: device_id,
                     sign_pub,
@@ -368,8 +371,8 @@ pub async fn create_feed_pool(
     .bind(&body.app)
     .bind(&device.id)
     .bind(i64::from(protocol))
-    .bind(kit_sign)
-    .bind(kit_box)
+    .bind(&kit_sign)
+    .bind(&kit_box)
     .bind(&today)
     .bind(&today)
     .bind(&today)
@@ -378,6 +381,18 @@ pub async fn create_feed_pool(
     if creator.id != device.id {
         put_device(&mut tx, &body.pool_id, &creator, "invited", protocol, None, now).await?;
     }
+    let kit = crate::wire::Device {
+        id: crate::routes::files::KIT_DEVICE.to_owned(),
+        sign_pub: kit_sign.clone(),
+        box_pub: kit_box.clone(),
+        platform: String::new(),
+        client: String::new(),
+        library: String::new(),
+        protocol_min: protocol,
+        protocol_max: protocol,
+    };
+    put_device(&mut tx, &body.pool_id, &kit, "active", protocol, None, now).await?;
+    crate::routes::kits::replace(&mut tx, &body.pool_id, &b64u(&kit_id), &kit_package).await?;
     put_device(&mut tx, &body.pool_id, &device, "active", protocol, None, now).await?;
     let session = issue_session(&mut tx, &body.pool_id, &device.id, now).await?;
     tx.commit().await?;

@@ -71,6 +71,7 @@ async fn sweep_all(state: &AppState, now: i64) -> Result<(), ApiError> {
     // A waiting offer is no use past its expiry, so it goes then. A welcomed or
     // collected one is kept a day more, for the device that is still reading it.
     purge_expired(state, "offers", "id", now, "AND state = 'waiting'").await?;
+    purge_expired(state, "offer_files", "offer_id, name", now, "").await?;
     purge_expired(state, "offers", "id", now - OFFER_KEEP_SECS, "").await?;
     purge_expired(state, "presences", "id", now, "").await?;
 
