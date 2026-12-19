@@ -1083,7 +1083,12 @@ extension _FolderPools on Kodsync {
       if (cancelled?.call() ?? false) return false;
       if (DateTime.now().isAfter(deadline)) return false;
       final view = await _readFolderView(folder, p.keys.poolId);
-      if (view.chain.isActive(preview.deviceId)) return true;
+      // Admitted, and the device's own first segment is there: it took the
+      // welcome and wrote its member record.
+      if (view.chain.isActive(preview.deviceId) &&
+          view.seen.containsKey(preview.deviceId)) {
+        return true;
+      }
       await _sleep(_pollEvery);
     }
   }
