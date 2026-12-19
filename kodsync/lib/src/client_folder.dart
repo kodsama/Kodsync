@@ -2191,6 +2191,9 @@ extension _FolderPools on Kodsync {
   /// The folder as read now, once it is known that this device is the owner,
   /// the only device that may make a kit.
   Future<FeedView> _folderKitView(_Pool p) async {
+    // A segment a crash left in the archive alone is written first, so the
+    // read does not take this device's own feed for a rollback.
+    await _folderWriter(p.keys.poolId).repair();
     final view = await _readFolderView(_requireFolder, p.keys.poolId);
     if (view.chain.head == null) {
       throw const IntegrityException('the folder chain has no genesis entry');
@@ -2202,6 +2205,37 @@ extension _FolderPools on Kodsync {
       );
     }
     return view;
+  }
+
+  /// Whether the wrap at [path] is one this device wrote for [kit] before a
+  /// crash: it opens under the kit to this pool's key of [epoch]. A wrap
+  /// that does not was planted by another, and the kit is refused.
+  Future<bool> _ownKitWrap(
+    FolderStore store,
+    String path,
+    String recipient,
+    _Kit kit,
+    KemKey box,
+    int epoch,
+    _Pool p,
+  ) async {
+    final blob = await store.read(path);
+    final key = p.keys.epochs[epoch];
+    if (blob == null || key == null) return false;
+    try {
+      final opened = await unwrapEpochKey(
+        app: config.appId,
+        poolId: p.keys.poolId,
+        recipient: recipient,
+        box: box,
+        chain: kit.wrapKey,
+        epoch: epoch,
+        blob: blob,
+      );
+      return constantTimeEquals(opened.key, key);
+    } on IntegrityException {
+      return false;
+    }
   }
 
   Future<void> _confirmFolderRecoveryKit(_PendingKit pending) async {
@@ -2224,7 +2258,16 @@ extension _FolderPools on Kodsync {
           ? null
           : view.chain.rotations[w.epoch]!.authHash;
       final path = wrapPath(w.epoch, authHash, name);
-      if (!await folder.store.writeOnce(path, w.blob)) {
+      if (!await folder.store.writeOnce(path, w.blob) &&
+          !await _ownKitWrap(
+            folder.store,
+            path,
+            name,
+            kit,
+            KemKey.fromSeed(pending.kemSeed),
+            w.epoch,
+            p,
+          )) {
         throw KodsyncException('the folder already holds $path');
       }
     }

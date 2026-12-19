@@ -37,8 +37,8 @@ Future<void> _memberCountersigns(
 Set<String> _attests(FolderGroup g) =>
     g.folder.files.keys.where((k) => k.contains('.attest.')).toSet();
 
-/// A folder that refuses a write once under [prefix], as one that already
-/// holds the name does.
+/// A folder where someone else already wrote every new name under [prefix],
+/// with bytes of their own.
 class _RefusingFolder extends MemoryFolderStore {
   _RefusingFolder(this.prefix);
 
@@ -47,7 +47,10 @@ class _RefusingFolder extends MemoryFolderStore {
 
   @override
   Future<bool> writeOnce(String path, Uint8List bytes) async {
-    if (refuse && path.startsWith(prefix)) return false;
+    if (refuse && path.startsWith(prefix)) {
+      await super.writeOnce(path, Uint8List(bytes.length));
+      return false;
+    }
     return super.writeOnce(path, bytes);
   }
 }
