@@ -196,6 +196,10 @@ class _PeerOffer {
   /// Why the member's session broke, which the join then reports instead of
   /// waiting out the offer.
   Object? failure;
+
+  /// Completed when the offer ends, so the wait between posts ends with it
+  /// and leaves no timer behind.
+  final Completer<void> ended = Completer<void>();
 }
 
 /// Writes [bytes] at [path] once. Returns false when the same bytes were
@@ -269,6 +273,7 @@ extension _PeerOffers on Kodsync {
     // rendezvous only leaves it out.
     unawaited(
       _keepOfferPosted(
+        peer,
         _apiFor(server),
         keys,
         endpoints,
@@ -303,14 +308,18 @@ extension _PeerOffers on Kodsync {
   /// open, so the server's presence lifetime never lapses inside the invite
   /// window. A server that refuses a post gets no more.
   Future<void> _keepOfferPosted(
+    _PeerOffer peer,
     SyncApi api,
     OfferKeys keys,
     List<String> endpoints,
     DateTime deadline,
   ) async {
     while (await _tryPostOfferBlob(api, keys, endpoints)) {
-      await Future<void>.delayed(kOfferRepostEvery);
-      if (!_peerOffers.containsKey(keys.offerId)) return;
+      final repost = Completer<void>();
+      final timer = Timer(kOfferRepostEvery, repost.complete);
+      await Future.any([repost.future, peer.ended.future]);
+      timer.cancel();
+      if (peer.ended.isCompleted) return;
       if (!_clock().isBefore(deadline)) return;
     }
   }
@@ -550,6 +559,7 @@ extension _PeerOffers on Kodsync {
   Future<void> _endPeerOffer(String offerId, {bool removeFiles = false}) async {
     final peer = _peerOffers.remove(offerId);
     if (peer == null) return;
+    peer.ended.complete();
     if (removeFiles) {
       for (final path in peer.moved) {
         await peer.movedTo!.delete(path);

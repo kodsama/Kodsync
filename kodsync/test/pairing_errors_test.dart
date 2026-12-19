@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/client.dart' show kOfferRepostEvery;
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
@@ -80,6 +82,41 @@ void main() {
       'appMismatch',
       () => refused(Compatibility.appMismatch, isA<InvalidCodeException>()),
     );
+  });
+
+  test('cancelling a direct offer stops its repost wait, so no timer '
+      'outlives the offer screen', () async {
+    final dir = Directory.systemTemp.createTempSync('kodsync-pair-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final joiner = await TestDevice.create(
+      env,
+      'J',
+      deviceFolder: FolderMode(
+        store: DirectoryStore(dir.path),
+        archive: MemoryFeedArchive(),
+      ),
+      peerHosts: const ['127.0.0.1'],
+    );
+    final reposts = <Timer>[];
+    await runZoned(
+      () async {
+        final offer = await joiner.sync.openOffer(adapter: joiner.adapter);
+        // The first post runs apart from openOffer; let it reach the wait.
+        while (reposts.isEmpty) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        await joiner.sync.cancelOffer(offer);
+      },
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, f) {
+          final timer = parent.createTimer(zone, duration, f);
+          if (duration == kOfferRepostEvery) reposts.add(timer);
+          return timer;
+        },
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(reposts.where((t) => t.isActive), isEmpty);
   });
 
   test('a server that fails to list the new device\'s addresses leaves the '
