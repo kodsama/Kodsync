@@ -219,7 +219,9 @@ Replacing a kit takes two calls. `newRecoveryKit()` makes the new words and retu
 - Served on a listener at this device's network addresses, which the library finds itself and the QR names. A member whose pool has a peers route dials it directly. This runs unless `directJoin` is `false`.
 - Written into each of `joinFolders`. A member whose pool has that folder route reads it from the folder.
 
-A route that fails is left out: with the server down, the direct and folder routes still carry the offer. `openOffer` throws the server's error only when no route works. `offer.server` is null when the offer could not be posted there. Show:
+A route that fails is left out: with the server down, the direct and folder routes still carry the offer. `openOffer` throws the server's error only when no route works. `offer.server` is null when the offer could not be posted there.
+
+An app that promises device-to-device sync with no server passes `viaServer: false` to `openOffer` or `joinPool`. The offer then contacts no server: no mailbox post, no address post, and the QR names none. Only a member that reaches the device directly, or shares one of `joinFolders`, can answer. With neither open, `openOffer` throws `DeviceUnreachableException`. Show:
 
 - the QR from `offer.qrText`, drawn with a QR package such as qr_flutter
 - the time left, from `offer.expiresAt`
@@ -295,10 +297,11 @@ Also show `recordCount` and `bytes`, and `serverWarnings` when it is not empty.
 
 ### 9. Leaving and deleting
 
-- `leavePool(adapter: ..., deletePoolIfLast: ..., wipeLocalData: ...)`: ask whether to keep the local data. Keeping it means the data stays as an unsynced copy. The owner cannot leave while other devices remain: `OwnerTransferFirstException`. Offer `transferOwnership(deviceId)` to a member first. `leavePool` fails and keeps the pool when the removal reaches no route. A server that already refuses the device after its removal counts as done.
+- `leavePool(adapter: ..., deletePoolIfLast: ..., wipeLocalData: ...)`: ask whether to keep the local data. Keeping it means the data stays as an unsynced copy. The owner cannot leave while other devices remain: `OwnerTransferFirstException`. Offer `transferOwnership(deviceId)` to a member first. `leavePool` fails and keeps the pool when the removal reaches no route. A route that is down when it leaves gets the removal from any member that reaches it and another route. A server that already refuses the device after its removal counts as done.
 - `transferOwnership(deviceId)`: the owner hands the pool to another active device. Only the owner can; the old owner then loses the kit and the delete.
 - `forgetPool(adapter: ..., wipeLocalData: ...)`: drops the pool on this device only, with no network or folder access. Offer it when `leavePool` fails because the server or folder is gone for good. The other devices still list this one until a member removes it. Local data stays unless `wipeLocalData` is set.
-- `deletePool()`: deletes the pool's files on each server and shared folder route for every device. State it plainly and ask twice. Local data on this device stays.
+- `deletePool()`: deletes the pool's files on each server and shared folder route for every device. State it plainly and ask twice. Local data on this device stays. It fails, writing nothing and keeping the pool, while any route cannot be reached: a route that missed the delete would keep the pool for the members that read it alone. Offer `removeRoute` for a route that is gone for good.
+- `deletePoolIfLast` on `leavePool`, and `deleteOldPoolIfLast` on `acceptWelcome`, delete the pool as `deletePool` does when this device is its last active member.
 
 ### 10. Recovery
 

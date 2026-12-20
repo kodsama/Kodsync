@@ -161,6 +161,14 @@ class PoolStore implements FolderStore {
     return _local(path) ? replica.modifiedMs(path) : null;
   }
 
+  /// Throws the first route's failure when every route failed since its
+  /// [reset]: for a call that needs one route to hold its write.
+  void requireOneRoute() {
+    if (routes.isEmpty || routes.any((r) => r.error == null)) return;
+    final r = routes.first;
+    Error.throwWithStackTrace(r.error!, r._stack!);
+  }
+
   /// Signs in again to each server route on its next call.
   void renewSessions() {
     for (final r in routes) {

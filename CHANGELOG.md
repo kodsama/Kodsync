@@ -4,6 +4,24 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Tags `v*` start the release
 workflow, which publishes the server image, its SBOM and checksums, signed with ML-DSA-87.
 
+## Unreleased
+
+### Added
+
+- `openOffer(viaServer: false)` and `joinPool(viaServer: false)` open an offer that contacts no
+  server: no mailbox post, no address post, and a QR code that names none. A member answers over
+  the direct listener or a join folder. With neither open, `DeviceUnreachableException`.
+
+### Fixed
+
+- `leavePool(deletePoolIfLast: true)` and `acceptWelcome(deleteOldPoolIfLast: true)` were ignored.
+  The last active device now deletes the pool on every route, as `deletePool` does.
+- `leavePool` threw, keeping the pool, when one route was down even though another took the
+  removal. It now succeeds once a route holds it; a member carries it to the route that was down.
+- `deletePool` with a route down deleted on the other routes and forgot the pool, so members on
+  that route alone never learned of it. It now fails, writing nothing, until every route is
+  reachable.
+
 ## 1.2.0 - 2026-12-19
 
 Pools sync over routes: a server, a shared folder, or the devices. Protocol 2, API `/v1/`. Hosted

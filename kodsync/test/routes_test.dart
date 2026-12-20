@@ -119,6 +119,56 @@ void main() {
       );
     });
 
+    test('a leave with one route down holds on the other, and a member '
+        'carries the removal to the route when it is back', () async {
+      final first = _Share();
+      final second = _Share();
+      final g = await folderGroup(2, folder: first);
+      await g.owner.addRoute(PoolRoute.folder(folderDescriptor(second)));
+      await g.syncAll();
+      final leaver = g.devices[1].device.id;
+
+      first.down = true;
+      await g.devices[1].leavePool(adapter: g.adapters[1]);
+      expect(g.devices[1].pool, isNull);
+
+      await g.owner.sync(g.ownerAdapter);
+      expect(
+        (await g.owner.status()).members
+            .singleWhere((m) => m.id == leaver)
+            .status,
+        'removed',
+      );
+      first.down = false;
+      await g.owner.sync(g.ownerAdapter);
+      expect(
+        (await first.list('feeds/$leaver')).toSet(),
+        (await second.list('feeds/$leaver')).toSet(),
+        reason: 'the removal reached the route that was down',
+      );
+    });
+
+    test('a delete with one route down throws and writes nothing', () async {
+      final first = _Share();
+      final second = _Share();
+      final g = await folderGroup(2, folder: first);
+      await g.owner.addRoute(PoolRoute.folder(folderDescriptor(second)));
+      await g.syncAll();
+      final owner = g.owner.device.id;
+      final before = await second.list('feeds/$owner');
+
+      first.down = true;
+      await expectLater(g.owner.deletePool(), throwsA(isA<SocketException>()));
+      expect(g.owner.pool, isNotNull);
+      expect(await second.list('feeds/$owner'), before);
+
+      first.down = false;
+      await g.owner.deletePool();
+      expect(g.owner.pool, isNull);
+      expect(await first.list('feeds/$owner'), hasLength(1));
+      expect(await second.list('feeds/$owner'), hasLength(1));
+    });
+
     test('with every route down a sync still commits locally and reports '
         'each route', () async {
       final share = _Share();

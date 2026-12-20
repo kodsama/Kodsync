@@ -1516,96 +1516,111 @@ class Kodsync {
   ///
   /// A route that fails is left out, so an unreachable server still leaves
   /// the others. Throws the server's error only when no route works.
-  Future<JoinOffer> openOffer({required SyncAdapter adapter, Uri? server}) =>
-      _exclusive(() async {
-        final srv = server ?? config.server;
-        checkServer(srv);
-        final secret = randomBytes(_random, kOfferSecretBytes);
-        final keys = await OfferKeys.fromSecret(config.appId, secret);
-        final eph = KemKey.fromSeed(drawKemSeed(_random));
-        final p = _pool;
-        final nonce = randomBytes(_random, kOfferNonceBytes);
-        final hello = Hello(
-          app: config.appId,
-          device: _descriptor,
-          ephPub: eph.publicKey,
-          poolId: p?.keys.poolId,
-          poolKeyword: p?.keyword,
-          hasData: await runAppCallback(() => adapter.hasData()),
-          createdAtMs: _nowMs,
-          commit: await offerCommit(nonce),
-        );
-        // One sealed hello for every route: both sides hash it into the digits.
-        final helloBlob = await sealHello(
+  ///
+  /// With [viaServer] false the offer contacts no server: no mailbox post, no
+  /// endpoint post, and the QR names none. Only a member that reaches this
+  /// device directly, or shares one of the joinFolders, can answer it. Throws
+  /// [DeviceUnreachableException] when neither route is open.
+  Future<JoinOffer> openOffer({
+    required SyncAdapter adapter,
+    Uri? server,
+    bool viaServer = true,
+  }) => _exclusive(() async {
+    final srv = server ?? config.server;
+    checkServer(srv);
+    final secret = randomBytes(_random, kOfferSecretBytes);
+    final keys = await OfferKeys.fromSecret(config.appId, secret);
+    final eph = KemKey.fromSeed(drawKemSeed(_random));
+    final p = _pool;
+    final nonce = randomBytes(_random, kOfferNonceBytes);
+    final hello = Hello(
+      app: config.appId,
+      device: _descriptor,
+      ephPub: eph.publicKey,
+      poolId: p?.keys.poolId,
+      poolKeyword: p?.keyword,
+      hasData: await runAppCallback(() => adapter.hasData()),
+      createdAtMs: _nowMs,
+      commit: await offerCommit(nonce),
+    );
+    // One sealed hello for every route: both sides hash it into the digits.
+    final helloBlob = await sealHello(
+      keys: keys,
+      hello: hello,
+      random: _random,
+    );
+    final routes = <OfferRoute>[];
+    final owner = b64u(randomBytes(_random, kKeyBytes));
+    // The server post and the direct listener start together, so a server
+    // that hangs delays the code by one wait at most.
+    final serverBox = viaServer ? ServerMailbox(_apiFor(srv), owner) : null;
+    final posting = serverBox == null
+        ? null
+        : writeFolderHello(
+            folder: serverBox,
+            keys: keys,
+            blob: helloBlob,
+          ).then<Object>(
+            (_) => serverBox,
+            onError: (Object e, StackTrace st) => (e, st),
+          );
+    final mailbox = MemoryFolderStore();
+    final peer = _directJoin
+        ? await _startPeerOffer(
+            keys,
+            helloBlob,
+            mailbox,
+            viaServer ? srv : null,
+          )
+        : null;
+    if (peer != null) routes.add(PeerRoute(mailbox));
+    var expiresAt = _clock().add(kInviteWindow);
+    Object? serverError;
+    StackTrace? serverStack;
+    switch (await posting) {
+      case final ServerMailbox box:
+        routes.add(ServerRoute(srv, box));
+      case (final Object e, final StackTrace st):
+        serverError = e;
+        serverStack = st;
+    }
+    for (final descriptor in _joinFolders) {
+      try {
+        final folder = await _openSharedFolder(descriptor);
+        await writeFolderHello(
+          folder: folder.store,
           keys: keys,
-          hello: hello,
-          random: _random,
+          blob: helloBlob,
         );
-        final routes = <OfferRoute>[];
-        final owner = b64u(randomBytes(_random, kKeyBytes));
-        // The server post and the direct listener start together, so a server
-        // that hangs delays the code by one wait at most.
-        final serverBox = ServerMailbox(_apiFor(srv), owner);
-        final posting =
-            writeFolderHello(
-              folder: serverBox,
-              keys: keys,
-              blob: helloBlob,
-            ).then<Object>(
-              (_) => serverBox,
-              onError: (Object e, StackTrace st) => (e, st),
-            );
-        final mailbox = MemoryFolderStore();
-        final peer = _directJoin
-            ? await _startPeerOffer(keys, helloBlob, mailbox, srv)
-            : null;
-        if (peer != null) routes.add(PeerRoute(mailbox));
-        var expiresAt = _clock().add(kInviteWindow);
-        Object? serverError;
-        StackTrace? serverStack;
-        switch (await posting) {
-          case final ServerMailbox box:
-            routes.add(ServerRoute(srv, box));
-          case (final Object e, final StackTrace st):
-            serverError = e;
-            serverStack = st;
-        }
-        for (final descriptor in _joinFolders) {
-          try {
-            final folder = await _openSharedFolder(descriptor);
-            await writeFolderHello(
-              folder: folder.store,
-              keys: keys,
-              blob: helloBlob,
-            );
-            routes.add(FolderRoute(folder, descriptor));
-            expiresAt = _clock().add(kInviteWindow);
-          } on Object {
-            // A folder this device cannot reach now carries no offer; the
-            // other routes still do.
-          }
-        }
-        if (routes.isEmpty) {
-          Error.throwWithStackTrace(serverError!, serverStack!);
-        }
-        return JoinOffer(
-          qrText: buildQrText(
-            app: config.appId,
-            secret: secret,
-            server: srv,
-            defaultServer: config.server,
-            endpoints: peer?.endpoints ?? const [],
-            fingerprint: peer?.fingerprint,
-          ),
-          offerId: keys.offerId,
-          expiresAt: expiresAt,
-          keys: keys,
-          ephemeral: eph,
-          helloBlob: helloBlob,
-          nonce: nonce,
-          routes: routes,
-        );
-      });
+        routes.add(FolderRoute(folder, descriptor));
+        expiresAt = _clock().add(kInviteWindow);
+      } on Object {
+        // A folder this device cannot reach now carries no offer; the
+        // other routes still do.
+      }
+    }
+    if (routes.isEmpty) {
+      if (serverError == null) throw const DeviceUnreachableException();
+      Error.throwWithStackTrace(serverError, serverStack!);
+    }
+    return JoinOffer(
+      qrText: buildQrText(
+        app: config.appId,
+        secret: secret,
+        server: viaServer ? srv : null,
+        defaultServer: config.server,
+        endpoints: peer?.endpoints ?? const [],
+        fingerprint: peer?.fingerprint,
+      ),
+      offerId: keys.offerId,
+      expiresAt: expiresAt,
+      keys: keys,
+      ephemeral: eph,
+      helloBlob: helloBlob,
+      nonce: nonce,
+      routes: routes,
+    );
+  });
 
   /// Withdraws a [JoinOffer] this device opened, so the QR code stops working.
   /// Every route is tried; the first failure is thrown after the others ran.
@@ -1660,9 +1675,14 @@ class Kodsync {
     required FutureOr<void> Function(String qrText) showQr,
     required FutureOr<bool> Function(String digits) confirmDigits,
     Uri? server,
+    bool viaServer = true,
     bool Function()? cancelled,
   }) async {
-    final offer = await openOffer(adapter: adapter, server: server);
+    final offer = await openOffer(
+      adapter: adapter,
+      server: server,
+      viaServer: viaServer,
+    );
     try {
       await showQr(offer.qrText);
       var refused = false;
@@ -2006,7 +2026,12 @@ class Kodsync {
         deviceMax: kProtocolMax,
       );
     }
-    return _acceptFolderWelcome(welcome, welcome.folder!, adapter: adapter);
+    return _acceptFolderWelcome(
+      welcome,
+      welcome.folder!,
+      adapter: adapter,
+      deleteOldPoolIfLast: deleteOldPoolIfLast,
+    );
   });
 
   // ---- offers: existing member -------------------------------------------
@@ -2210,17 +2235,17 @@ class Kodsync {
     return _removeFolderDevice(deviceId);
   });
 
-  /// Leaves the pool. The pool is deleted on the server only when this is the
-  /// last device and [deletePoolIfLast] is set. Local data is wiped unless
-  /// [wipeLocalData] is false.
+  /// Leaves the pool. When this is the last device and [deletePoolIfLast] is
+  /// set, the pool is deleted on every route instead, as by [deletePool].
+  /// Throws, keeping the pool, when the removal reaches no route. Local data
+  /// is wiped unless [wipeLocalData] is false.
   Future<void> leavePool({
     required SyncAdapter adapter,
     bool deletePoolIfLast = false,
     bool wipeLocalData = true,
   }) => _exclusive(() async {
-    final p = _pool;
-    if (p == null) throw const NotInPoolException();
-    await _leaveFolderPool();
+    if (_pool == null) throw const NotInPoolException();
+    await _leaveFolderPool(deleteIfLast: deletePoolIfLast);
     await _forget();
     if (wipeLocalData) await runAppCallback(() => adapter.wipe());
   });
@@ -2283,8 +2308,10 @@ class Kodsync {
     if (wipeLocalData) await runAppCallback(() => adapter.wipe());
   });
 
-  /// Deletes the pool and its records on the server and forgets it here.
-  /// Local app data stays: the app wipes it if it wants to.
+  /// Deletes the pool's files on every route, for every device, and forgets
+  /// it here. Only the owner may. Throws, writing nothing and keeping the
+  /// pool, while any route cannot be reached. Local app data stays: the app
+  /// wipes it if it wants to.
   Future<void> deletePool() => _exclusive(() async {
     await _deleteFolderPool();
     await _forget();

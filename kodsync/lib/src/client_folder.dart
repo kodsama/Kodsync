@@ -1112,6 +1112,7 @@ extension _FolderPools on Kodsync {
     IncomingWelcome incoming,
     FolderMode folder, {
     required SyncAdapter adapter,
+    bool deleteOldPoolIfLast = false,
   }) async {
     final w = incoming.welcome;
     var view = await _readFolderView(folder, w.poolId);
@@ -1188,7 +1189,7 @@ extension _FolderPools on Kodsync {
     final old = _pool;
     if (old != null) {
       // Leaves the old pool before this one is kept.
-      await _leaveFolderPool();
+      await _leaveFolderPool(deleteIfLast: deleteOldPoolIfLast);
     }
     _folder = folder;
     _members = {};
@@ -2534,30 +2535,57 @@ extension _FolderPools on Kodsync {
   }
 
   /// Removes this device from the pool. The owner must transfer ownership
-  /// first while other devices are active. A server refuses a device once its
+  /// first while other devices are active. The last device deletes the pool
+  /// instead when [deleteIfLast] is set. A server refuses a device once its
   /// removal is stored there, which means the leave is done.
-  Future<void> _leaveFolderPool() async {
+  Future<void> _leaveFolderPool({bool deleteIfLast = false}) async {
     try {
-      await _leaveFolderPoolNow();
+      await _leaveFolderPoolNow(deleteIfLast);
     } on RemovalClaim {
       // The removal is stored.
     }
   }
 
-  Future<void> _leaveFolderPoolNow() async {
+  Future<void> _leaveFolderPoolNow(bool deleteIfLast) async {
     final p = _requirePool;
     final view = await _readFolderView(_requireFolder, p.keys.poolId);
     final head = view.chain.head;
     if (head == null) {
       throw const IntegrityException('the pool has no genesis entry');
     }
-    if (!view.chain.isActive(_dev.id)) return;
-    final others = view.chain.members.entries.any(
-      (e) => e.key != _dev.id && e.value.active,
-    );
-    if (view.chain.owner == _dev.id && others) {
-      throw const OwnerTransferFirstException();
+    // A leave tried again after its removal was written only pushes it on.
+    if (view.chain.isActive(_dev.id)) {
+      final others = view.chain.members.entries.any(
+        (e) => e.key != _dev.id && e.value.active,
+      );
+      // The owner is always active, so the last active device is the owner.
+      if (deleteIfLast && !others) return _deleteFolderPool();
+      if (view.chain.owner == _dev.id && others) {
+        throw const OwnerTransferFirstException();
+      }
+      await _writeFolderRemoval(p, view, head);
     }
+    // The removal must reach a route before this device forgets the pool, or
+    // the members would never see it leave. A route that is down is left to
+    // any member that reaches it and another route: catch-up carries every
+    // feed it holds.
+    final store = _requireFolder.store as PoolStore;
+    if (store.routes.isNotEmpty) {
+      store.reset();
+      await store.catchUp(self: _dev.id);
+      store.requireOneRoute();
+    }
+    _members.remove(_dev.id);
+    await _persistPool();
+  }
+
+  /// Writes this device's tombstone, its remove entry and the cut in one
+  /// segment.
+  Future<void> _writeFolderRemoval(
+    _Pool p,
+    FeedView view,
+    ChainHead head,
+  ) async {
     final recordId = await p.keys.recordId(kMemberCollection, _dev.id);
     final tombstone = await _folderVersion(
       p.keys,
@@ -2587,14 +2615,6 @@ extension _FolderPools on Kodsync {
         RemovalCut(deviceId: _dev.id, seq: next.seq).encode(),
       ),
     ]);
-    // The removal must reach a route before this device forgets the pool, or
-    // the members would never see it leave.
-    final store = _requireFolder.store as PoolStore;
-    if (store.routes.isNotEmpty) {
-      await store.catchUp(strict: true, self: _dev.id);
-    }
-    _members.remove(_dev.id);
-    await _persistPool();
   }
 
   /// Deletes the pool. The owner's delete entry goes in one segment,
@@ -2616,6 +2636,13 @@ extension _FolderPools on Kodsync {
         code: 'not_permitted',
       );
     }
+    // Every route must be reachable before the tombstone is written: a route
+    // that misses it keeps the pool for the members that read it alone, and
+    // this device forgets the pool right after.
+    final store = folder.store as PoolStore;
+    if (store.routes.isNotEmpty) {
+      await store.catchUp(strict: true, self: _dev.id);
+    }
     final at = await nextPosition(folder.archive, _dev.id);
     await _folderWriter(poolId).append([
       FeedEntry(
@@ -2629,7 +2656,6 @@ extension _FolderPools on Kodsync {
       ),
     ]);
     final keep = segmentPath(_dev.id, at.seq);
-    final store = folder.store;
     for (final device in await store.list('feeds')) {
       for (final name in await store.list('feeds/$device')) {
         final path = 'feeds/$device/$name';

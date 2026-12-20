@@ -245,7 +245,7 @@ extension _PeerOffers on Kodsync {
     OfferKeys keys,
     Uint8List helloBlob,
     FolderStore mailbox,
-    Uri server,
+    Uri? server,
   ) async {
     final found = _peerHosts;
     final PeerListener listener;
@@ -270,16 +270,18 @@ extension _PeerOffers on Kodsync {
     // The QR carries the endpoints, so a member dials them with no server, and
     // the code is shown without waiting for the post. The post helps a member
     // that cannot reach them; a server that is down or runs without
-    // rendezvous only leaves it out.
-    unawaited(
-      _keepOfferPosted(
-        peer,
-        _apiFor(server),
-        keys,
-        endpoints,
-        _clock().add(kInviteWindow),
-      ),
-    );
+    // rendezvous only leaves it out. An offer that uses no server posts none.
+    if (server != null) {
+      unawaited(
+        _keepOfferPosted(
+          peer,
+          _apiFor(server),
+          keys,
+          endpoints,
+          _clock().add(kInviteWindow),
+        ),
+      );
+    }
     peer.pump = _serveOffer(peer, keys, helloBlob, mailbox);
     return peer;
   }

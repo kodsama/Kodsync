@@ -8,6 +8,7 @@ import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/rendezvous.dart';
 import 'package:test/test.dart';
 
+import 'support/admit.dart';
 import 'support/scenarios.dart';
 import 'tls/support/tls_support.dart';
 import 'support/memory_feed_archive.dart';
@@ -89,6 +90,63 @@ void main() {
       );
       await pairDevices(a, b);
       expect(b.sync.pool!.poolId, a.sync.pool!.poolId);
+    });
+
+    test('an offer that uses no server contacts none, and a member joins '
+        'over its endpoints', () async {
+      var calls = 0;
+      final counted = Env(
+        Uri.parse('https://sync.test'),
+        MockClient((_) async {
+          calls++;
+          throw const SocketException('no route to host');
+        }),
+      );
+      final a = await TestDevice.create(env, 'A', deviceFolder: _peerFolder());
+      await a.sync.createPool(routes: const [PoolRoute.peers()]);
+      final b = await TestDevice.create(
+        counted,
+        'B',
+        deviceFolder: _peerFolder(),
+        peerHosts: const ['127.0.0.1'],
+      );
+
+      final offer = await b.sync.openOffer(
+        adapter: b.adapter,
+        viaServer: false,
+      );
+      final approval = await a.sync.approveOffer(
+        await a.sync.readOffer(offer.qrText),
+      );
+      final (welcome, digits) = await admitOffer(
+        a.sync,
+        approval,
+        b.sync,
+        offer,
+      );
+      expect(calls, 0, reason: 'nothing went to the server');
+      await b.sync.acceptWelcome(welcome!, digits: digits, adapter: b.adapter);
+      expect(b.sync.pool!.poolId, a.sync.pool!.poolId);
+
+      // The same device's default offer does try the server.
+      final c = await TestDevice.create(
+        counted,
+        'C',
+        deviceFolder: _peerFolder(),
+        peerHosts: const ['127.0.0.1'],
+      );
+      final posted = await c.sync.openOffer(adapter: c.adapter);
+      expect(calls, greaterThan(0));
+      await c.sync.cancelOffer(posted);
+    });
+
+    test('an offer that uses no server and has no address to listen on is '
+        'refused as unreachable', () async {
+      final b = await TestDevice.create(env, 'B', deviceFolder: _peerFolder());
+      await expectLater(
+        b.sync.openOffer(adapter: b.adapter, viaServer: false),
+        throwsA(isA<DeviceUnreachableException>()),
+      );
     });
   });
 

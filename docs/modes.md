@@ -555,7 +555,8 @@ member takes the route the pool uses (see [integration.md](integration.md#3-new-
 
 The member answers on the first route that gives it a hello. Its answer fixes the route, and the other
 routes close. A route that fails is left out, so an unreachable server still leaves the other routes
-running. `openOffer` throws the server's error only when no route works.
+running. `openOffer` throws the server's error only when no route works. With `viaServer: false` the
+offer skips the server mailbox and the address post, and the QR names no server.
 
 The pairing code is the same on every route. The QR carries the 256-bit offer secret. The hello and the
 welcome are sealed under keys derived from it, the welcome also under a fresh KEM encapsulation, and the
@@ -706,7 +707,9 @@ The owner's delete entry (chain kind 12) goes in one segment, which stays in the
 other file is removed. A device that reads the tombstone forgets the pool and throws `DeviceRemovedException`;
 the app decides whether to wipe, as after a removal. A route with the tombstone plus some files reads as deleted.
 A route with no feed left, while a device's archive holds one, is refused as `emptied`: nothing is wiped, and it
-is not a rollback. The tombstone is what lets deletion stand without emptying the route.
+is not a rollback. The tombstone is what lets deletion stand without emptying the route. `deletePool` first
+checks that every route is reachable and fails, writing nothing, when one is not: a route without the
+tombstone would keep the pool for the members that read it alone.
 
 ## Leaving a pool
 
@@ -714,6 +717,7 @@ The owner leaves by transferring ownership first. The last device may leave; `de
 with it. A device that leaves writes its tombstone, its remove entry and a cut naming that same segment in one
 segment. Its records stay counted for later readers, as after a removal. `leavePool` fails, and keeps the pool,
 when the removal reaches no route. A server that already refuses the device after its removal counts as done.
+A route that is down then gets the removal from a member that reaches it, since catch-up pushes every feed.
 
 ## For third-party apps
 
