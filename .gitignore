@@ -25,3 +25,9 @@ server/root.crt
 
 # The server is an application: pin its dependency tree for reproducible builds and audits.
 !Cargo.lock
+
+# Fuzzing
+server/fuzz/target/
+server/fuzz/corpus/
+server/fuzz/artifacts/
+server/fuzz/coverage/

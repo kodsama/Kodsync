@@ -82,3 +82,15 @@ malformed input. Its layout and how to run it are in
 It does not cover timing side channels (tested by reading the code, not by
 measurement), TLS and the reverse proxy in `server/proxy/default.conf.template`, the Dart client, or
 denial of service that needs more traffic than one test process can send.
+
+## Fuzzing
+
+`server/fuzz` holds cargo-fuzz targets for the bytes the server parses from any device: feed
+segments, chain entries with their payloads, and base64url fields. CI runs each for a minute on
+every pull request and push to `main`, and keeps an input that panics as an artifact. To run one
+longer, with a nightly Rust and `cargo install cargo-fuzz`:
+
+```sh
+cd server
+cargo +nightly fuzz run segment -- -max_total_time=600
+```

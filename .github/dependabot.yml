@@ -28,6 +28,13 @@ updates:
             "sha2",
             "hmac",
           ]
+  # The fuzz crate builds the server with its own lockfile.
+  - package-ecosystem: cargo
+    directory: /server/fuzz
+    schedule: { interval: weekly }
+    groups:
+      fuzz:
+        patterns: ["*"]
   - package-ecosystem: pub
     directory: /kodsync
     schedule: { interval: weekly }

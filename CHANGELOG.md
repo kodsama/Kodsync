@@ -22,6 +22,10 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
   that route alone never learned of it. It now fails, writing nothing, until every route is
   reachable.
 
+### Server
+
+- Fuzz targets for feed segments, chain entries and base64url fields, run in CI.
+
 ## 1.2.0 - 2026-12-19
 
 Pools sync over routes: a server, a shared folder, or the devices. Protocol 2, API `/v1/`. Hosted

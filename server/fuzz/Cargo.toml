@@ -1,0 +1,38 @@
+[package]
+name = "kodsync-server-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+base64 = "0.23.1"
+libfuzzer-sys = "0.4"
+kodsync-server = { path = ".." }
+
+# Its own workspace, so the server's builds, lints and audits never pull in the nightly-only fuzzer.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "segment"
+path = "fuzz_targets/segment.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chain_entry"
+path = "fuzz_targets/chain_entry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire"
+path = "fuzz_targets/wire.rs"
+test = false
+doc = false
+bench = false
