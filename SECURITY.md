@@ -37,7 +37,9 @@ attaches the image archive (`kodsync-server-<tag>.tar.gz`), an SBOM of the Rust 
 `SHA512SUMS` lists the SHA-512 of each release file. `SHA512SUMS.sig` is its ML-DSA-87
 signature (FIPS 204). The release workflow checks the signature against
 `.github/release-signing.pub.pem` before it publishes. It fails if the key is missing or
-does not match, so no unsigned release goes out.
+does not match, so no unsigned release goes out. It first runs CI on the tag and publishes
+only when that run passes on the tagged commit. The image and SBOM are built in a separate
+job, so the third-party build tools never run where the signing key is.
 
 The maintainer makes the key pair once, with OpenSSL 3.5 or later. Check with
 `openssl version`. macOS's own `openssl` is too old; use Homebrew's `openssl@4`.

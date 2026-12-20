@@ -1,6 +1,11 @@
 name: OpenSSL
 description: Builds OpenSSL 4.1.1 from its checked release tarball, cached by version, and exports KODSYNC_OPENSSL_DIR and OPENSSL_BIN.
 
+inputs:
+  cache:
+    description: Restore and save the build through the Actions cache. "false" always builds fresh.
+    default: "true"
+
 # The Dart package loads libssl and libcrypto through dart:ffi and is built and tested
 # against the newest OpenSSL release; the release job signs with its openssl binary.
 # The ubuntu-latest image ships 3.0, so build from source.
@@ -10,6 +15,7 @@ runs:
   using: composite
   steps:
     - id: cache
+      if: inputs.cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/openssl-4.1.1

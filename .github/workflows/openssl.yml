@@ -125,6 +125,6 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           (cd upload && sha256sum -- * > SHA256SUMS)
           curl --fail --silent --show-error --location --output upload/OPENSSL-LICENSE.txt \
-            https://raw.githubusercontent.com/openssl/openssl/openssl-4.1.1/LICENSE.txt
+            "https://raw.githubusercontent.com/openssl/openssl/${release%-*}/LICENSE.txt"
           gh release create "$release" upload/* --title "OpenSSL for kodsync ($release)" \
             --notes "OpenSSL built unmodified from its release tarball by tool/openssl/build.sh, one library per target, for the kodsync build hook. OpenSSL is under the Apache License 2.0 (OPENSSL-LICENSE.txt)."

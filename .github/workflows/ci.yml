@@ -4,7 +4,7 @@ name: CI
 # Advisories appear without any change here, so the deny job also runs weekly.
 
 # Branches get CI through their pull request; pushes to every branch would run it twice.
-# The release workflow starts CI on a tag whose commit never had a run.
+# The release workflow starts a run on each release tag through workflow_dispatch.
 on:
   push:
     branches: [main]
@@ -48,13 +48,9 @@ jobs:
       - run: cargo test --locked
 
   pentest:
-    name: "Server: API pentest (${{ matrix.backend }})"
+    # The server job's cargo test already runs these binaries on SQLite.
+    name: "Server: API pentest (postgres)"
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # The server job's cargo test already runs these binaries on SQLite.
-        backend: [postgres]
     services:
       postgres:
         image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
@@ -71,7 +67,7 @@ jobs:
       run:
         working-directory: server
     env:
-      KODSYNC_TEST_BACKEND: ${{ matrix.backend }}
+      KODSYNC_TEST_BACKEND: postgres
       KODSYNC_TEST_POSTGRES_URL: postgres://postgres:kodsync-test@127.0.0.1:5432/postgres
       # A run's own number seeds the property tests, so each run explores other
       # inputs; a failure prints the seed that replays it.
