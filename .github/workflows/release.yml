@@ -4,8 +4,8 @@ name: Release
 # SBOM, SHA-512 checksums and an ML-DSA-87 signature of those checksums. The image
 # is saved as an archive, not pushed to a registry. The signing key is the
 # RELEASE_SIGNING_KEY secret; SECURITY.md, "Release signing", says how to set it.
-# The release needs a successful CI run on the tagged commit. It waits for one, and
-# starts CI on the tag when the commit never had a run (a tag behind main's head).
+# The release needs a successful CI run on the tagged commit. The gate job waits for one,
+# and starts CI on the tag when no run on the commit can still pass.
 
 on:
   push:
@@ -14,41 +14,20 @@ on:
 permissions:
   contents: read
 
+# A named bash shell runs with pipefail, so a failing `docker save` cannot publish a cut image.
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  release:
+  gate:
+    # Only this job may start workflows; the job holding the signing key cannot.
     runs-on: ubuntu-latest
+    timeout-minutes: 130
     permissions:
-      contents: write
+      contents: read
       actions: write
     steps:
-      - name: Require a passing CI run on this commit
-        # A tag pushed with its commit races CI, so wait for the run instead of failing.
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        timeout-minutes: 120
-        run: |
-          set -euo pipefail
-          dispatched=false
-          for attempt in $(seq 1 120); do
-            runs=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --json status,conclusion)
-            if [ "$(jq '[.[] | select(.conclusion == "success")] | length' <<<"$runs")" -gt 0 ]; then
-              exit 0
-            fi
-            if [ "$(jq length <<<"$runs")" -eq 0 ]; then
-              # The push to main starts CI within seconds; only a commit behind main's head has no run.
-              if [ "$attempt" -ge 3 ] && [ "$dispatched" = false ]; then
-                gh workflow run ci.yml --ref "$GITHUB_REF_NAME"
-                dispatched=true
-              fi
-            elif [ "$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")" -eq 0 ]; then
-              echo "::error title=CI::CI failed on $GITHUB_SHA. Nothing was published. Fix CI, then re-run this job." >&2
-              exit 1
-            fi
-            sleep 60
-          done
-          echo "::error title=CI::No successful CI run on $GITHUB_SHA after two hours. Nothing was published." >&2
-          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -66,6 +45,54 @@ jobs:
               exit 1
             fi
           done
+      - name: Wait for a passing CI run on this commit
+        # A tag pushed with its commit races CI, and a later push to main cancels CI on this
+        # commit (ci.yml's concurrency). A commit behind main's head never gets a push run.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 7200))
+          dispatched_after=""
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            # A failed API call is retried on the next round, not fatal.
+            if runs=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --json databaseId,status,conclusion); then
+              if jq -e 'any(.[]; .conclusion == "success")' <<<"$runs" >/dev/null; then
+                exit 0
+              fi
+              if ! jq -e 'any(.[]; .status != "completed")' <<<"$runs" >/dev/null; then
+                if jq -e 'any(.[]; .conclusion != "cancelled")' <<<"$runs" >/dev/null; then
+                  echo "::error title=CI::CI failed on $GITHUB_SHA. Nothing was published." >&2
+                  exit 1
+                fi
+                # Run ids grow, so a run newer than the dispatch is the one it started.
+                newest=$(jq '[.[].databaseId] | max // 0' <<<"$runs")
+                if [ -n "$dispatched_after" ]; then
+                  if [ "$newest" -gt "$dispatched_after" ]; then
+                    echo "::error title=CI::CI on $GITHUB_REF_NAME was cancelled. Nothing was published." >&2
+                    exit 1
+                  fi
+                elif [ "$newest" -gt 0 ] || [ "$SECONDS" -ge 180 ]; then
+                  gh workflow run ci.yml --ref "$GITHUB_REF_NAME"
+                  dispatched_after=$newest
+                fi
+              fi
+            fi
+            sleep 60
+          done
+          echo "::error title=CI::No successful CI run on $GITHUB_SHA after two hours. Nothing was published." >&2
+          exit 1
+
+  release:
+    needs: gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-cyclonedx@0.5.10
@@ -129,15 +156,25 @@ jobs:
             -rawin -in release/SHA512SUMS -sigfile release/SHA512SUMS.sig
           cat release/SHA512SUMS
       - name: Publish the release
-        # GitHub marks the newest release Latest; a patch to an older line must not take it.
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          highest=$(gh api "repos/$GH_REPO/git/matching-refs/tags/v" --paginate --jq '.[].ref' \
-            | sed 's|^refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          # The files were built from GITHUB_SHA; a tag moved while the gate waited names other code.
+          tagged=$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error title=Tag::$TAG now names $tagged, not $GITHUB_SHA. Nothing was published." >&2
+            exit 1
+          fi
+          # GitHub marks the newest release Latest; a patch to an older line must not take it.
+          # Published releases, not tags, decide: a tag whose release failed holds nothing.
           latest=false
-          if [ "$TAG" = "$highest" ]; then latest=true; fi
+          if grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$TAG"; then
+            highest=$({ echo "$TAG"; gh release list --limit 1000 --json tagName,isDraft,isPrerelease \
+              --jq '.[] | select((.isDraft or .isPrerelease) | not) | .tagName'; } \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+            if [ "$highest" = "$TAG" ]; then latest=true; fi
+          fi
           gh release create "$TAG" --verify-tag --generate-notes --latest="$latest" release/*

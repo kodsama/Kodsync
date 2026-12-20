@@ -3,8 +3,8 @@ name: CI
 # The server, the Dart package, the two against each other, and the image.
 # Advisories appear without any change here, so the deny job also runs weekly.
 
-# Branches get CI through their pull request; pushes to every branch would spend the private
-# repository's limited Actions minutes twice.
+# Branches get CI through their pull request; pushes to every branch would run it twice.
+# The release workflow starts CI on a tag whose commit never had a run.
 on:
   push:
     branches: [main]
