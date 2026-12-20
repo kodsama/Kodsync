@@ -104,14 +104,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Fetch the build
-        # Outside the checkout, so no file in the artifact can stand in for a checked-out one.
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          gh run download "$GITHUB_RUN_ID" --name release --dir "$RUNNER_TEMP/release"
-          (cd "$RUNNER_TEMP/release" && sha512sum --check --quiet SHA512SUMS)
+      # This run's own build, outside the checkout, so no file in it can stand in for a
+      # checked-out one.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - name: Check the build
+        run: (cd "$RUNNER_TEMP/release" && sha512sum --check --quiet SHA512SUMS)
       # Built fresh here, not restored from the cache: this binary receives the release key.
       - uses: ./.github/actions/openssl
         with:
