@@ -4,7 +4,8 @@ name: Release
 # SBOM, SHA-512 checksums and an ML-DSA-87 signature of those checksums. The image
 # is saved as an archive, not pushed to a registry. The signing key is the
 # RELEASE_SIGNING_KEY secret; SECURITY.md, "Release signing", says how to set it.
-# The release needs a successful CI run on the tagged commit.
+# The release needs a successful CI run on the tagged commit. It waits for one, and
+# starts CI on the tag when the commit never had a run (a tag behind main's head).
 
 on:
   push:
@@ -18,18 +19,36 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: read
+      actions: write
     steps:
       - name: Require a passing CI run on this commit
+        # A tag pushed with its commit races CI, so wait for the run instead of failing.
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+        timeout-minutes: 120
         run: |
-          passed=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
-          if [ "$passed" -eq 0 ]; then
-            echo "::error title=CI::No successful CI run on $GITHUB_SHA. Nothing was published. Wait for CI on the commit, then re-run this job." >&2
-            exit 1
-          fi
+          set -euo pipefail
+          dispatched=false
+          for attempt in $(seq 1 120); do
+            runs=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --json status,conclusion)
+            if [ "$(jq '[.[] | select(.conclusion == "success")] | length' <<<"$runs")" -gt 0 ]; then
+              exit 0
+            fi
+            if [ "$(jq length <<<"$runs")" -eq 0 ]; then
+              # The push to main starts CI within seconds; only a commit behind main's head has no run.
+              if [ "$attempt" -ge 3 ] && [ "$dispatched" = false ]; then
+                gh workflow run ci.yml --ref "$GITHUB_REF_NAME"
+                dispatched=true
+              fi
+            elif [ "$(jq '[.[] | select(.status != "completed")] | length' <<<"$runs")" -eq 0 ]; then
+              echo "::error title=CI::CI failed on $GITHUB_SHA. Nothing was published. Fix CI, then re-run this job." >&2
+              exit 1
+            fi
+            sleep 60
+          done
+          echo "::error title=CI::No successful CI run on $GITHUB_SHA after two hours. Nothing was published." >&2
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -110,7 +129,15 @@ jobs:
             -rawin -in release/SHA512SUMS -sigfile release/SHA512SUMS.sig
           cat release/SHA512SUMS
       - name: Publish the release
+        # GitHub marks the newest release Latest; a patch to an older line must not take it.
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --verify-tag --generate-notes release/*
+        run: |
+          set -euo pipefail
+          highest=$(gh api "repos/$GH_REPO/git/matching-refs/tags/v" --paginate --jq '.[].ref' \
+            | sed 's|^refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          latest=false
+          if [ "$TAG" = "$highest" ]; then latest=true; fi
+          gh release create "$TAG" --verify-tag --generate-notes --latest="$latest" release/*
