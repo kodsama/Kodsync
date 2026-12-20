@@ -5,8 +5,9 @@ ship before the details are public.
 
 ## Reporting
 
-Use GitHub's private vulnerability reporting: the repository's Security tab, then "Report a
-vulnerability". Do not open a public issue, pull request or discussion about it.
+Use GitHub's private vulnerability reporting:
+<https://github.com/kodsama/Kodsync/security/advisories/new> (the repository's Security tab, then
+"Report a vulnerability"). Do not open a public issue, pull request or discussion about it.
 
 Include what you found, how to reproduce it, and what an attacker gains. A proof of concept
 helps. You will get an answer within seven days, and credit in the release notes if you want it.

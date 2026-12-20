@@ -105,12 +105,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Fetch the build
+        # Outside the checkout, so no file in the artifact can stand in for a checked-out one.
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh run download "$GITHUB_RUN_ID" --name release --dir release
-          (cd release && sha512sum --check --quiet SHA512SUMS)
+          gh run download "$GITHUB_RUN_ID" --name release --dir "$RUNNER_TEMP/release"
+          (cd "$RUNNER_TEMP/release" && sha512sum --check --quiet SHA512SUMS)
       # Built fresh here, not restored from the cache: this binary receives the release key.
       - uses: ./.github/actions/openssl
         with:
@@ -132,11 +133,12 @@ jobs:
             exit 1
           fi
           export LD_LIBRARY_PATH="$KODSYNC_OPENSSL_DIR"
+          sums="$RUNNER_TEMP/release/SHA512SUMS"
           "$OPENSSL_BIN" pkeyutl -sign -inkey <(printf '%s\n' "$RELEASE_SIGNING_KEY") \
-            -rawin -in release/SHA512SUMS -out release/SHA512SUMS.sig
+            -rawin -in "$sums" -out "$sums.sig"
           "$OPENSSL_BIN" pkeyutl -verify -pubin -inkey "$public_key" \
-            -rawin -in release/SHA512SUMS -sigfile release/SHA512SUMS.sig
-          cat release/SHA512SUMS
+            -rawin -in "$sums" -sigfile "$sums.sig"
+          cat "$sums"
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -157,4 +159,4 @@ jobs:
             | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/' | sort -V | tail -n 1)
           latest=false
           if [ "$highest" = "$TAG" ]; then latest=true; fi
-          gh release create "$TAG" --verify-tag --generate-notes --latest="$latest" release/*
+          gh release create "$TAG" --verify-tag --generate-notes --latest="$latest" "$RUNNER_TEMP"/release/*
