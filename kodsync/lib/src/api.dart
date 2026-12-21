@@ -194,8 +194,8 @@ class EpochBlob {
   final Uint8List blob;
 }
 
-/// A recovery the server holds open. The times are the server's clock:
-/// [completesAt] is when the device may complete, not a client estimate.
+/// An open recovery. The times are the route's clock: [completesAt] is when
+/// the device may complete, not a client estimate.
 class RecoveryAttempt {
   const RecoveryAttempt({
     required this.deviceId,
@@ -209,11 +209,12 @@ class RecoveryAttempt {
   /// owns.
   final String deviceId;
 
-  /// The app and version that device reported.
-  final String client;
+  /// The app and version that device reported. Null on a member: the
+  /// recovery entry it reads does not name them.
+  final String? client;
 
-  /// The platform that device reported.
-  final String platform;
+  /// The platform that device reported, null on a member as [client] is.
+  final String? platform;
 
   /// When the recovery started, in UTC.
   final DateTime startedAt;

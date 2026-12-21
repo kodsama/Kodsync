@@ -120,6 +120,7 @@ class TestDevice {
     OpenFolder? openFolder,
     List<Map<String, Object?>> joinFolders = const [],
     List<String> peerHosts = const [],
+    LocalDiscovery? localDiscovery,
   }) async {
     final store = secrets ?? MemorySecretStore();
     // Every pool keeps a replica on the device.
@@ -144,6 +145,7 @@ class TestDevice {
       deviceFolder: replica,
       openFolder: openFolder,
       joinFolders: joinFolders,
+      localDiscovery: localDiscovery,
       // No address by default, so a hosted test opens no listener; a direct
       // join names loopback.
       peerHosts: () async => peerHosts,

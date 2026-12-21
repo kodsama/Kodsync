@@ -45,8 +45,9 @@ Peer devices sync over TLS 1.3 by direct dial, by a hole punch through NAT, or t
 that sees only TLS. Members remember each other's last addresses, so two members that know each
 other sync with no server. A new device finds its own network addresses and puts them in its QR
 code, so adding a device on one network needs no server either, and a server that is down does
-not stop it. There is no other local-network discovery: a member finds another through the
-rendezvous or an address it remembers. [modes.md](docs/modes.md) has the details.
+not stop it. An app that passes a `LocalDiscovery` over its platform's DNS-SD also lets devices
+on one network find each other there. Otherwise a member finds another through the rendezvous or
+an address it remembers. [modes.md](docs/modes.md) has the details.
 
 ## How it works
 
@@ -123,7 +124,7 @@ flowchart TB
        git:
          url: https://github.com/kodsama/Kodsync.git
          path: kodsync
-         ref: v1.2.0
+         ref: v1.3.0
    ```
 
    OpenSSL comes with it: a build hook bundles a prebuilt OpenSSL 4.1.1 for the target, checked

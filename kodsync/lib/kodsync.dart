@@ -8,6 +8,7 @@ export 'src/config.dart'
     show SecretStore, SyncConfig, kLibraryVersion, kProtocolVersion;
 export 'src/errors.dart';
 export 'src/events.dart' show PoolChange, PoolChangeKind;
+export 'src/local_discovery.dart' show LocalDiscovery;
 export 'src/folder_store.dart'
     show
         FolderLimitException,

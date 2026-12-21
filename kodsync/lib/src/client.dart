@@ -27,6 +27,7 @@ import 'feed_epochs.dart';
 import 'feed_state.dart';
 import 'feed_writer.dart';
 import 'kit.dart';
+import 'local_discovery.dart';
 import 'folder_clock.dart';
 import 'folder_store.dart';
 import 'folder_pairing.dart';
@@ -260,6 +261,11 @@ class Kodsync {
   /// port and raises no local network prompt, and its QR code names no
   /// address.
   ///
+  /// [localDiscovery] advertises and finds this app's devices on the local
+  /// network, so a new device and the members of a pool with a peers route
+  /// meet there with no server. Without it they meet through the QR code's
+  /// addresses, the server's rendezvous and the addresses they remember.
+  ///
   /// [clock] is the time source and [sleep] the pause between retries.
   /// [random] and [peerHosts] are for tests only: production draws from the
   /// OS and finds this device's addresses itself.
@@ -276,6 +282,7 @@ class Kodsync {
     this._joinFolders = const [],
     this._legacyFolder,
     this._directJoin = true,
+    this._localDiscovery,
     DateTime Function()? clock,
     // A test listens on loopback only, where production finds the device's
     // network addresses and listens on all of them.
@@ -315,6 +322,7 @@ class Kodsync {
   final List<Map<String, Object?>> _joinFolders;
   final Map<String, Object?>? _legacyFolder;
   final bool _directJoin;
+  final LocalDiscovery? _localDiscovery;
   final Future<List<String>> Function()? _peerHosts;
 
   /// Keys a rotation made but may not have finished installing. A crash
@@ -1160,12 +1168,48 @@ class Kodsync {
     final p = _requirePool;
     route = _resolveRoute(route);
     if (p.routes.contains(route)) return;
+    await _changeRoutes(p, [...p.routes, route], route);
+  });
+
+  /// Puts [to] in the place of [from], as when the pool's server moved to a
+  /// new address. [to] is set up as [addRoute] sets up a route, and a server
+  /// that cannot be reached throws before anything changes; [from] need not
+  /// answer. Members learn the move through the pool's other routes. One
+  /// that reached the pool only through [from] makes the same move itself.
+  Future<void> moveRoute(PoolRoute from, PoolRoute to) => _exclusive(() async {
+    final p = _requirePool;
+    from = _resolveRoute(from);
+    to = _resolveRoute(to);
+    if (!p.routes.contains(from)) {
+      throw ArgumentError.value(from, 'from', 'not a route of this pool');
+    }
+    if (from == to) return;
+    await _changeRoutes(
+      p,
+      [
+        for (final r in p.routes)
+          if (r == from) to else if (r != to) r,
+      ],
+      to,
+      drop: [from],
+    );
+  });
+
+  /// Lists [next] as the pool's routes and drops [drop]. [added] is set up
+  /// first: a folder the person names must open now, and a server must take
+  /// the pool, so a route that cannot be set up changes nothing. Every route
+  /// then gets the pool's files from this device's replica.
+  Future<void> _changeRoutes(
+    _Pool p,
+    List<PoolRoute> next,
+    PoolRoute added, {
+    List<PoolRoute> drop = const [],
+  }) async {
     // A folder the person adds now must open now; one the pool already lists
     // and this app cannot open is merely skipped when the pool opens.
-    if (route case FolderPoolRoute(:final descriptor)) {
+    if (added case FolderPoolRoute(:final descriptor)) {
       await _openSharedFolder(descriptor);
     }
-    final next = [...p.routes, route];
     final folder = await _poolFolder(
       p.keys.poolId,
       next,
@@ -1173,16 +1217,18 @@ class Kodsync {
       folderArchive: p.folderArchive,
       standIns: p.standIns,
     );
-    if (route case ServerPoolRoute(:final origin?)) {
+    if (added case ServerPoolRoute(:final origin?)) {
       await _registerOn(origin, p);
     }
-    await _writeRoutes(next);
+    // The record goes out on the new routes: a route being replaced may be
+    // the one that answers no more.
+    _folder = folder;
+    await _writeRoutes(next, drop: drop);
     p.routes = next;
     await _persistPool();
-    _folder = folder;
     final store = folder.store;
     if (store is PoolStore) await store.catchUp(strict: true, self: _dev.id);
-  });
+  }
 
   /// Makes the pool known to a server added as a route. The chain entries
   /// show the server that this device is a member and who else may write.
@@ -1494,6 +1540,7 @@ class Kodsync {
     final d = _descriptor;
     return MemberRecord(
       name: d.name,
+      platform: d.platform,
       client: d.client,
       library: d.library,
       protocolMin: d.protocolMin,

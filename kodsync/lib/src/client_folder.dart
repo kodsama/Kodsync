@@ -773,7 +773,7 @@ extension _FolderPools on Kodsync {
     return MemberView(
       id: id,
       name: m.active ? record?.name : null,
-      platform: '',
+      platform: record?.platform ?? '',
       client: record?.client ?? '',
       library: record?.library ?? '',
       protocolMin: record?.protocolMin ?? 0,
@@ -803,8 +803,9 @@ extension _FolderPools on Kodsync {
     final startedAt = DateTime.fromMillisecondsSinceEpoch(startedMs);
     return RecoveryAttempt(
       deviceId: pending.id,
-      client: _members[pending.id]?.client ?? '',
-      platform: '',
+      // The recover-start entry names only the device and its keys.
+      client: null,
+      platform: null,
       startedAt: startedAt,
       completesAt: startedAt.add(kRecoveryMinWait),
     );
@@ -1051,6 +1052,7 @@ extension _FolderPools on Kodsync {
         _json(
           MemberRecord(
             name: hello.device.name,
+            platform: hello.device.platform,
             client: hello.device.client,
             library: hello.device.library,
             protocolMin: hello.device.protocolMin,

@@ -108,6 +108,7 @@ bool isValidDeviceId(String id) {
 class MemberRecord {
   const MemberRecord({
     required this.name,
+    required this.platform,
     required this.client,
     required this.library,
     required this.protocolMin,
@@ -121,6 +122,8 @@ class MemberRecord {
     }
     return MemberRecord(
       name: _str(j, 'name'),
+      // Records written before 1.3.0 name no platform.
+      platform: j['platform'] is String ? j['platform']! as String : '',
       client: _str(j, 'client'),
       library: _str(j, 'library'),
       protocolMin: p[0] as int,
@@ -129,6 +132,7 @@ class MemberRecord {
   }
 
   final String name;
+  final String platform;
   final String client;
   final String library;
   final int protocolMin;
@@ -136,6 +140,7 @@ class MemberRecord {
 
   Map<String, Object?> toJson() => {
     'name': name,
+    'platform': platform,
     'client': client,
     'library': library,
     'protocols': [protocolMin, protocolMax],

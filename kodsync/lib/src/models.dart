@@ -368,7 +368,8 @@ class MemberView {
   /// From the sealed member record; null while the device is not verified.
   final String? name;
 
-  /// For example `android`, as the device reported it.
+  /// For example `android`, as the device reported it in its member record.
+  /// Empty for a device whose library predates 1.3.0.
   final String platform;
 
   /// The app and version on the device, as it reported them.

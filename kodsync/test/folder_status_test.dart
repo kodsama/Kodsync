@@ -170,6 +170,12 @@ void main() {
       () async {
         final g = await folderGroup(2);
         expect((await g.owner.status()).recoveryAttempt, isNull);
+        await g.syncAll();
+        expect(
+          (await g.owner.status()).members.map((m) => m.platform).toSet(),
+          {'test'},
+          reason: 'every member record names its platform',
+        );
         final recoverer = _liveDevice('recoverer', 77, g.folder);
         await recoverer.open();
         await recoverer.recover(
@@ -180,6 +186,8 @@ void main() {
         final attempt = (await g.owner.status()).recoveryAttempt;
         expect(attempt, isNotNull);
         expect(attempt!.deviceId, recoverer.device.id);
+        expect(attempt.platform, isNull, reason: 'a member cannot know it');
+        expect(attempt.client, isNull);
         expect(attempt.completesAt.isAfter(attempt.startedAt), isTrue);
       },
     );

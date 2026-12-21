@@ -101,4 +101,41 @@ void main() {
     await b.joinThrough(a);
     expect(files(old), hasLength(before + 1), reason: 'the removal segment');
   });
+
+  test('a server that moved is re-pointed, and a member that reached the '
+      'pool only through it makes the same move', () async {
+    final a = await serverPool('A');
+    final b = await TestDevice.create(env, 'B');
+    await b.joinThrough(a);
+    final old = PoolRoute.server(Uri.parse('https://sync.test'));
+    final moved = PoolRoute.server(Uri.parse('https://moved.test'));
+    // The old address answers no more; the same server answers at the new one.
+    fake.intercept = (r) =>
+        r.url.host == 'sync.test' ? throw const SocketException('moved') : null;
+
+    await a.sync.moveRoute(old, moved);
+    expect(a.sync.pool!.routes, [moved]);
+    a.adapter.put('notes', 'n2', 'after the move', modifiedMs: 2);
+    await a.sync.sync(a.adapter);
+
+    await b.sync.moveRoute(old, moved);
+    await b.sync.sync(b.adapter);
+    expect(b.adapter.text('notes', 'n2'), 'after the move');
+    expect(b.sync.pool!.routes, [moved]);
+  });
+
+  test('a move to a server that cannot be reached changes nothing', () async {
+    final a = await serverPool('A');
+    final old = PoolRoute.server(Uri.parse('https://sync.test'));
+    fake.intercept = (r) => r.url.host == 'gone.test'
+        ? throw const SocketException('unreachable')
+        : null;
+    await expectLater(
+      a.sync.moveRoute(old, PoolRoute.server(Uri.parse('https://gone.test'))),
+      throwsA(anything),
+    );
+    expect(a.sync.pool!.routes, [old]);
+    a.adapter.put('notes', 'n2', 'still on the old server', modifiedMs: 2);
+    await a.sync.sync(a.adapter);
+  });
 }

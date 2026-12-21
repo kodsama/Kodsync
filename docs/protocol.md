@@ -12,7 +12,7 @@ Three version numbers exist. They move independently.
 | --- | --- | --- | --- |
 | API | URL path `/v1/` | 1 | an HTTP route or JSON field breaks. Additive changes stay in v1. |
 | Protocol | `pool.protocol`, every envelope's first byte, `kProtocolVersion` | 2 | anything a device must understand to read another device's bytes: keys, envelopes, offers, wraps. |
-| Library | `kodsync` semver, `client` and `library` strings | 1.2.0 | every release. A library supports a closed range of protocols. |
+| Library | `kodsync` semver, `client` and `library` strings | 1.3.0 | every release. A library supports a closed range of protocols. |
 
 A pool reaches its devices through routes: a Kodsync server, shared folders and peers. The route
 model is in [modes.md](modes.md). The server route is a blind file store; its API is in
@@ -449,12 +449,14 @@ the device id. Only a holder of a pool key can write one, so the server cannot a
 devices will trust. Body (JSON, UTF-8):
 
 ```json
-{"name": "Pixel Watch", "client": "notes/2.3.1", "library": "1.2.0", "protocols": [2, 2]}
+{"name": "Pixel Watch", "platform": "wear", "client": "notes/2.3.1", "library": "1.3.0", "protocols": [2, 2]}
 ```
 
 - The pool creator writes its own at creation. The approving member writes the new device's after
   it posts the welcome. A device joining by recovery writes its own. The device id is the record's
   id, and the keys are read from the chain, not the record.
+- `platform` is the platform the device states, as in its `SyncConfig`. Records written before
+  1.3.0 have none, and readers take it as empty.
 - `protocols` is `[min, max]`: the protocol range the device speaks. Every client publishes it,
   and a status view shows it for each member.
 - A device rewrites its own record when its name, `client`, `library` or `protocols` change.
@@ -833,7 +835,7 @@ drop an epoch key on another device's word: 1.2 has no epoch acknowledgement or 
 ## Versioning rules
 
 - The pool has one protocol. Writers write it. A reader checks each record's version byte against it.
-- A library supports one protocol, `kProtocolVersion` (2 in 1.2.0), which `kodsync.dart` exports.
+- A library supports one protocol, `kProtocolVersion` (2 in 1.3.0), which `kodsync.dart` exports.
   Its minimum is the same 2, so no older protocol is read yet.
 - A device can join a pool only when the pool's protocol is inside its supported range. The member
   checks before it seals; the new device checks again before it wipes anything.
@@ -855,7 +857,7 @@ For an app's own export before it leaves a pool, or at any time.
 ```
 "KSBK" || u8(2) || u32(len(header)) || header || P3
 header = UTF-8 JSON, readable without a key:
-  {"format": 2, "protocol": 2, "library": "1.2.0", "app": "notes", "client": "notes/2.3.1",
+  {"format": 2, "protocol": 2, "library": "1.3.0", "app": "notes", "client": "notes/2.3.1",
    "schema": 7, "createdAtMs": 0, "pool": null | {"id", "keyword"}, "device": "<deviceId>"}
 plain   = framePadded(u8(flags: bit 0 = deflated) || body)
 context = every byte before the sealed part

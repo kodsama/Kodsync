@@ -197,6 +197,9 @@ class _PeerOffer {
   /// waiting out the offer.
   Object? failure;
 
+  /// The name this offer is advertised under on the local network, if it is.
+  String? localName;
+
   /// Completed when the offer ends, so the wait between posts ends with it
   /// and leaves no timer behind.
   final Completer<void> ended = Completer<void>();
@@ -267,6 +270,10 @@ extension _PeerOffers on Kodsync {
     );
     final peer = _PeerOffer(listener, endpoints, identity);
     _peerOffers[keys.offerId] = peer;
+    peer.localName = await _advertiseLocal(
+      await localOfferName(keys.peerTopic),
+      listener.port,
+    );
     // The QR carries the endpoints, so a member dials them with no server, and
     // the code is shown without waiting for the post. The post helps a member
     // that cannot reach them; a server that is down or runs without
@@ -538,8 +545,6 @@ extension _PeerOffers on Kodsync {
     if (failure != null) throw failure;
   }
 
-  /// Ends a peer offer: stops listening and, when the join is cancelled, removes
-  /// the feed files it wrote.
   /// New device: moves the feed files offer [offerId] received from its
   /// [mailbox] into [store], the device folder of the pool the welcome names.
   Future<void> _movePeerOfferFiles(
@@ -558,10 +563,13 @@ extension _PeerOffers on Kodsync {
     }
   }
 
+  /// Ends a peer offer: stops listening and, when the join is cancelled, removes
+  /// the feed files it wrote.
   Future<void> _endPeerOffer(String offerId, {bool removeFiles = false}) async {
     final peer = _peerOffers.remove(offerId);
     if (peer == null) return;
     peer.ended.complete();
+    await _withdrawLocal(peer.localName);
     if (removeFiles) {
       for (final path in peer.moved) {
         await peer.movedTo!.delete(path);
@@ -571,8 +579,9 @@ extension _PeerOffers on Kodsync {
     await peer.session?.close();
   }
 
-  /// Member: dials the QR's endpoints, then the endpoints the new device
-  /// posted under the offer topic on this pool's [server], and runs the offer
+  /// Member: dials the QR's endpoints, then those the new device advertises on
+  /// the local network, then those it posted under the offer topic on this
+  /// pool's [server], and runs the offer
   /// session on the first that answers. The hello is written into the pool's
   /// folder, where the folder read takes it.
   Future<OfferPreview> _readPeerOffer(
@@ -581,16 +590,25 @@ extension _PeerOffers on Kodsync {
     Uint8List fingerprint,
     Uri server,
   ) async {
+    final tried = [...endpoints];
+    Future<({PeerSession session, String endpoint})?> dialNew(
+      List<String> found,
+    ) {
+      final fresh = [
+        for (final e in found)
+          if (!tried.contains(e)) e,
+      ];
+      tried.addAll(fresh);
+      return _dialFirst(fresh, keys.secret, fingerprint);
+    }
+
     final dialed =
         await _dialFirst(endpoints, keys.secret, fingerprint) ??
-        await _dialFirst(
-          (await _postedOfferEndpoints(
-            keys,
-            server,
-          )).where((e) => !endpoints.contains(e)).toList(),
-          keys.secret,
-          fingerprint,
-        );
+        await dialNew(
+          (await _browseLocal())[await localOfferName(keys.peerTopic)] ??
+              const [],
+        ) ??
+        await dialNew(await _postedOfferEndpoints(keys, server));
     if (dialed == null) throw const DeviceUnreachableException();
     final session = dialed.session;
     try {
@@ -800,8 +818,13 @@ extension _PeerServing on Kodsync {
       final token = Uint8List.fromList(
         List<int>.generate(32, (_) => _random.nextInt(256)),
       );
+      final local = await _advertiseLocal(
+        await localMemberName(await p.keys.rendezvousTopic(), _dev.id),
+        listener.port,
+      );
       final server = PeerServer._(endpoints, listener, (s) {
         if (_peerServer == s) _peerServer = null;
+        unawaited(_withdrawLocal(local));
       }, token);
       _peerServer = server;
       server._subscription = listener.connections.listen((channel) {
@@ -884,14 +907,17 @@ extension _PeerServing on Kodsync {
   }
 
   /// One sync over the peers route: post this device's presence, exchange with up
-  /// to [kPeerDialCap] peers found by the rendezvous or this device's memory,
+  /// to [kPeerDialCap] peers found on the local network, by the rendezvous or
+  /// in this device's memory,
   /// then merge what arrived. The outcome of each exchange
   /// is in the report.
   Future<SyncReport> _syncPeer(SyncAdapter adapter) => _exclusive(() async {
     final server = _peerServer;
-    final round = await exchangePresences([
-      ...?server?.endpoints,
-    ], relay: server?.relayToken);
+    final round = await _withLocalPeers(
+      await exchangePresences([
+        ...?server?.endpoints,
+      ], relay: server?.relayToken),
+    );
     final outcomes = await dialPeers(
       round,
       adapter,
@@ -1648,6 +1674,65 @@ extension _PeerRecoveryPaths on Kodsync {
     throw const KodsyncException(
       'no member has applied the recovery yet; retry later',
       code: 'recovery_waiting',
+    );
+  }
+}
+
+extension _PeerLocal on Kodsync {
+  /// Advertises [port] under [name] on the local network. Returns the name, or
+  /// null when there is no discovery or it failed: the other routes still
+  /// carry the device.
+  Future<String?> _advertiseLocal(String name, int port) async {
+    final discovery = _localDiscovery;
+    if (discovery == null) return null;
+    try {
+      await discovery.advertise(name, port);
+      return name;
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<void> _withdrawLocal(String? name) async {
+    if (name == null) return;
+    try {
+      await _localDiscovery?.withdraw(name);
+    } on Object {
+      // The advert ends with the app anyway.
+    }
+  }
+
+  /// What the local network advertises now, or nothing without discovery or
+  /// when the browse fails.
+  Future<Map<String, List<String>>> _browseLocal() async {
+    final discovery = _localDiscovery;
+    if (discovery == null) return const {};
+    try {
+      return await discovery.browse(kLocalBrowseWait);
+    } on Object {
+      return const {};
+    }
+  }
+
+  /// [round] with the endpoints each active member advertises on the local
+  /// network put first, as a device on the same network answers fastest.
+  Future<PresenceRound> _withLocalPeers(PresenceRound round) async {
+    final seen = await _browseLocal();
+    if (seen.isEmpty) return round;
+    final p = _requirePool;
+    final topic = await p.keys.rendezvousTopic();
+    final peers = {...round.peers};
+    for (final e in p.chain.devices.entries) {
+      if (!e.value.active || e.key == _dev.id) continue;
+      final local = seen[await localMemberName(topic, e.key)];
+      if (local == null) continue;
+      peers[e.key] = {...local, ...?round.peers[e.key]}.toList();
+    }
+    return PresenceRound(
+      observed: round.observed,
+      peers: peers,
+      dropped: round.dropped,
+      relays: round.relays,
     );
   }
 }

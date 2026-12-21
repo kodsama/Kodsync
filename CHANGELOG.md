@@ -4,9 +4,17 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Tags `v*` start the release
 workflow, which publishes the server image, its SBOM and checksums, signed with ML-DSA-87.
 
-## Unreleased
+## 1.3.0 - 2026-12-21
 
 ### Added
+
+- `LocalDiscovery`, passed to the `Kodsync` constructor as `localDiscovery`: the app's DNS-SD
+  advertises a new device's offer and each serving peer, so devices on one network pair and sync
+  with no server. The instance names are tags only the offer or the pool's members can link.
+- `moveRoute(from, to)` re-points a route in one change, for a server that moved to a new address.
+  A server that cannot be reached throws before anything changes.
+- `MemberView.platform` holds the platform each device states in its member record. It was always
+  empty; a device whose library predates 1.3.0 still shows it empty.
 
 - `openOffer(viaServer: false)` and `joinPool(viaServer: false)` open an offer that contacts no
   server: no mailbox post, no address post, and a QR code that names none. A member answers over
@@ -18,6 +26,8 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
   The last active device now deletes the pool on every route, as `deletePool` does.
 - `leavePool` threw, keeping the pool, when one route was down even though another took the
   removal. It now succeeds once a route holds it; a member carries it to the route that was down.
+- `RecoveryAttempt.client` and `.platform` are nullable. A member's view of an open recovery has
+  them null, where they read as empty strings: the recovery entry does not name them.
 - `deletePool` with a route down deleted on the other routes and forgot the pool, so members on
   that route alone never learned of it. It now fails, writing nothing, until every route is
   reachable.

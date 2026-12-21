@@ -594,7 +594,17 @@ addresses, and when. It learns no pool id, and it holds no signing key. The rend
 
 A peer pool runs with no server reachable, and it can be created that way. It has no clock, so its recovery
 completes only with a member's countersign. Its members find each other through the endpoints they remember,
-and through the rendezvous when a server is reachable.
+on the local network when the app passes a `LocalDiscovery`, and through the rendezvous when a server is
+reachable.
+
+### Local network
+
+A DNS-SD advert names the app's service type, a host address and a port, and an instance name that is a
+hash of the offer topic or of the pool's rendezvous topic and the device id. A device on the same network
+learns that some device of the app is listening there. It cannot tell the pool or the device, but a
+member's name stays the same while the pool keeps its naming key, so an observer can tell the same
+device came back. An advert is only an address hint: the session that follows runs the same TLS handshake,
+pinned to the offer's certificate or to a member's key, as any other dial.
 
 Kit recovery is the one path where the joiner holds no chain yet. Its presences sit under a topic and a key
 derived from the kit id, which the chain carries. So any member or reader of the chain can read them or post

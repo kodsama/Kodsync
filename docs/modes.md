@@ -264,8 +264,8 @@ The pool's routes are part of the pool. Each member can read them and change the
 - Route records are records, not chain entries. They merge like other records.
 - The welcome carries the same list in its `routes` field, so a joining device knows the routes
   before it reads the feeds.
-- `addRoute(route)` and `removeRoute(route)` change the list. Every member learns the change at its
-  next sync. A pool keeps at least one route.
+- `addRoute(route)`, `removeRoute(route)` and `moveRoute(from, to)` change the list. Every member
+  learns the change at its next sync through a route it reaches. A pool keeps at least one route.
 - A 1.1 pool has no route records yet. It keeps the route list it has.
 - An app cannot write records into a `_ks.*` collection. The package refuses them with
   `ArgumentError`, on every pool.
@@ -374,9 +374,15 @@ server sees only rendezvous presences and its clock, and, with the relay on, the
 relayed sessions. It holds no pool, chain, record or blob for a peers-only pool. Blobs move between
 members on demand (see Blobs per route).
 
-Each round finds members two ways: the rendezvous and the endpoints the device remembers. None is
-required, and the failure of one does not fail the round. There is no local-network or multicast
-discovery: a device on the same LAN is found only through the rendezvous or a remembered endpoint.
+Each round finds members three ways: the local network, the rendezvous and the endpoints the device
+remembers. None is required, and the failure of one does not fail the round.
+
+- **Local network.** With the constructor's `localDiscovery`, a serving device advertises its port
+  under the instance name `b64u(SHA-512("kodsync-local-member" || topic || deviceId)[0..16])`, where
+  topic is the rendezvous topic below. A round browses for two seconds and matches each active
+  member's name, so only members can tell which device a name stands for. A new device's offer is
+  advertised the same way under `"kodsync-local-offer" || offer topic`. The app's DNS-SD
+  implementation supplies the service type and the host addresses.
 
 - **Rendezvous.** A device posts a presence under an opaque topic derived from the pool key
   (`derive(NK, "rendezvous", [], 32)`, where NK is the pool's naming key; 32 bytes is the server's
@@ -402,9 +408,9 @@ discovery: a device on the same LAN is found only through the rendezvous or a re
   takes a free port when that one is busy. A removed member is not dialed and is dropped from the store
   at the next change.
 - **Round.** A round posts the device's presence, reads the other active members' presences, and dials
-  up to four members (`kPeerDialCap`): first those the rendezvous showed, in device id order, then
-  remembered ones. A member's endpoints are tried in that order too: the presence's, then the
-  remembered. Each dialed peer gets one exchange over its own session. A peer no endpoint reaches, or
+  up to four members (`kPeerDialCap`): first those the local network or the rendezvous showed, in
+  device id order, then remembered ones. A member's endpoints are tried in that order too: the local
+  network's, the presence's, then the remembered. Each dialed peer gets one exchange over its own session. A peer no endpoint reaches, or
   that refuses the handshake, is reported for that peer; the rest of the round still runs. An inbound
   connection is served by one exchange as well. Its TLS handshake has 10 seconds from its first byte
   (`kInboundHandshakeMax`). Once admitted, the exchange has 10 minutes (`kPeerConnectionMax`), counted
@@ -551,7 +557,9 @@ member takes the route the pool uses (see [integration.md](integration.md#3-new-
   its own `offers/` files when its wait runs out.
 - **Direct.** `openOffer` also starts a listener at the device's network addresses, which the QR names,
   unless the constructor's `directJoin` is false. A member that reaches the device directly dials it.
-  See Peers route for the session.
+  With the constructor's `localDiscovery`, the listener is also advertised on the local network
+  under a tag of the offer topic, and a member dials what it finds there after the QR's addresses
+  and before the server's address post. See Peers route for the session.
 
 The member answers on the first route that gives it a hello. Its answer fixes the route, and the other
 routes close. A route that fails is left out, so an unreachable server still leaves the other routes

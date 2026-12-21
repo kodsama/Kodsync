@@ -23,10 +23,10 @@ It listens on `http://127.0.0.1:8080` with pool creation open and a scratch data
 From a release, without building: each tag's GitHub release carries `kodsync-server-<tag>.tar.gz`.
 
 ```sh
-gunzip -c kodsync-server-v1.2.0.tar.gz | docker load
+gunzip -c kodsync-server-v1.3.0.tar.gz | docker load
 docker run -p 127.0.0.1:8080:8080 -v kodsync-data:/data \
   -e KODSYNC_PUBLIC_ORIGIN=https://sync.example.com \
-  kodsync:v1.2.0
+  kodsync:v1.3.0
 ```
 
 The image serves plain HTTP on port 8080. Put a TLS proxy in front of it, as the compose file does, or reach it only from the same host. The command publishes the port on loopback only. Pool creation answers `403 pool_creation_closed` until `KODSYNC_ENTITLEMENT_KEYS` is set, and then answers `403 entitlement_required` to a request without a valid token.
@@ -45,7 +45,7 @@ dependencies:
     git:
       url: https://github.com/kodsama/Kodsync.git
       path: kodsync
-      ref: v1.2.0
+      ref: v1.3.0
 ```
 
 `pubspec.lock` pins the commit. To upgrade, change `ref` to a newer tag and read `CHANGELOG.md`.

@@ -26,6 +26,7 @@ final sync = Kodsync(
   ),
   joinFolders: [/* descriptors of folders this device reaches before it joins */],
   directJoin: true,
+  localDiscovery: AppLocalDiscovery(),       // optional: DNS-SD on the local network
 );
 await sync.open();
 ```
@@ -42,6 +43,7 @@ Every pool keeps a replica on each device. The constructor gives the device the 
 - `openFolder` (needed for shared folders): opens a shared folder from its descriptor, the app's own map that says how to reach it (a WebDAV address and login, a path). `createPool(routes: [PoolRoute.folder(descriptor)])` takes the descriptor. The library keeps it with the pool's keys and calls `openFolder` on every start. The descriptor reaches each new device sealed in its welcome, so nobody types it twice. Without `openFolder`, a pool that lists a folder route throws `FolderRequiredException`.
 - `joinFolders` (optional): descriptors of shared folders this device reaches before it is in any pool, such as the app's iCloud container. A new device writes its offer into each, so a member of a pool kept there finds it with no network path between the two devices.
 - `directJoin` (default `true`): when true, a new device listens for its offer on its network addresses, and the QR code names those addresses. Set it to `false` when the app uses only server routes. Then the app opens no port, raises no local network prompt, and its QR code names no address.
+- `localDiscovery` (optional): a `LocalDiscovery` the app writes over its platform's DNS-SD (Bonjour on Apple, NsdManager on Android, Avahi or `dns-sd` on desktop), under one service type of its own such as `_kodsync-notes._tcp`. It has three calls: `advertise(name, port)`, `withdraw(name)` and `browse(wait)`, which returns the `host:port` list of each instance seen, by instance name. A new device advertises its offer listener, and a device serving a peers pool advertises its server, so devices on one network pair and sync with no server. The names are tags that only the offer's QR code or the pool's keys link to anything: put nothing else in the instance name or the TXT record. Declare the service type and the local network permission where the platform asks (`NSBonjourServices` and `NSLocalNetworkUsageDescription` on iOS and macOS, `CHANGE_WIFI_MULTICAST_STATE` on Android). Without it, devices meet through the QR code's addresses, the server's rendezvous and the addresses they remember.
 
 ### OpenSSL and trust anchors
 
@@ -179,6 +181,7 @@ final kit = await sync.createPool(routes: [
 
 - `addRoute(route)`: every member learns the route at its next sync. The new route gets the pool's files from this device's replica now. A route the app cannot open, such as a folder without an `openFolder`, throws before anything is written. A route that cannot be reached throws after it is listed, and catches up on a later sync. A server route is registered on the server with the pool's genesis entry.
 - `removeRoute(route)`: drops the route from the pool. Its files stay where they are. A pool keeps at least one route.
+- `moveRoute(from, to)`: puts `to` in the place of `from` in one change, for a server that moved to a new address. `to` is set up as `addRoute` sets up a route, and a server that cannot be reached throws before anything changes. `from` need not answer. Members learn the move through the pool's other routes; a member that reached the pool only through `from` makes the same move itself, so call it on each device when the app learns the new address.
 - `PoolMembership.routes` and `welcome.routes` list the routes. Show them as the place where the pool keeps its data: "Server", "Shared folder", "Members directly".
 - `SyncReport.routes` is a list of `RouteOutcome(route, error)`, one per store route in the sync. `error` is null when the route was reached. Show it on a debug screen, and tell the person when a route stays down for a long time.
 
@@ -291,7 +294,7 @@ The keyword is the person's check that the right device joined the right pool. I
 
 ### 8. Devices (Settings)
 
-`status()` returns the pool with its members. Per member show `name` (null means unverified), `platform`, `client`, `library`, a badge for `isThisDevice`, and `isOwner`. Removed members have `status` `removed`: list them as removed, not active. `verified == false` means the verified chain does not list this device as active with these keys: show it as "unknown device", and offer Remove, never trust it. Removing calls `removeDevice(id)`; tell the person that the key changes at the next sync.
+`status()` returns the pool with its members. Per member show `name` (null means unverified), `platform` (empty for a device whose library predates 1.3.0), `client`, `library`, a badge for `isThisDevice`, and `isOwner`. Removed members have `status` `removed`: list them as removed, not active. `verified == false` means the verified chain does not list this device as active with these keys: show it as "unknown device", and offer Remove, never trust it. Removing calls `removeDevice(id)`; tell the person that the key changes at the next sync.
 
 Also show `recordCount` and `bytes`, and `serverWarnings` when it is not empty.
 
@@ -309,7 +312,7 @@ A field for the pool id and 24 words. The words give the kit's id; the library r
 
 Recovery is two steps, with a wait between them. Unlike a join, the recovering device has only the words, so the person says where the pool lives with `route:`: `PoolRoute.server()` (the default), `PoolRoute.folder(descriptor)`, or `PoolRoute.peers()`. The route must be one the pool uses. A folder descriptor must open through `openFolder`.
 
-1. `recover(poolId: ..., words: ..., route: ...)` opens the attempt and returns a `RecoveryAttempt` (`deviceId`, `client`, `platform`, `startedAt`, `completesAt`). Nothing is wiped and the device gets no data. Tell the person the pool will open at `completesAt`.
+1. `recover(poolId: ..., words: ..., route: ...)` opens the attempt and returns a `RecoveryAttempt` (`deviceId`, `client`, `platform`, `startedAt`, `completesAt`). On a member, `client` and `platform` are null: the recovery entry names only the device and its keys. Nothing is wiped and the device gets no data. Tell the person the pool will open at `completesAt`.
 2. `completeRecovery(poolId: ..., words: ..., adapter: ..., route: ...)` after `completesAt`, with the words again: the library keeps none. It wipes this device's data, joins the pool and makes this device the owner. It returns a `PoolMembership`. Show its `keyword` and ask the person to compare it with a device they trust, or with the kit they wrote down. Then `sync`. Before `completesAt` it throws `KodsyncException` with code `recovery_waiting`. Calling it again is safe. A peers-only pool also needs a member to countersign the recovery first.
 3. The words just used are spent: they recover nothing more. `completeRecovery` has already drawn new words. Show `pendingRecoveryKit()` once, then call `confirmRecoveryKit()` after the person has written them down. Until then the pool cannot be recovered, and `status()` reports `recoveryKitSpent`.
 
@@ -539,7 +542,7 @@ dependencies:
     git:
       url: https://github.com/kodsama/Kodsync.git
       path: kodsync
-      ref: v1.2.0
+      ref: v1.3.0
 ```
 
 `pubspec.lock` pins the commit, so every machine builds the same code. Upgrade by moving `ref` to a newer tag after reading `CHANGELOG.md`; a protocol or API break is listed there.
