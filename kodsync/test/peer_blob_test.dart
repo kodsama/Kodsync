@@ -5,11 +5,7 @@ import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/blobs.dart' show kBlobSealedBytes;
 import 'package:kodsync/src/client.dart'
-    show
-        KodsyncPeerTesting,
-        decodeBlobFetch,
-        encodeBlobFetch,
-        kPeerBlobChunksMax;
+    show KodsyncPeerSteps, decodeBlobFetch, encodeBlobFetch, kPeerBlobChunksMax;
 import 'package:kodsync/src/codec.dart' show cat, u32;
 import 'package:kodsync/src/peer_session.dart';
 import 'package:kodsync/src/peer_socket_io.dart';

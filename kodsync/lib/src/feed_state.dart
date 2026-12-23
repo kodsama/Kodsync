@@ -255,9 +255,8 @@ class _ChainState implements ChainFacts {
   @override
   bool kitSpent = false;
 
-  /// Whether a rotation is due, by the rules `chain_state.dart`
-  /// applies: a removal or rekey that leaves another member active
-  /// makes it due, and a rotate clears it.
+  /// Whether a rotation is due: a removal or rekey that leaves another member
+  /// active makes it due, and a rotate clears it. See [rotationDueAfter].
   @override
   bool rotationDue = false;
 
@@ -295,6 +294,19 @@ class _ChainState implements ChainFacts {
   @override
   Uint8List? memberSignPub(String deviceId) =>
       isActive(deviceId) ? members[deviceId]!.signPub : null;
+
+  /// Applies [rotationDueAfter] for entry [e].
+  void rotationAfter(ChainEntry e, {required bool othersActive}) {
+    final after = rotationDueAfter(
+      due: rotationDue,
+      dueBy: rotationDueBy,
+      kind: e.kind,
+      actor: e.actor,
+      othersActive: othersActive,
+    );
+    rotationDue = after.due;
+    rotationDueBy = after.dueBy;
+  }
 
   _ChainState copy() =>
       _ChainState(
@@ -586,15 +598,7 @@ Future<_ChainState?> _apply(
       final id = body.deviceId!;
       next.members[id]!.active = false;
       next.removedBy[id] = e.actor;
-      final after = rotationDueAfter(
-        due: next.rotationDue,
-        dueBy: next.rotationDueBy,
-        kind: e.kind,
-        actor: e.actor,
-        othersActive: next.activeDeviceIds.isNotEmpty,
-      );
-      next.rotationDue = after.due;
-      next.rotationDueBy = after.dueBy;
+      next.rotationAfter(e, othersActive: next.activeDeviceIds.isNotEmpty);
     case ChainKind.owner:
       next.owner = body.deviceId!;
     case ChainKind.delete:
@@ -620,15 +624,7 @@ Future<_ChainState?> _apply(
         authHash: body.authHash!,
         chainHead: e.prev,
       );
-      final after = rotationDueAfter(
-        due: next.rotationDue,
-        dueBy: next.rotationDueBy,
-        kind: e.kind,
-        actor: e.actor,
-        othersActive: false,
-      );
-      next.rotationDue = after.due;
-      next.rotationDueBy = after.dueBy;
+      next.rotationAfter(e, othersActive: false);
     case ChainKind.rekey:
       final actor = next.members[e.actor]!;
       final newPub = body.signPub!;
@@ -647,17 +643,12 @@ Future<_ChainState?> _apply(
       actor.signPub = newPub;
       actor.signFromSeq = fromSeq;
       actor.boxPub = body.boxPub!;
-      final after = rotationDueAfter(
-        due: next.rotationDue,
-        dueBy: next.rotationDueBy,
-        kind: e.kind,
-        actor: e.actor,
+      next.rotationAfter(
+        e,
         othersActive: next.members.values.any(
           (m) => m.id != e.actor && m.active,
         ),
       );
-      next.rotationDue = after.due;
-      next.rotationDueBy = after.dueBy;
     case ChainKind.recoverStart:
       final id = body.deviceId!;
       next.pending = FeedMember(
@@ -672,37 +663,17 @@ Future<_ChainState?> _apply(
       next.kitSpent = true;
     case ChainKind.recoverComplete:
       final pending = next.pending!;
-      final start = next.pendingStart!;
-      final attester = body.attester!;
-      if (attester.isEmpty) {
-        // Without a countersign, only an outside clock completes a start, and
-        // a pool with none (peers alone) has no such way. The store sets the
-        // file times, so its clock alone may complete a start only while no
-        // active member has written past it.
-        if (contestedStarts.contains(b64u(start))) return null;
-        if (recoveryElapsed == null || !await recoveryElapsed(start)) {
-          return null;
-        }
-      } else {
-        // A pool with a store route keeps the wait on its clock on top of the
-        // countersign, which does not shorten it. Peers alone have no clock, so
-        // the member's countersign, given only after its own wait, is the wait.
-        if (recoveryElapsed != null && !await recoveryElapsed(start)) {
-          return null;
-        }
-        // The member must be active now, and it signs this recovery's start,
-        // not another one.
-        final member = s.members[attester];
-        if (member == null || !member.active) return null;
-        final message = await chainRecoverAttestMessage(
-          app: app,
-          poolId: poolId,
-          deviceId: pending.id,
-          startHash: start,
-        );
-        if (!await wireVerifies(member.signPub, message, body.attestSig!)) {
-          return null;
-        }
+      if (!await _recoveryWaited(
+        s,
+        pending.id,
+        next.pendingStart!,
+        body,
+        app,
+        poolId,
+        recoveryElapsed,
+        contestedStarts,
+      )) {
+        return null;
       }
       next.members[pending.id] = pending;
       // The kit is the proof, and the lost device may have been the owner.
@@ -715,6 +686,45 @@ Future<_ChainState?> _apply(
     // A genesis entry returned above, so no other kind reaches this switch.
   }
   return next;
+}
+
+/// Whether the open recovery of [deviceId], started by the entry hashed
+/// [start], has waited long enough for the recover-complete [body]: on a
+/// store's clock, or on the countersign of an active member of [s].
+Future<bool> _recoveryWaited(
+  _ChainState s,
+  String deviceId,
+  Uint8List start,
+  ChainBody body,
+  String app,
+  String poolId,
+  RecoveryElapsed? recoveryElapsed,
+  Set<String> contestedStarts,
+) async {
+  final attester = body.attester!;
+  if (attester.isEmpty) {
+    // Without a countersign, only an outside clock completes a start, and
+    // a pool with none (peers alone) has no such way. The store sets the
+    // file times, so its clock alone may complete a start only while no
+    // active member has written past it.
+    if (contestedStarts.contains(b64u(start))) return false;
+    return recoveryElapsed != null && await recoveryElapsed(start);
+  }
+  // A pool with a store route keeps the wait on its clock on top of the
+  // countersign, which does not shorten it. Peers alone have no clock, so the
+  // member's countersign, given only after its own wait, is the wait.
+  if (recoveryElapsed != null && !await recoveryElapsed(start)) return false;
+  // The member must be active now, and it signs this recovery's start, not
+  // another one.
+  final member = s.members[attester];
+  if (member == null || !member.active) return false;
+  final message = await chainRecoverAttestMessage(
+    app: app,
+    poolId: poolId,
+    deviceId: deviceId,
+    startHash: start,
+  );
+  return wireVerifies(member.signPub, message, body.attestSig!);
 }
 
 bool _same(List<int> a, List<int> b) => constantTimeEquals(a, b);

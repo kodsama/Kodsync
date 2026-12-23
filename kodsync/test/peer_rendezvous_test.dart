@@ -11,7 +11,7 @@ import 'package:test/test.dart';
 
 import 'support/scenarios.dart';
 
-import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
+import 'package:kodsync/src/client.dart' show KodsyncPeerSteps;
 
 Future<void> _yield(Duration _) => Future<void>.delayed(Duration.zero);
 

@@ -50,7 +50,7 @@ import 'wrap.dart';
 
 part 'client_folder.dart';
 part 'client_peer.dart';
-part 'client_testing.dart';
+part 'client_peer_steps.dart';
 
 const int _pushBatchSize = 200;
 // Bounds a sync that keeps answering more pages: at 500 records a page this
@@ -465,116 +465,113 @@ class Kodsync {
 
   Future<void> _loadPool() async {
     final poolBytes = await _readPoolBody();
-    if (poolBytes != null) {
-      final j = _unjson(poolBytes);
-      // A 1.1 record names its one folder or its peer flag; a 1.2 record
-      // lists its routes.
-      final descriptor = j['folder'] as Map<String, Object?>?;
-      final listed = j['routes'] as List<Object?>?;
-      final List<PoolRoute> routes;
-      if (listed != null) {
-        routes = [for (final r in listed) PoolRoute.fromJson(r)];
-      } else if (j['peer'] == true) {
-        routes = const [PoolRoute.peers()];
-      } else if (j['mode'] == 'folder') {
-        routes = [
-          PoolRoute.folder(
-            descriptor ??
-                _legacyFolder ??
-                (throw const FolderRequiredException()),
-          ),
-        ];
-      } else if (j['poolId'] is String) {
-        // A 1.0 or 1.1 hosted pool: 1.2 keeps no records on a server, so the
-        // pool is not carried over. The app makes a new one.
-        await _forgetNow();
-        return;
-      } else {
-        routes = const [];
-      }
-      final standIns = {
-        for (final e in (j['standIns'] as List<Object?>?) ?? const [])
-          PoolRoute.fromJson((e! as Map<String, Object?>)['route']):
-              PoolRoute.fromJson((e as Map<String, Object?>)['by']),
-      };
-      final folderArchive =
-          j['folderArchive'] == true ||
-          (listed == null && j['mode'] == 'folder' && j['peer'] != true);
-      _folder = await _poolFolder(
-        j['poolId']! as String,
-        routes,
-        scoped: j['scoped'] == true,
-        folderArchive: folderArchive,
-        standIns: standIns,
-      );
-      final keys = PoolKeys(
-        app: config.appId,
-        poolId: j['poolId']! as String,
-        naming: unb64u(j['naming']! as String),
-        epochs: {
-          for (final e in (j['epochs']! as Map<String, Object?>).entries)
-            int.parse(e.key): unb64u(e.value! as String),
-        },
-        auths: {
-          for (final e in (j['auths']! as Map<String, Object?>).entries)
-            int.parse(e.key): unb64u(e.value! as String),
-        },
-      );
-      _pool =
-          _Pool(
-              keys,
-              Uri.parse(j['server']! as String),
-              j['protocol']! as int,
-              await keys.keyword(),
-              j['chain'] is Map<String, Object?>
-                  ? ChainState.fromJson(
-                      app: config.appId,
-                      poolId: keys.poolId,
-                      json: j['chain']! as Map<String, Object?>,
-                      recoveryMinWait: kRecoveryMinWait,
-                    )
-                  : ChainState.empty(
-                      app: config.appId,
-                      poolId: keys.poolId,
-                      recoveryMinWait: kRecoveryMinWait,
-                    ),
-            )
-            ..routes = routes
-            ..standIns = standIns
-            ..folderArchive = folderArchive
-            ..scoped = j['scoped'] == true
-            ..wipePending = j['wipePending'] == true
-            ..lastFullSyncMs = j['lastFullSyncMs'] as int?
-            ..folderSnapshotSeq = (j['folderSnapshotSeq'] as int?) ?? 0;
-      for (final e
-          in ((j['peerEndpoints'] as Map<String, Object?>?) ?? const {})
-              .entries) {
-        _pool!.peerEndpoints[e.key] = List<String>.from(
-          e.value! as List<Object?>,
-        );
-      }
-      _members = {
-        for (final e
-            in ((j['members'] as Map<String, Object?>?) ?? const {}).entries)
-          e.key: MemberRecord.fromJson(e.value! as Map<String, Object?>),
-      };
-      final kit = j['recovery'];
-      if (kit is Map<String, Object?>) {
-        _recoveryKit = _kitFromJson(kit);
-        _recoveryUnsent = j['recoveryUnsent'] == true;
-      }
-      final pending = j['pendingKit'];
-      if (pending is Map<String, Object?>) {
-        _pendingKit = (
-          entropy: unb64u(pending['entropy']! as String),
-          signSeed: unb64u(pending['signSeed']! as String),
-          kemSeed: unb64u(pending['kemSeed']! as String),
-        );
-      }
-      // An older record is rewritten as routes once, so the descriptor an
-      // app gave for a 1.0 folder pool is kept.
-      if (listed == null) await _persistPool();
+    if (poolBytes == null) return;
+    final j = _unjson(poolBytes);
+    final listed = j['routes'] as List<Object?>?;
+    final routes = _storedRoutes(j);
+    if (routes == null) {
+      // A 1.0 or 1.1 hosted pool: 1.2 keeps no records on a server, so the
+      // pool is not carried over. The app makes a new one.
+      await _forgetNow();
+      return;
     }
+    final standIns = {
+      for (final e in (j['standIns'] as List<Object?>?) ?? const [])
+        PoolRoute.fromJson((e! as Map<String, Object?>)['route']):
+            PoolRoute.fromJson((e as Map<String, Object?>)['by']),
+    };
+    final folderArchive =
+        j['folderArchive'] == true ||
+        (listed == null && j['mode'] == 'folder' && j['peer'] != true);
+    _folder = await _poolFolder(
+      j['poolId']! as String,
+      routes,
+      scoped: j['scoped'] == true,
+      folderArchive: folderArchive,
+      standIns: standIns,
+    );
+    final keys = PoolKeys(
+      app: config.appId,
+      poolId: j['poolId']! as String,
+      naming: unb64u(j['naming']! as String),
+      epochs: {
+        for (final e in (j['epochs']! as Map<String, Object?>).entries)
+          int.parse(e.key): unb64u(e.value! as String),
+      },
+      auths: {
+        for (final e in (j['auths']! as Map<String, Object?>).entries)
+          int.parse(e.key): unb64u(e.value! as String),
+      },
+    );
+    _pool =
+        _Pool(
+            keys,
+            Uri.parse(j['server']! as String),
+            j['protocol']! as int,
+            await keys.keyword(),
+            j['chain'] is Map<String, Object?>
+                ? ChainState.fromJson(
+                    app: config.appId,
+                    poolId: keys.poolId,
+                    json: j['chain']! as Map<String, Object?>,
+                  )
+                : ChainState.empty(app: config.appId, poolId: keys.poolId),
+          )
+          ..routes = routes
+          ..standIns = standIns
+          ..folderArchive = folderArchive
+          ..scoped = j['scoped'] == true
+          ..wipePending = j['wipePending'] == true
+          ..lastFullSyncMs = j['lastFullSyncMs'] as int?
+          ..folderSnapshotSeq = (j['folderSnapshotSeq'] as int?) ?? 0;
+    for (final e
+        in ((j['peerEndpoints'] as Map<String, Object?>?) ?? const {})
+            .entries) {
+      _pool!.peerEndpoints[e.key] = List<String>.from(
+        e.value! as List<Object?>,
+      );
+    }
+    _members = {
+      for (final e
+          in ((j['members'] as Map<String, Object?>?) ?? const {}).entries)
+        e.key: MemberRecord.fromJson(e.value! as Map<String, Object?>),
+    };
+    final kit = j['recovery'];
+    if (kit is Map<String, Object?>) {
+      _recoveryKit = _kitFromJson(kit);
+      _recoveryUnsent = j['recoveryUnsent'] == true;
+    }
+    final pending = j['pendingKit'];
+    if (pending is Map<String, Object?>) {
+      _pendingKit = (
+        entropy: unb64u(pending['entropy']! as String),
+        signSeed: unb64u(pending['signSeed']! as String),
+        kemSeed: unb64u(pending['kemSeed']! as String),
+      );
+    }
+    // An older record is rewritten as routes once, so the descriptor an
+    // app gave for a 1.0 folder pool is kept.
+    if (listed == null) await _persistPool();
+  }
+
+  /// The routes a stored pool record names, or null for a 1.0 or 1.1 hosted
+  /// pool. A 1.1 record names its one folder or its peer flag; a 1.2 record
+  /// lists its routes.
+  List<PoolRoute>? _storedRoutes(Map<String, Object?> j) {
+    final listed = j['routes'] as List<Object?>?;
+    if (listed != null) return [for (final r in listed) PoolRoute.fromJson(r)];
+    if (j['peer'] == true) return const [PoolRoute.peers()];
+    if (j['mode'] == 'folder') {
+      return [
+        PoolRoute.folder(
+          j['folder'] as Map<String, Object?>? ??
+              _legacyFolder ??
+              (throw const FolderRequiredException()),
+        ),
+      ];
+    }
+    if (j['poolId'] is String) return null;
+    return const [];
   }
 
   /// This device's identity. Throws [StateError] before [open].
@@ -1215,13 +1212,7 @@ class Kodsync {
     if (added case FolderPoolRoute(:final descriptor)) {
       await _openSharedFolder(descriptor);
     }
-    final folder = await _poolFolder(
-      p.keys.poolId,
-      next,
-      scoped: p.scoped,
-      folderArchive: p.folderArchive,
-      standIns: p.standIns,
-    );
+    final folder = await _folderOf(p, next);
     if (added case ServerPoolRoute(:final origin?)) {
       await _registerOn(origin, p);
     }
@@ -1364,34 +1355,11 @@ class Kodsync {
     required String words,
     PoolRoute route = const PoolRoute.server(),
   }) async => _exclusive(() async {
-    if (_pool != null) throw const AlreadyInPoolException();
-    final id = normalizePoolId(poolId);
-    if (id == null) throw const InvalidCodeException('Not a pool id.');
-    switch (_resolveRoute(route)) {
-      case PeersPoolRoute():
-        final device = await _poolFolder(id, const [PoolRoute.peers()]);
-        return _startPeerRecovery(
-          device,
-          config.server,
-          id,
-          await _peerKit(words, id, config.server),
-        );
-      case final FolderPoolRoute folder:
-        final shared = await _poolFolder(id, [folder]);
-        return _startFolderRecovery(
-          shared,
-          id,
-          await _folderKit(await _readFolderView(shared, id), words),
-        );
-      case final ServerPoolRoute server:
-        final kit = await _serverKit(_apiFor(server.origin!), words);
-        final store = await _poolFolder(id, [server], kit: kit.sign);
-        return _startFolderRecovery(
-          store,
-          id,
-          await _folderKit(await _readFolderView(store, id), words),
-        );
-    }
+    final r = _resolveRoute(route);
+    final at = await _recoveryRoute(poolId, words, r);
+    return r is PeersPoolRoute
+        ? _startPeerRecovery(at.folder, config.server, at.id, at.kit)
+        : _startFolderRecovery(at.folder, at.id, at.kit);
   });
 
   /// Completes this device's open recovery once the wait has passed, then
@@ -1403,43 +1371,64 @@ class Kodsync {
     required SyncAdapter adapter,
     PoolRoute route = const PoolRoute.server(),
   }) => _exclusive(() async {
+    final r = _resolveRoute(route);
+    final at = await _recoveryRoute(poolId, words, r);
+    if (r is PeersPoolRoute) {
+      return _completePeerRecovery(
+        at.id,
+        at.kit,
+        adapter,
+        at.folder,
+        config.server,
+      );
+    }
+    final membership = await _completeFolderRecovery(
+      at.id,
+      at.kit,
+      adapter,
+      at.folder,
+      routes: [r],
+    );
+    // In, this device signs in as itself, no longer as the kit.
+    if (r is ServerPoolRoute) await _reopenRoutes();
+    return membership;
+  });
+
+  /// The pool's files through [route], already resolved, for a recovery by a
+  /// device in no pool, and the kit [words] open there.
+  Future<({String id, FolderMode folder, _KitKeyRecord kit})> _recoveryRoute(
+    String poolId,
+    String words,
+    PoolRoute route,
+  ) async {
     if (_pool != null) throw const AlreadyInPoolException();
     final id = normalizePoolId(poolId);
     if (id == null) throw const InvalidCodeException('Not a pool id.');
-    switch (_resolveRoute(route)) {
+    switch (route) {
       case PeersPoolRoute():
         final device = await _poolFolder(id, const [PoolRoute.peers()]);
-        return _completePeerRecovery(
-          id,
-          await _peerKit(words, id, config.server),
-          adapter,
-          device,
-          config.server,
+        return (
+          id: id,
+          folder: device,
+          kit: await _peerKit(words, id, config.server),
         );
       case final FolderPoolRoute folder:
         final shared = await _poolFolder(id, [folder]);
-        return _completeFolderRecovery(
-          id,
-          await _folderKit(await _readFolderView(shared, id), words),
-          adapter,
-          shared,
-          routes: [folder],
+        return (
+          id: id,
+          folder: shared,
+          kit: await _folderKit(await _readFolderView(shared, id), words),
         );
       case final ServerPoolRoute server:
         final kit = await _serverKit(_apiFor(server.origin!), words);
         final store = await _poolFolder(id, [server], kit: kit.sign);
-        final membership = await _completeFolderRecovery(
-          id,
-          await _folderKit(await _readFolderView(store, id), words),
-          adapter,
-          store,
-          routes: [server],
+        return (
+          id: id,
+          folder: store,
+          kit: await _folderKit(await _readFolderView(store, id), words),
         );
-        // In, this device signs in as itself, no longer as the kit.
-        await _reopenRoutes();
-        return membership;
     }
-  });
+  }
 
   /// Whether [words] name this pool's current kit. The chain holds the kit id,
   /// so the words are checked against it here, with no server round trip.
@@ -1693,13 +1682,10 @@ class Kodsync {
   /// Ends one route of [offer] and removes it from the offer.
   Future<void> _withdrawRoute(JoinOffer offer, OfferRoute route) async {
     offer.routes.remove(route);
-    switch (route) {
-      case ServerRoute(:final mailbox):
-        await deleteFolderOffer(folder: mailbox, keys: offer.keys);
-      case FolderRoute(:final folder):
-        await deleteFolderOffer(folder: folder.store, keys: offer.keys);
-      case PeerRoute():
-        await _endPeerOffer(offer.offerId, removeFiles: true);
+    if (route is PeerRoute) {
+      await _endPeerOffer(offer.offerId, removeFiles: true);
+    } else {
+      await deleteFolderOffer(folder: route.store, keys: offer.keys);
     }
   }
 
@@ -1859,35 +1845,25 @@ class Kodsync {
   }
 
   Future<Uint8List?> _routeAnswer(JoinOffer offer, OfferRoute route) async {
-    switch (route) {
-      case ServerRoute(:final mailbox):
-        return readFolderAnswer(folder: mailbox, keys: offer.keys);
-      case FolderRoute(:final folder):
-        return readFolderAnswer(folder: folder.store, keys: offer.keys);
-      case PeerRoute(:final mailbox):
-        final answer = await readFolderAnswer(
-          folder: mailbox,
-          keys: offer.keys,
-        );
-        if (answer == null) _throwPeerOfferFailure(offer.offerId);
-        return answer;
+    final answer = await readFolderAnswer(
+      folder: route.store,
+      keys: offer.keys,
+    );
+    if (answer == null && route is PeerRoute) {
+      _throwPeerOfferFailure(offer.offerId);
     }
+    return answer;
   }
 
   Future<Uint8List?> _routeWelcome(JoinOffer offer, OfferRoute route) async {
-    switch (route) {
-      case ServerRoute(:final mailbox):
-        return readFolderWelcome(folder: mailbox, keys: offer.keys);
-      case FolderRoute(:final folder):
-        return readFolderWelcome(folder: folder.store, keys: offer.keys);
-      case PeerRoute(:final mailbox):
-        final welcome = await readFolderWelcome(
-          folder: mailbox,
-          keys: offer.keys,
-        );
-        if (welcome == null) _throwPeerOfferFailure(offer.offerId);
-        return welcome;
+    final welcome = await readFolderWelcome(
+      folder: route.store,
+      keys: offer.keys,
+    );
+    if (welcome == null && route is PeerRoute) {
+      _throwPeerOfferFailure(offer.offerId);
     }
+    return welcome;
   }
 
   /// Opens the member's answer, reveals this device's nonce once, and returns
@@ -1915,14 +1891,7 @@ class Kodsync {
       nonce: offer.nonce,
       random: _random,
     );
-    switch (route) {
-      case ServerRoute(:final mailbox):
-        await writeOnceOrSame(mailbox, revealPath(offer.offerId), reveal);
-      case FolderRoute(:final folder):
-        await writeOnceOrSame(folder.store, revealPath(offer.offerId), reveal);
-      case PeerRoute(:final mailbox):
-        await writeOnceOrSame(mailbox, revealPath(offer.offerId), reveal);
-    }
+    await writeOnceOrSame(route.store, revealPath(offer.offerId), reveal);
     for (final other in offer.routes.toList()) {
       if (identical(other, route)) continue;
       try {

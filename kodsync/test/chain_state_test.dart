@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:kodsync/src/chain.dart';
 import 'package:kodsync/src/codec.dart';
 import 'package:kodsync/src/chain_state.dart';
+import 'package:kodsync/src/cms.dart';
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/errors.dart';
 import 'package:kodsync/src/feed_state.dart';
@@ -101,14 +102,44 @@ class _Chain {
     owner.sign,
   );
 
-  Future<ChainState> replay() => ChainState.replay(
-    app: _app,
-    poolId: _pool,
-    entries: [
-      for (var i = 0; i < raws.length; i++)
-        (raw: raws[i], receivedAt: times[i]),
-    ],
-  );
+  Future<ChainState> replay() => read(List.of(raws));
+
+  /// Reads [entries] through the feed reader, the way a device verifies a
+  /// chain, and refuses them unless every one is taken. A recovery's wait
+  /// counts on [clock] from the time its start was added.
+  Future<ChainState> read(List<Uint8List> entries) async {
+    final view = await evaluateChain(
+      app: _app,
+      poolId: _pool,
+      raw: entries,
+      recoveryElapsed: (start) async {
+        for (var i = 0; i < raws.length; i++) {
+          if (constantTimeEquals(await sha512(raws[i]), start)) {
+            return times[i] + _minWait <= clock;
+          }
+        }
+        return false;
+      },
+    );
+    if (view.head?.seq != entries.length - 1) {
+      throw const IntegrityException('the reader stopped before the end');
+    }
+    final state = ChainState.fromVerifiedView(view, app: _app, poolId: _pool);
+    _readFrom[state] = (chain: this, entries: entries);
+    return state;
+  }
+}
+
+/// The chain and entries each state in these tests was read from.
+final _readFrom = Expando<({_Chain chain, List<Uint8List> entries})>();
+
+extension on ChainState {
+  /// The state [raw] leads to after this one's entries. Throws
+  /// [IntegrityException] unless the reader takes it as the new head.
+  Future<ChainState> extend(Uint8List raw) async {
+    final from = _readFrom[this]!;
+    return from.chain.read([...from.entries, raw]);
+  }
 }
 
 /// The shortest wait a recovery completes after, in seconds.
@@ -238,16 +269,7 @@ void main() {
         ),
         alice.sign,
       );
-      await _expectRefused(
-        () => ChainState.replay(
-          app: _app,
-          poolId: _pool,
-          entries: [
-            (raw: gapped.first, receivedAt: null),
-            (raw: chain.raws.last, receivedAt: null),
-          ],
-        ),
-      );
+      await _expectRefused(() => chain.read([gapped.first, chain.raws.last]));
     });
   });
 
@@ -907,14 +929,37 @@ void main() {
       },
     );
 
-    test('a countersign does not complete a hosted recovery', () async {
+    test('a member\'s countersign does not shorten the wait', () async {
       await accept(ChainKind.recoverStart, kKitActor, start(bob), kit.sign);
+      final countersigned = ChainPayload.recoverComplete(
+        deviceId: bob.id,
+        attester: alice.id,
+        attestSig: await cmsSign(
+          await chainRecoverAttestMessage(
+            app: _app,
+            poolId: _pool,
+            deviceId: bob.id,
+            startHash: await sha512(chain.raws.last),
+          ),
+          alice.sign,
+          _rand,
+        ),
+      );
+      chain.clock = _minWait - 1;
       await refuse(
         ChainKind.recoverComplete,
         kKitActor,
-        cat([lpStr(bob.id), lpStr(alice.id), lp(Uint8List(64))]),
+        countersigned,
         kit.sign,
       );
+      chain.clock = _minWait;
+      final state = await accept(
+        ChainKind.recoverComplete,
+        kKitActor,
+        countersigned,
+        kit.sign,
+      );
+      expect(state.isActive(bob.id), isTrue);
     });
 
     test(
@@ -1024,8 +1069,7 @@ void main() {
   });
 
   group('stored state', () {
-    test('a saved state reloads to the same head and members and still '
-        'refuses a fork', () async {
+    test('a saved state reloads to the same head and members', () async {
       await chain.add(
         ChainKind.add,
         alice.id,
@@ -1049,32 +1093,52 @@ void main() {
       expect(reloaded.owner, alice.id);
       expect(reloaded.isActive(bob.id), isTrue);
       expect(reloaded.currentEpoch, 1);
+    });
+  });
 
-      final forked = await chain.build(
+  group('rule facts', () {
+    test('a stored chain, saved and reloaded, answers the rule facts its '
+        'entries set', () async {
+      await chain.add(
         ChainKind.add,
         alice.id,
         ChainPayload.add(
+          deviceId: bob.id,
+          signPub: bob.signPub,
+          boxPub: bob.boxPub,
+        ),
+        alice.sign,
+      );
+      await chain.add(
+        ChainKind.remove,
+        alice.id,
+        ChainPayload.remove(deviceId: bob.id),
+        alice.sign,
+      );
+      await chain.add(
+        ChainKind.recoverStart,
+        kKitActor,
+        ChainPayload.recoverStart(
           deviceId: carol.id,
           signPub: carol.signPub,
           boxPub: carol.boxPub,
         ),
-        alice.sign,
-        at: ChainHead(0, ChainHead.zeroHash),
+        kit.sign,
       );
-      await _expectRefused(() => reloaded.extend(forked));
-      final next = await reloaded.extend(
-        await chain.build(
-          ChainKind.add,
-          alice.id,
-          ChainPayload.add(
-            deviceId: carol.id,
-            signPub: carol.signPub,
-            boxPub: carol.boxPub,
-          ),
-          alice.sign,
-        ),
+      final state = await chain.replay();
+      final facts = ChainState.fromJson(
+        app: _app,
+        poolId: _pool,
+        json: jsonDecode(jsonEncode(state.toJson())) as Map<String, Object?>,
       );
-      expect(next.isActive(carol.id), isTrue);
+      expect(facts.activeDeviceIds, [alice.id]);
+      expect(facts.isKnown(bob.id), isTrue);
+      expect(facts.isActive(bob.id), isFalse);
+      expect(facts.memberSignPub(bob.id), isNull);
+      expect(facts.isKnown(carol.id), isFalse);
+      expect(facts.pendingDevice, carol.id);
+      expect(facts.hasCaseVariant(bob.id.toUpperCase()), isTrue);
+      expect(facts.hasCaseVariant(carol.id.toUpperCase()), isFalse);
     });
   });
 

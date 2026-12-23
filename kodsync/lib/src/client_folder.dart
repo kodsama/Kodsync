@@ -109,14 +109,17 @@ extension _FolderPools on Kodsync {
   /// Opens the routes the pool now lists, keeping the same replica.
   Future<void> _reopenRoutes() async {
     final p = _requirePool;
-    _folder = await _poolFolder(
-      p.keys.poolId,
-      p.routes,
-      scoped: p.scoped,
-      folderArchive: p.folderArchive,
-      standIns: p.standIns,
-    );
+    _folder = await _folderOf(p, p.routes);
   }
+
+  /// [_poolFolder] for pool [p] as this device keeps it, over [routes].
+  Future<FolderMode> _folderOf(_Pool p, List<PoolRoute> routes) => _poolFolder(
+    p.keys.poolId,
+    routes,
+    scoped: p.scoped,
+    folderArchive: p.folderArchive,
+    standIns: p.standIns,
+  );
 
   /// One sync of a feed pool: the peers first when the pool has them, then
   /// the feed engine over the replica and its routes, then each route that
@@ -256,12 +259,7 @@ extension _FolderPools on Kodsync {
 
   /// The folder's verified chain as the [ChainState] the key helpers take.
   ChainState _folderChain(ChainView chain, String poolId) =>
-      ChainState.fromVerifiedView(
-        chain,
-        app: config.appId,
-        poolId: poolId,
-        recoveryMinWait: kRecoveryMinWait,
-      );
+      ChainState.fromVerifiedView(chain, app: config.appId, poolId: poolId);
 
   FeedWriter _folderWriter(String poolId) {
     final folder = _requireFolder;
@@ -341,11 +339,7 @@ extension _FolderPools on Kodsync {
     );
     final recovery = await _makeRecovery(
       keys,
-      ChainState.empty(
-        app: config.appId,
-        poolId: poolId,
-        recoveryMinWait: kRecoveryMinWait,
-      ),
+      ChainState.empty(app: config.appId, poolId: poolId),
       floor: 1,
       pending: _drawKit(),
     );
@@ -400,11 +394,11 @@ extension _FolderPools on Kodsync {
       config.server,
       kProtocolVersion,
       keyword,
-      await ChainState.replay(
+      ChainState.fromVerifiedView(
+        await evaluateChain(app: config.appId, poolId: poolId, raw: [genesis]),
         app: config.appId,
         poolId: poolId,
-        entries: [(raw: genesis, receivedAt: _nowSec)],
-        recoveryMinWait: kRecoveryMinWait,
+        kitReceivedAt: _nowSec,
       ),
     )..routes = routes;
     await _persistPool();
@@ -500,16 +494,27 @@ extension _FolderPools on Kodsync {
         for (final e in segment.entries) {
           if (e.kind != FeedKind.chain) continue;
           final ChainEntry entry;
+          final ChainBody body;
           try {
             entry = ChainEntry.parse(e.bytes);
+            if (entry.kind != ChainKind.delete) continue;
+            body = ChainBody.parse(entry.kind, entry.payload);
           } on FormatException {
             continue;
           }
-          if (entry.kind != ChainKind.delete) continue;
-          try {
-            if ((await p.chain.extend(e.bytes)).deleted) return true;
-          } on KodsyncException {
-            // Not the owner's delete on this chain: the segment is not the tombstone.
+          final head = p.chain.head;
+          // Only the owner's delete on this chain's head is the tombstone.
+          if (entry.seq == head.nextSeq &&
+              constantTimeEquals(entry.prev, head.nextPrev) &&
+              await refuseChainEntry(
+                    app: config.appId,
+                    poolId: p.keys.poolId,
+                    entry: entry,
+                    body: body,
+                    facts: p.chain,
+                  ) ==
+                  null) {
+            return true;
           }
         }
       }
@@ -538,7 +543,6 @@ extension _FolderPools on Kodsync {
       view,
       app: config.appId,
       poolId: p.keys.poolId,
-      recoveryMinWait: kRecoveryMinWait,
       kitReceivedAt: sameKit ? p.chain.kitReceivedAt : _nowSec,
     );
     return true;
@@ -1223,7 +1227,6 @@ extension _FolderPools on Kodsync {
               view.chain,
               app: config.appId,
               poolId: w.poolId,
-              recoveryMinWait: kRecoveryMinWait,
             ),
           )
           ..routes = incoming.routes
@@ -1323,36 +1326,7 @@ extension _FolderPools on Kodsync {
       adapter: adapter,
     );
     if (await _adoptRoutes(merged.routes)) _routesMoved = true;
-    // Member records are reserved, so the merge leaves them out. They are read
-    // here from the verified heads, one per chain member, so the member view and
-    // the upgrade blockers hold what each device published.
-    final members = <String, MemberRecord>{};
-    for (final MapEntry(key: id, value: member) in view.chain.members.entries) {
-      final recordId = await p.keys.recordId(kMemberCollection, id);
-      // Only the device itself, or the member that admitted it, describes it:
-      // another member could otherwise rename it or change the protocol range
-      // the owner's upgrade reads.
-      final heads = [
-        for (final h in view.heads[recordId] ?? const <VersionNode>[])
-          if (h.deviceId == id || h.deviceId == member.addedBy) h,
-      ]..sort((x, y) => compareDerBytes(x.id, y.id));
-      if (heads.isEmpty) continue;
-      try {
-        final o = await openRecordData(
-          keys: p.keys,
-          recordId: recordId,
-          data: heads.first.version.envelope,
-        );
-        if (o.deleted) continue;
-        members[id] = MemberRecord.fromJson(
-          jsonDecode(utf8.decode(o.body)) as Map<String, Object?>,
-        );
-      } on Object {
-        // A record that does not open or parse names nobody.
-        continue;
-      }
-    }
-    _members = members;
+    _members = await _folderMembers(view);
     await _persistPool();
     final remote = <String, MergedRecord>{};
     for (final m in merged.records) {
@@ -1361,49 +1335,20 @@ extension _FolderPools on Kodsync {
     final bases = await _readFolderBases();
     final handled = <String>{};
     final oversized = <({String collection, String id})>[];
-    var pushed = 0;
-    var conflicts = 0;
-    // Held from the moment the folder chain says a rotation is due, until the rotate entry lands, a record sealed now would sit
-    // under a key a removed device may still hold. Local edits wait in the
-    // adapter.
+    // From the moment the chain says a rotation is due until the rotate entry
+    // lands, a record sealed now would sit under a key a removed device may
+    // still hold. Local edits wait in the adapter.
     final holding = view.chain.rotationDue;
-    // A batch that markPushed left dirty comes back with a new modifiedMs; the
-    // seen set stops one that stays dirty from looping forever.
-    final seen = <String>{};
-    while (!holding) {
-      final raw = await runAppCallback(
-        () => adapter.pendingChanges(limit: _pushBatchSize),
-      );
-      final batch = [
-        for (final c in raw)
-          if (seen.add('${c.collection}\u0000${c.id}\u0000${c.modifiedMs}')) c,
-      ];
-      if (batch.isEmpty) break;
-      // The library's own collections are written by the library alone: an
-      // app record there would stand in for a member, kit or route record.
-      for (final c in batch) {
-        checkRecordName(c.collection, c.id);
-        if (isReservedCollection(c.collection)) {
-          throw ArgumentError.value(
-            c.collection,
-            'collection',
-            'is reserved for the library',
+    final (:pushed, :conflicts) = holding
+        ? (pushed: 0, conflicts: 0)
+        : await _pushFolderChanges(
+            adapter,
+            view,
+            remote,
+            bases,
+            handled,
+            oversized,
           );
-        }
-      }
-      final r = await _folderPush(
-        adapter,
-        batch,
-        view,
-        remote,
-        bases,
-        handled,
-        oversized,
-      );
-      pushed += r.pushed;
-      conflicts += r.conflicts;
-      if (raw.length < _pushBatchSize) break;
-    }
     if (!holding) {
       // Records a rotation left under an older epoch are sealed again first, so
       // the incoming pass below sees them as this device's own.
@@ -1440,6 +1385,92 @@ extension _FolderPools on Kodsync {
       refusals: view.refusals,
       writesHeld: holding,
     );
+  }
+
+  /// The member records of the chain's members, read from the verified heads.
+  /// Member records are reserved, so the record merge leaves them out; the
+  /// member view and the upgrade blockers hold what each device published.
+  Future<Map<String, MemberRecord>> _folderMembers(FeedView view) async {
+    final p = _requirePool;
+    final members = <String, MemberRecord>{};
+    for (final MapEntry(key: id, value: member) in view.chain.members.entries) {
+      final recordId = await p.keys.recordId(kMemberCollection, id);
+      // Only the device itself, or the member that admitted it, describes it:
+      // another member could otherwise rename it or change the protocol range
+      // the owner's upgrade reads.
+      final heads = [
+        for (final h in view.heads[recordId] ?? const <VersionNode>[])
+          if (h.deviceId == id || h.deviceId == member.addedBy) h,
+      ]..sort((x, y) => compareDerBytes(x.id, y.id));
+      if (heads.isEmpty) continue;
+      try {
+        final o = await openRecordData(
+          keys: p.keys,
+          recordId: recordId,
+          data: heads.first.version.envelope,
+        );
+        if (o.deleted) continue;
+        members[id] = MemberRecord.fromJson(
+          jsonDecode(utf8.decode(o.body)) as Map<String, Object?>,
+        );
+      } on Object {
+        // A record that does not open or parse names nobody.
+        continue;
+      }
+    }
+    return members;
+  }
+
+  /// Pushes the adapter's pending changes in batches, refusing any in a
+  /// collection the library reserves.
+  Future<({int pushed, int conflicts})> _pushFolderChanges(
+    SyncAdapter adapter,
+    FeedView view,
+    Map<String, MergedRecord> remote,
+    Map<String, Set<String>> bases,
+    Set<String> handled,
+    List<({String collection, String id})> oversized,
+  ) async {
+    var pushed = 0;
+    var conflicts = 0;
+    // A batch that markPushed left dirty comes back with a new modifiedMs; the
+    // seen set stops one that stays dirty from looping forever.
+    final seen = <String>{};
+    while (true) {
+      final raw = await runAppCallback(
+        () => adapter.pendingChanges(limit: _pushBatchSize),
+      );
+      final batch = [
+        for (final c in raw)
+          if (seen.add('${c.collection}\u0000${c.id}\u0000${c.modifiedMs}')) c,
+      ];
+      if (batch.isEmpty) break;
+      // The library's own collections are written by the library alone: an
+      // app record there would stand in for a member, kit or route record.
+      for (final c in batch) {
+        checkRecordName(c.collection, c.id);
+        if (isReservedCollection(c.collection)) {
+          throw ArgumentError.value(
+            c.collection,
+            'collection',
+            'is reserved for the library',
+          );
+        }
+      }
+      final r = await _folderPush(
+        adapter,
+        batch,
+        view,
+        remote,
+        bases,
+        handled,
+        oversized,
+      );
+      pushed += r.pushed;
+      conflicts += r.conflicts;
+      if (raw.length < _pushBatchSize) break;
+    }
+    return (pushed: pushed, conflicts: conflicts);
   }
 
   /// Seals again each record whose heads all sit under an epoch older than the
@@ -2560,7 +2591,6 @@ extension _FolderPools on Kodsync {
               after.chain,
               app: config.appId,
               poolId: poolId,
-              recoveryMinWait: kRecoveryMinWait,
             ),
           )
           ..routes = routes

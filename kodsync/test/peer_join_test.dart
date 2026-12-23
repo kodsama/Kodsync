@@ -22,7 +22,7 @@ import 'support/memory_feed_archive.dart';
 import 'support/pool_layout.dart';
 
 import 'package:kodsync/src/codes.dart';
-import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
+import 'package:kodsync/src/client.dart' show KodsyncPeerSteps;
 
 /// Polling loops yield to the event loop so the two devices interleave.
 Future<void> _yield(Duration _) => Future<void>.delayed(Duration.zero);

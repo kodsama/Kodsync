@@ -112,7 +112,10 @@ enum Compatibility {
 /// the device has, and the first member answer fixes the route the rest of
 /// the join takes. Library internals; not part of the contract.
 @internal
-sealed class OfferRoute {}
+sealed class OfferRoute {
+  /// Where the offer's files live on this route.
+  FolderStore get store;
+}
 
 /// The offer posted on a server, which a member answers.
 @internal
@@ -124,6 +127,9 @@ final class ServerRoute extends OfferRoute {
   /// The server's offer mailbox, holding the offer's files as a shared
   /// folder would. Only this device can remove the offer from it.
   final FolderStore mailbox;
+
+  @override
+  FolderStore get store => mailbox;
 }
 
 /// The offer written to a shared folder this device already reaches, where a
@@ -134,6 +140,9 @@ final class FolderRoute extends OfferRoute {
 
   final FolderMode folder;
   final Map<String, Object?> descriptor;
+
+  @override
+  FolderStore get store => folder.store;
 }
 
 /// The offer served on a listener of this device, which a member dials at the
@@ -143,6 +152,9 @@ final class PeerRoute extends OfferRoute {
   PeerRoute(this.mailbox);
 
   final FolderStore mailbox;
+
+  @override
+  FolderStore get store => mailbox;
 }
 
 /// An offer the new device has posted and now waits on. Show [qrText] to a

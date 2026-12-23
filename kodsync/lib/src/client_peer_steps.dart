@@ -4,7 +4,7 @@ part of 'client.dart';
 /// apart so tests can drive them one at a time. They are not part of the app
 /// contract: tests reach them through `src/client.dart`, and no export of
 /// `package:kodsync/kodsync.dart` shows them.
-extension KodsyncPeerTesting on Kodsync {
+extension KodsyncPeerSteps on Kodsync {
   /// A peer session on [channel]. A dialer pins [expectPeer]'s device key from
   /// the chain. A listener accepts only an active member, which it names by its
   /// key. Throws [PeerException] for any refusal.

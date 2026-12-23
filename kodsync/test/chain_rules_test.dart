@@ -3,9 +3,7 @@ import 'dart:typed_data';
 
 import 'package:kodsync/src/chain.dart';
 import 'package:kodsync/src/chain_rules.dart';
-import 'package:kodsync/src/chain_state.dart';
 import 'package:kodsync/src/crypto.dart';
-import 'package:kodsync/src/errors.dart';
 import 'package:kodsync/src/feed_state.dart';
 import 'package:test/test.dart';
 
@@ -34,8 +32,7 @@ class _Person {
   Uint8List get boxPub => box.publicKey;
 }
 
-/// The entries of one chain as raw bytes, which the hosted and the folder
-/// reader both take.
+/// The entries of one chain as raw bytes, as the feed reader takes them.
 class _Log {
   final List<Uint8List> raws = [];
 
@@ -72,30 +69,14 @@ class _Log {
     SignKey signer,
   ) async => raws.add(await entry(kind, actor, payload, signer));
 
-  Future<ChainState> hosted() => ChainState.replay(
-    app: _app,
-    poolId: _pool,
-    entries: [for (final r in raws) (raw: r, receivedAt: null)],
-  );
-
   Future<ChainView> folder(Uint8List bad) =>
       evaluateChain(app: _app, poolId: _pool, raw: [...raws, bad]);
 }
 
-/// Both readers refuse [bad] after the log, and the log's own head is kept.
+/// The reader refuses [bad] after the log, and the log's own head is kept.
 Future<void> _expectRefused(_Log log, Uint8List bad, String why) async {
-  final state = await log.hosted();
-  await expectLater(
-    state.extend(bad),
-    throwsA(isA<IntegrityException>()),
-    reason: '$why: hosted reader accepted it',
-  );
   final view = await log.folder(bad);
-  expect(
-    view.head!.seq,
-    log.raws.length - 1,
-    reason: '$why: folder reader accepted it',
-  );
+  expect(view.head!.seq, log.raws.length - 1, reason: '$why: accepted');
 }
 
 /// Facts of a chain with no recovery open, whose kit signs with [kitSignPub].
@@ -207,15 +188,14 @@ void main() {
     expect(refusal, 'no recovery is open');
   });
 
-  group('the shared entry rules judge hosted and folder chains alike', () {
-    test('a valid entry is accepted by both readers', () async {
+  group('the entry rules', () {
+    test('a valid entry is accepted', () async {
       final ok = await log.entry(
         ChainKind.rotate,
         alice.id,
         ChainPayload.rotate(epoch: 2, authHash: _bytes(64)),
         alice.sign,
       );
-      await (await log.hosted()).extend(ok);
       final view = await log.folder(ok);
       expect(view.head!.seq, log.raws.length);
     });
@@ -248,7 +228,14 @@ void main() {
         ),
         kit.sign,
       );
-      expect((await log.hosted()).pendingDevice, erin.id);
+      expect(
+        (await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: log.raws,
+        )).pendingRecovery?.id,
+        erin.id,
+      );
       final next = await _Person.make('next');
       await log.add(
         ChainKind.kit,
@@ -262,7 +249,6 @@ void main() {
         ),
         alice.sign,
       );
-      expect((await log.hosted()).pendingDevice, isNull);
       final view = await evaluateChain(app: _app, poolId: _pool, raw: log.raws);
       expect(view.head!.seq, log.raws.length - 1);
       expect(view.pendingRecovery, isNull);
@@ -432,8 +418,6 @@ void main() {
         ChainPayload.delete(),
         alice.sign,
       );
-      final state = await (await log.hosted()).extend(ok);
-      expect(state.deleted, isTrue);
       expect((await log.folder(ok)).deleted, isTrue);
     });
 
@@ -546,7 +530,6 @@ void main() {
           ChainPayload.rotate(epoch: 2, authHash: _bytes(64)),
           newSign,
         );
-        await (await log.hosted()).extend(rotate);
         expect((await log.folder(rotate)).head!.seq, log.raws.length);
         await log.add(
           ChainKind.rotate,

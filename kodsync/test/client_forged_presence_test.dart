@@ -14,7 +14,7 @@ import 'package:test/test.dart';
 
 import 'support/scenarios.dart';
 
-import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
+import 'package:kodsync/src/client.dart' show KodsyncPeerSteps;
 
 void main() {
   late FakeServer server;

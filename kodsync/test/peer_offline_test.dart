@@ -13,7 +13,7 @@ import 'support/scenarios.dart';
 import 'tls/support/tls_support.dart';
 import 'support/memory_feed_archive.dart';
 
-import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
+import 'package:kodsync/src/client.dart' show KodsyncPeerSteps;
 
 /// A server that refuses every connection, as an unplugged or absent server does.
 Env _unreachable() => Env(

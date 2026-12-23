@@ -27,7 +27,7 @@ import 'support/memory_feed_archive.dart';
 import 'support/pool_layout.dart';
 
 import 'package:kodsync/src/codes.dart';
-import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
+import 'package:kodsync/src/client.dart' show KodsyncPeerSteps;
 
 FolderMode _folder({FolderLimits limits = const FolderLimits()}) {
   final dir = Directory.systemTemp.createTempSync('kodsync-recover-');

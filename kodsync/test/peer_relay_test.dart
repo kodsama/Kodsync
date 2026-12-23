@@ -19,7 +19,7 @@ import 'support/tls_front.dart';
 import 'tls/support/tls_support.dart';
 import 'support/memory_feed_archive.dart';
 
-import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
+import 'package:kodsync/src/client.dart' show KodsyncPeerSteps;
 
 /// The relay the tests run: pairs a listen and a dial that name one token and
 /// copies frames both ways, as the server's relay does.

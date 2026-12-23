@@ -60,22 +60,17 @@ Future<Uint8List> sealRecoveryPresence({
   required List<String> endpoints,
   required Random random,
   Uint8List? package,
-}) async {
-  final body = utf8.encode(
-    jsonEncode({
-      'device': deviceId,
-      'endpoints': endpoints,
-      if (package != null) 'kit': b64u(package),
-    }),
-  );
-  return sealSym(
-    key: kitId,
-    label: 'peer-recovery-presence',
-    context: _recoveryContext(app, poolId, topic),
-    plain: framePadded(body, Sensitivity.normal),
-    random: random,
-  );
-}
+}) => _sealJson(
+  key: kitId,
+  label: 'peer-recovery-presence',
+  context: _recoveryContext(app, poolId, topic),
+  json: {
+    'device': deviceId,
+    'endpoints': endpoints,
+    if (package != null) 'kit': b64u(package),
+  },
+  random: random,
+);
 
 /// The recovery presences under [topic] that open under the kit id. Blobs that
 /// do not open, or are malformed, are dropped.
@@ -88,44 +83,22 @@ Future<List<RecoveryPresence>> openRecoveryPresences({
 }) async {
   final out = <RecoveryPresence>[];
   for (final presence in presences) {
-    final Uint8List plain;
-    try {
-      plain = await openSym(
-        key: kitId,
-        label: 'peer-recovery-presence',
-        context: _recoveryContext(app, poolId, topic),
-        sealed: presence,
-      );
-    } on IntegrityException {
-      continue;
-    }
-    final Object? json;
-    try {
-      json = jsonDecode(utf8.decode(unframePadded(plain)));
-    } on FormatException {
-      continue;
-    }
-    if (json is! Map<String, Object?>) continue;
-    final endpoints = json['endpoints'];
-    final kit = json['kit'];
-    if (endpoints is! List<Object?> ||
-        endpoints.length > kPresenceEndpointsMax ||
-        (kit != null && kit is! String)) {
-      continue;
-    }
+    final json = await _openJsonOrNull(
+      key: kitId,
+      label: 'peer-recovery-presence',
+      context: _recoveryContext(app, poolId, topic),
+      sealed: presence,
+    );
+    final endpoints = _fittingEndpoints(json?['endpoints']);
+    final kit = json?['kit'];
+    if (endpoints == null || (kit != null && kit is! String)) continue;
     final Uint8List? package;
     try {
       package = kit == null ? null : unb64u(kit as String);
     } on FormatException {
       continue;
     }
-    final kept = <String>[];
-    for (final e in endpoints) {
-      if (e is String && e.isNotEmpty && presenceEndpointFits(e)) {
-        kept.add(e);
-      }
-    }
-    out.add((endpoints: kept, package: package));
+    out.add((endpoints: endpoints, package: package));
   }
   return out;
 }
@@ -136,16 +109,13 @@ Future<Uint8List> sealOfferBlob({
   required OfferKeys keys,
   required List<String> endpoints,
   required Random random,
-}) async {
-  final body = utf8.encode(jsonEncode({'endpoints': endpoints}));
-  return sealSym(
-    key: keys.peerKey,
-    label: 'peer-offer',
-    context: _offerAad(keys.peerTopic),
-    plain: framePadded(body, Sensitivity.normal),
-    random: random,
-  );
-}
+}) => _sealJson(
+  key: keys.peerKey,
+  label: 'peer-offer',
+  context: _offerAad(keys.peerTopic),
+  json: {'endpoints': endpoints},
+  random: random,
+);
 
 /// The endpoints of every offer blob under [keys]'s topic that opens under its
 /// key. A blob sealed under another offer's key, or malformed, is dropped.
@@ -155,34 +125,13 @@ Future<List<String>> openOfferEndpoints({
 }) async {
   final out = <String>[];
   for (final blob in blobs) {
-    final Uint8List plain;
-    try {
-      plain = await openSym(
-        key: keys.peerKey,
-        label: 'peer-offer',
-        context: _offerAad(keys.peerTopic),
-        sealed: blob,
-      );
-    } on IntegrityException {
-      continue;
-    }
-    final Object? json;
-    try {
-      json = jsonDecode(utf8.decode(unframePadded(plain)));
-    } on FormatException {
-      continue;
-    }
-    if (json is! Map<String, Object?>) continue;
-    final endpoints = json['endpoints'];
-    if (endpoints is! List<Object?> ||
-        endpoints.length > kPresenceEndpointsMax) {
-      continue;
-    }
-    for (final e in endpoints) {
-      if (e is String && e.isNotEmpty && presenceEndpointFits(e)) {
-        out.add(e);
-      }
-    }
+    final json = await _openJsonOrNull(
+      key: keys.peerKey,
+      label: 'peer-offer',
+      context: _offerAad(keys.peerTopic),
+      sealed: blob,
+    );
+    out.addAll(_fittingEndpoints(json?['endpoints']) ?? const []);
   }
   return out;
 }
@@ -223,20 +172,17 @@ Future<Uint8List> sealPresence({
   Uint8List? relay,
 }) async {
   final epoch = keys.currentEpoch;
-  final body = utf8.encode(
-    jsonEncode({
+  final sealed = await _sealJson(
+    key: keys.key(epoch),
+    label: _presenceLabel,
+    context: _presenceContext(keys, topic, epoch, deviceId),
+    json: {
       'endpoints': endpoints,
       'seq': chainSeq,
       // Absent when the device is not listening on the relay. Older presences
       // lack the field, and a reader takes them as having no relay token.
       if (relay != null) 'relay': b64u(relay),
-    }),
-  );
-  final sealed = await sealSym(
-    key: keys.key(epoch),
-    label: _presenceLabel,
-    context: _presenceContext(keys, topic, epoch, deviceId),
-    plain: framePadded(body, Sensitivity.normal),
+    },
     random: random,
   );
   return cat([u32(epoch), sealed]);
@@ -278,19 +224,13 @@ Future<OpenedPresence?> openPresence({
   if (epoch != keys.currentEpoch) return null;
   final sealed = Uint8List.sublistView(presence, 4);
   for (final member in activeMembers) {
-    final Uint8List plain;
-    try {
-      plain = await openSym(
-        key: keys.key(epoch),
-        label: _presenceLabel,
-        context: _presenceContext(keys, topic, epoch, member),
-        sealed: sealed,
-      );
-    } on IntegrityException {
-      continue;
-    }
-    final json = jsonDecode(utf8.decode(unframePadded(plain)));
-    if (json is! Map<String, Object?>) throw const FormatException('presence');
+    final json = await _openJson(
+      key: keys.key(epoch),
+      label: _presenceLabel,
+      context: _presenceContext(keys, topic, epoch, member),
+      sealed: sealed,
+    );
+    if (json == null) continue;
     final listed = json['endpoints'];
     final seq = json['seq'];
     if (listed is! List<Object?> || seq is! int) {
@@ -356,4 +296,75 @@ class PresenceRound {
 
   /// The relay token of each peer whose presence names one, by device id.
   final Map<String, Uint8List> relays;
+}
+
+/// [json] as a padded body sealed under [key]. Every rendezvous blob is one.
+Future<Uint8List> _sealJson({
+  required Uint8List key,
+  required String label,
+  required Uint8List context,
+  required Map<String, Object?> json,
+  required Random random,
+}) => sealSym(
+  key: key,
+  label: label,
+  context: context,
+  plain: framePadded(utf8.encode(jsonEncode(json)), Sensitivity.normal),
+  random: random,
+);
+
+/// The JSON object [sealed] opens to, or null when it does not open under
+/// [key]. Throws [FormatException] for a body that opens but is not an object.
+Future<Map<String, Object?>?> _openJson({
+  required Uint8List key,
+  required String label,
+  required Uint8List context,
+  required Uint8List sealed,
+}) async {
+  final Uint8List plain;
+  try {
+    plain = await openSym(
+      key: key,
+      label: label,
+      context: context,
+      sealed: sealed,
+    );
+  } on IntegrityException {
+    return null;
+  }
+  final json = jsonDecode(utf8.decode(unframePadded(plain)));
+  if (json is! Map<String, Object?>) throw const FormatException('not a map');
+  return json;
+}
+
+/// [_openJson] for a reader that drops a malformed blob like one that does not
+/// open.
+Future<Map<String, Object?>?> _openJsonOrNull({
+  required Uint8List key,
+  required String label,
+  required Uint8List context,
+  required Uint8List sealed,
+}) async {
+  try {
+    return await _openJson(
+      key: key,
+      label: label,
+      context: context,
+      sealed: sealed,
+    );
+  } on FormatException {
+    return null;
+  }
+}
+
+/// The endpoints in [listed] that fit a presence, or null when it is not a
+/// list or names more than [kPresenceEndpointsMax].
+List<String>? _fittingEndpoints(Object? listed) {
+  if (listed is! List<Object?> || listed.length > kPresenceEndpointsMax) {
+    return null;
+  }
+  return [
+    for (final e in listed)
+      if (e is String && e.isNotEmpty && presenceEndpointFits(e)) e,
+  ];
 }

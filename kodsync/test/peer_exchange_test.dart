@@ -16,7 +16,7 @@ import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 import 'tls/support/tls_support.dart';
 import 'support/memory_feed_archive.dart';
 
-import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
+import 'package:kodsync/src/client.dart' show KodsyncPeerSteps;
 
 import 'support/admit.dart';
 import 'support/pool_layout.dart';

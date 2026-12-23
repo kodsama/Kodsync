@@ -3,8 +3,6 @@ import 'dart:typed_data';
 import 'chain.dart';
 import 'chain_rules.dart';
 import 'codec.dart';
-import 'config.dart';
-import 'errors.dart';
 import 'feed_state.dart';
 
 /// One device as the verified chain names it. An inactive device keeps its
@@ -15,21 +13,11 @@ class ChainDevice {
     required this.signPub,
     required this.boxPub,
     required this.active,
-    this.addedAt,
-    this.signed = false,
   });
 
   final Uint8List signPub;
   final Uint8List boxPub;
   final bool active;
-
-  /// The server's receipt time, Unix seconds, of the add entry that admitted
-  /// this device. Null when the entry carried none, or the device is genesis.
-  final int? addedAt;
-
-  /// Whether this device has signed a chain entry. Only its own signature
-  /// proves it holds its keys, so the server's listing never sets this.
-  final bool signed;
 }
 
 /// The rotate entry that introduced an epoch. [chainHead] is the hash of the
@@ -46,10 +34,10 @@ class EpochBinding {
   final Uint8List chainHead;
 }
 
-/// The shortest wait a recovery may complete after, measured between the
-/// server's receipt times for its recover-start and recover-complete entries.
-/// Clients enforce it themselves, so a server with a shorter wait cannot
-/// complete a recovery early in a pool whose clients keep this default.
+/// The shortest wait a recovery may complete after its recover-start, read
+/// from a store route's clock or kept by the member who countersigns. Clients
+/// enforce it themselves, so a store with a shorter wait cannot complete a
+/// recovery early.
 const Duration kRecoveryMinWait = Duration(hours: 72);
 
 /// A kit older than this is flagged in `PoolStatus.recoveryKitOld`. The kit is
@@ -57,36 +45,26 @@ const Duration kRecoveryMinWait = Duration(hours: 72);
 /// ask the person to make a fresh one.
 const Duration kRecoveryKitMaxAge = Duration(days: 365);
 
-/// A stored chain entry with the server's receipt time for it, in Unix seconds.
-/// The time is null for entries that carry none; recovery entries must carry
-/// one wherever the minimum wait applies.
-typedef ChainRecord = ({Uint8List raw, int? receivedAt});
-
 /// A recovery the chain has open: the device the kit started, the hash of its
-/// recover-start entry, and when the server received that entry.
+/// recover-start entry.
 class PendingRecovery {
   const PendingRecovery({
     required this.deviceId,
     required this.signPub,
     required this.boxPub,
     required this.startHash,
-    this.receivedAt,
   });
 
   final String deviceId;
   final Uint8List signPub;
   final Uint8List boxPub;
   final Uint8List startHash;
-  final int? receivedAt;
 }
 
-/// The membership chain as this client has verified it: every entry from
-/// genesis, each checked against the state the entries before it made. The
-/// server's device list is only checked against this; membership, owner, kit
-/// keys and epoch bindings are read from here.
-///
-/// Immutable: [extend] returns the next state and leaves this one alone, so a
-/// refused entry changes nothing.
+/// The membership chain as this client has verified it, stored between reads:
+/// [evaluateChain] is the one place chain rules are applied, and this keeps
+/// what its view made of the entries. Membership, owner, kit keys and epoch
+/// bindings are read from here. Immutable.
 class ChainState implements ChainFacts {
   ChainState._({
     required this.app,
@@ -108,45 +86,36 @@ class ChainState implements ChainFacts {
     this.pending,
     this.kitSpent = false,
     this.deleted = false,
-    required this.recoveryMinWait,
   }) : devices = Map.unmodifiable(devices),
        epochs = Map.unmodifiable(epochs);
 
   /// Before genesis. The first entry must have sequence 0 and a zero prev,
   /// which is what [ChainHead]'s next values give here.
-  factory ChainState.empty({
-    required String app,
-    required String poolId,
-    Duration recoveryMinWait = kRecoveryMinWait,
-  }) => ChainState._(
-    app: app,
-    poolId: poolId,
-    recoveryMinWait: recoveryMinWait,
-    hashes: const [],
-    devices: const {},
-    owner: '',
-    protocol: 0,
-    kitSignPub: Uint8List(0),
-    kitId: Uint8List(0),
-    kitPackage: Uint8List(0),
-    kitBoxPub: Uint8List(0),
-    kitWrapCommit: Uint8List(0),
-    currentEpoch: 0,
-    rotationDue: false,
-    rotationDueBy: null,
-    epochs: const {},
-  );
+  factory ChainState.empty({required String app, required String poolId}) =>
+      ChainState._(
+        app: app,
+        poolId: poolId,
+        hashes: const [],
+        devices: const {},
+        owner: '',
+        protocol: 0,
+        kitSignPub: Uint8List(0),
+        kitId: Uint8List(0),
+        kitPackage: Uint8List(0),
+        kitBoxPub: Uint8List(0),
+        kitWrapCommit: Uint8List(0),
+        currentEpoch: 0,
+        rotationDue: false,
+        rotationDueBy: null,
+        epochs: const {},
+      );
 
-  /// The chain a folder read verified, as the pool's stored chain. A pool
-  /// keeps the view itself rather than a replay through [extend]: the feed
-  /// chain accepts entries the linear rules refuse, such as a recovery completed by a
-  /// member's countersign, and a replay that stops there would stall the stored
-  /// chain for good. [view] must have a head.
+  /// The chain a feed read verified, as the pool's stored chain. [view] must
+  /// have a head.
   factory ChainState.fromVerifiedView(
     ChainView view, {
     required String app,
     required String poolId,
-    Duration recoveryMinWait = kRecoveryMinWait,
     int? kitReceivedAt,
   }) {
     final head = view.head;
@@ -159,7 +128,6 @@ class ChainState implements ChainFacts {
     return ChainState._(
       app: app,
       poolId: poolId,
-      recoveryMinWait: recoveryMinWait,
       hashes: hashes,
       devices: {
         for (final m in view.members.values)
@@ -192,24 +160,6 @@ class ChainState implements ChainFacts {
       deleted: view.deleted,
       kitReceivedAt: kitReceivedAt,
     );
-  }
-
-  /// Verifies a whole chain from genesis. Any entry that fails stops the replay.
-  static Future<ChainState> replay({
-    required String app,
-    required String poolId,
-    required Iterable<ChainRecord> entries,
-    Duration recoveryMinWait = kRecoveryMinWait,
-  }) async {
-    var state = ChainState.empty(
-      app: app,
-      poolId: poolId,
-      recoveryMinWait: recoveryMinWait,
-    );
-    for (final e in entries) {
-      state = await state.extend(e.raw, receivedAt: e.receivedAt);
-    }
-    return state;
   }
 
   final String app;
@@ -270,9 +220,6 @@ class ChainState implements ChainFacts {
   /// The open recovery, if one is. Only one may be open.
   final PendingRecovery? pending;
 
-  /// The shortest wait a recovery may complete after. See [kRecoveryMinWait].
-  final Duration recoveryMinWait;
-
   /// True from a recover-cancel or recover-complete until a kit entry
   /// replaces the kit. While it stands only the owner may replace the kit, and
   /// no recovery starts.
@@ -330,8 +277,6 @@ class ChainState implements ChainFacts {
           'signPub': b64u(e.value.signPub),
           'boxPub': b64u(e.value.boxPub),
           'active': e.value.active,
-          'addedAt': e.value.addedAt,
-          'signed': e.value.signed,
         },
     },
     'epochs': {
@@ -349,7 +294,6 @@ class ChainState implements ChainFacts {
             'signPub': b64u(pending!.signPub),
             'boxPub': b64u(pending!.boxPub),
             'startHash': b64u(pending!.startHash),
-            'receivedAt': pending!.receivedAt,
           },
     'kitSpent': kitSpent,
     'deleted': deleted,
@@ -359,7 +303,6 @@ class ChainState implements ChainFacts {
     required String app,
     required String poolId,
     required Map<String, Object?> json,
-    Duration recoveryMinWait = kRecoveryMinWait,
   }) {
     Uint8List bytes(Object? v) => unb64u(v! as String);
     final devices = <String, ChainDevice>{
@@ -368,9 +311,6 @@ class ChainState implements ChainFacts {
           signPub: bytes((e.value! as Map<String, Object?>)['signPub']),
           boxPub: bytes((e.value! as Map<String, Object?>)['boxPub']),
           active: (e.value! as Map<String, Object?>)['active']! as bool,
-          addedAt: (e.value! as Map<String, Object?>)['addedAt'] as int?,
-          signed:
-              (e.value! as Map<String, Object?>)['signed'] as bool? ?? false,
         ),
     };
     final epochs = <int, EpochBinding>{
@@ -393,11 +333,9 @@ class ChainState implements ChainFacts {
               signPub: bytes(pj['signPub']),
               boxPub: bytes(pj['boxPub']),
               startHash: bytes(pj['startHash']),
-              receivedAt: pj['receivedAt'] as int?,
             ),
       kitSpent: json['kitSpent'] == true,
       deleted: json['deleted'] == true,
-      recoveryMinWait: recoveryMinWait,
       hashes: [for (final h in json['hashes']! as List) bytes(h)],
       devices: devices,
       owner: json['owner']! as String,
@@ -413,221 +351,6 @@ class ChainState implements ChainFacts {
       rotationDue: json['rotationDue'] as bool? ?? false,
       rotationDueBy: json['rotationDueBy'] as String?,
       epochs: epochs,
-    );
-  }
-
-  /// Checks [raw] against this head and returns the state it leads to. Refuses
-  /// anything that does not extend the head, is signed by a key the chain
-  /// does not hold for its actor, or is not allowed for its actor at this point.
-  ///
-  /// [receivedAt] is the server's receipt time for [raw], in Unix seconds. It
-  /// is needed for recover-start and recover-complete entries.
-  Future<ChainState> extend(Uint8List raw, {int? receivedAt}) async {
-    final ChainEntry entry;
-    final ChainBody body;
-    try {
-      entry = ChainEntry.parse(raw);
-      body = ChainBody.parse(entry.kind, entry.payload);
-    } on FormatException catch (e) {
-      throw IntegrityException('chain entry is malformed: ${e.message}');
-    }
-    if (entry.seq != head.nextSeq ||
-        !constantTimeEquals(entry.prev, head.nextPrev)) {
-      throw const IntegrityException(
-        'chain entry does not extend the verified head',
-      );
-    }
-    final refusal = await refuseChainEntry(
-      app: app,
-      poolId: poolId,
-      entry: entry,
-      body: body,
-      facts: head.seq < 0 ? null : this,
-    );
-    if (refusal != null) throw IntegrityException(refusal);
-
-    final kind = entry.kind;
-    final devs = Map.of(devices);
-    var kitAt = kitReceivedAt;
-    var owned = owner;
-    var proto = protocol;
-    var kitSign = kitSignPub;
-    var kitIdent = kitId;
-    var kitPkg = kitPackage;
-    var kitBox = kitBoxPub;
-    var kitWrap = kitWrapCommit;
-    var epoch = currentEpoch;
-    var due = rotationDue;
-    var dueBy = rotationDueBy;
-    final bindings = Map.of(epochs);
-    var open = pending;
-    var spent = kitSpent;
-    var gone = deleted;
-    switch (kind) {
-      case ChainKind.genesis:
-        devs[body.deviceId!] = ChainDevice(
-          signPub: body.signPub!,
-          boxPub: body.boxPub!,
-          active: true,
-        );
-        owned = body.deviceId!;
-        proto = kProtocolMin;
-        kitSign = body.kitSignPub!;
-        kitIdent = body.kitId!;
-        kitPkg = body.kitPackage!;
-        kitBox = body.kitBoxPub!;
-        kitWrap = body.kitWrapCommit!;
-        kitAt = receivedAt;
-        epoch = 1;
-      case ChainKind.add:
-        devs[body.deviceId!] = ChainDevice(
-          signPub: body.signPub!,
-          boxPub: body.boxPub!,
-          active: true,
-          addedAt: receivedAt,
-        );
-      case ChainKind.remove:
-        final id = body.deviceId!;
-        final old = devs[id]!;
-        devs[id] = ChainDevice(
-          signPub: old.signPub,
-          boxPub: old.boxPub,
-          active: false,
-        );
-        (due: due, dueBy: dueBy) = rotationDueAfter(
-          due: due,
-          dueBy: dueBy,
-          kind: kind,
-          actor: entry.actor,
-          othersActive: devs.values.any((d) => d.active),
-        );
-      case ChainKind.rotate:
-        final next = body.epoch!;
-        bindings[next] = EpochBinding(
-          actor: entry.actor,
-          authHash: body.authHash!,
-          chainHead: head.hash,
-        );
-        epoch = next;
-        (due: due, dueBy: dueBy) = rotationDueAfter(
-          due: due,
-          dueBy: dueBy,
-          kind: kind,
-          actor: entry.actor,
-          othersActive: false,
-        );
-      case ChainKind.kit:
-        kitSign = body.signPub!;
-        kitIdent = body.kitId!;
-        kitPkg = body.kitPackage!;
-        kitBox = body.boxPub!;
-        kitWrap = body.kitWrapCommit!;
-        kitAt = receivedAt;
-        spent = false;
-        // A recovery the previous kit started must not complete under this
-        // one. Closing it here frees the pool to recover again.
-        open = null;
-      case ChainKind.owner:
-        owned = body.deviceId!;
-      case ChainKind.delete:
-        gone = true;
-      // Refused by chain rules while no protocol above this build's exists, so
-      // an upgrade entry never reaches here and the protocol stays as it is.
-      case ChainKind.upgrade:
-        break;
-      case ChainKind.rekey:
-        devs[entry.actor] = ChainDevice(
-          signPub: body.signPub!,
-          boxPub: body.boxPub!,
-          active: true,
-          addedAt: devs[entry.actor]!.addedAt,
-        );
-        (due: due, dueBy: dueBy) = rotationDueAfter(
-          due: due,
-          dueBy: dueBy,
-          kind: kind,
-          actor: entry.actor,
-          othersActive: devs.entries.any(
-            (e) => e.key != entry.actor && e.value.active,
-          ),
-        );
-      case ChainKind.recoverStart:
-        // The device joins only when the recovery completes; until then it
-        // is named here and nowhere in the device list.
-        open = PendingRecovery(
-          deviceId: body.deviceId!,
-          signPub: body.signPub!,
-          boxPub: body.boxPub!,
-          startHash: await entry.hash(),
-          receivedAt: receivedAt,
-        );
-      case ChainKind.recoverCancel:
-        open = null;
-        spent = true;
-      case ChainKind.recoverComplete:
-        final recovering = open!;
-        // The wait is measured on the server's clock, as the receipt times
-        // the server stamped on the two entries. Without a minimum (tests)
-        // there is nothing to check.
-        final minWait = recoveryMinWait.inSeconds;
-        if (minWait > 0 &&
-            (recovering.receivedAt == null ||
-                receivedAt == null ||
-                receivedAt - recovering.receivedAt! < minWait)) {
-          throw const IntegrityException(
-            'a recovery completes before its wait has passed',
-          );
-        }
-        // A countersign would be a second way to finish early, which the linear
-        // chain does not offer.
-        if (body.attester!.isNotEmpty || body.attestSig!.isNotEmpty) {
-          throw const IntegrityException(
-            'this chain completes a recovery on the wait, not on a countersign',
-          );
-        }
-        devs[recovering.deviceId] = ChainDevice(
-          signPub: recovering.signPub,
-          boxPub: recovering.boxPub,
-          active: true,
-        );
-        // The kit is the proof, and the lost device may have been the owner.
-        owned = recovering.deviceId;
-        open = null;
-        // The words that recovered once must not recover again.
-        spent = true;
-    }
-
-    final signer = devs[entry.actor];
-    if (signer != null && !signer.signed) {
-      devs[entry.actor] = ChainDevice(
-        signPub: signer.signPub,
-        boxPub: signer.boxPub,
-        active: signer.active,
-        addedAt: signer.addedAt,
-        signed: true,
-      );
-    }
-    return ChainState._(
-      app: app,
-      poolId: poolId,
-      hashes: [...hashes, await entry.hash()],
-      devices: devs,
-      owner: owned,
-      protocol: proto,
-      kitSignPub: kitSign,
-      kitId: kitIdent,
-      kitPackage: kitPkg,
-      kitBoxPub: kitBox,
-      kitWrapCommit: kitWrap,
-      currentEpoch: epoch,
-      rotationDue: due,
-      rotationDueBy: dueBy,
-      epochs: bindings,
-      kitReceivedAt: kitAt,
-      pending: open,
-      kitSpent: spent,
-      deleted: gone,
-      recoveryMinWait: recoveryMinWait,
     );
   }
 }

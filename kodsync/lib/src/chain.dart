@@ -252,9 +252,9 @@ abstract final class ChainPayload {
 
   static Uint8List remove({required String deviceId}) => lpStr(deviceId);
 
-  /// A recover-complete names the recovered device. It carries a member's
-  /// countersign (see [chainRecoverAttestMessage]); the linear chain in
-  /// `chain_state.dart` refuses one and completes on the wait alone.
+  /// A recover-complete names the recovered device. It may carry a member's
+  /// countersign (see [chainRecoverAttestMessage]); without one it completes
+  /// on a store's clock alone.
   static Uint8List recoverComplete({
     required String deviceId,
     String attester = '',

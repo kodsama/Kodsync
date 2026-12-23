@@ -6,9 +6,9 @@ import 'config.dart';
 import 'crypto.dart' show kKemPubBytes, kSignPubBytes;
 import 'members.dart' show isValidDeviceId;
 
-/// What a chain reader knows about the chain an entry would extend. The
-/// linear chain and the feed chain (fork-aware) each implement it
-/// from their own state, so one set of rules judges both.
+/// What a chain reader knows about the chain an entry would extend: the feed
+/// reader's working state, or the pool's stored chain when a single entry is
+/// checked against it.
 abstract interface class ChainFacts {
   /// The owner. Readers with no owner yet pass no facts at all.
   String get owner;

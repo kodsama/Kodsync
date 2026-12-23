@@ -9,7 +9,7 @@ import 'support/folder_group.dart';
 import 'support/scenarios.dart';
 import 'support/memory_feed_archive.dart';
 
-import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
+import 'package:kodsync/src/client.dart' show KodsyncPeerSteps;
 
 void main() {
   test('a member that holds no kit in memory serves the chain package in its '

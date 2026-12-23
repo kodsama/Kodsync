@@ -11,7 +11,7 @@ import 'package:kodsync/testing.dart';
 
 import 'tls/support/tls_support.dart';
 
-import 'package:kodsync/src/client.dart' show KodsyncPeerTesting;
+import 'package:kodsync/src/client.dart' show KodsyncPeerSteps;
 
 import 'support/admit.dart';
 

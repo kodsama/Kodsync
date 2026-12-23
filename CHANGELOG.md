@@ -4,6 +4,15 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Tags `v*` start the release
 workflow, which publishes the server image, its SBOM and checksums, signed with ML-DSA-87.
 
+## Unreleased
+
+### Changed
+
+- Chain rules run in one engine, the feed reader. The stored chain keeps what it
+  verified and no longer re-applies entries itself, so the two can no longer drift.
+- Internal cleanup: recovery routes, offer routes and rendezvous sealing each share
+  one code path, and the longest sync and load methods are split.
+
 ## 1.4.0 - 2026-12-23
 
 Security and usability fixes from an audit of the package and the server.
