@@ -186,6 +186,25 @@ mod tests {
     }
 
     #[test]
+    fn only_chain_entries_are_handed_on_among_every_known_kind() {
+        let entries: Vec<(u8, &[u8])> = vec![
+            (1, b"record"),
+            (2, b"chain"),
+            (3, b"cut"),
+            (4, b"seen"),
+            (5, b"generation"),
+        ];
+        let raw = signed(&body(2, MAGIC, 1, &[0; HASH_BYTES], &entries));
+        let segment = Segment::parse(&raw).expect("a segment");
+        assert_eq!(
+            segment.chain_entries().collect::<Vec<_>>(),
+            vec![&b"chain"[..]]
+        );
+        let unknown = signed(&body(2, MAGIC, 1, &[0; HASH_BYTES], &[(6, b"x")]));
+        assert_eq!(Segment::parse(&unknown).err(), Some("unknown entry kind"));
+    }
+
+    #[test]
     fn a_segment_with_a_bad_envelope_or_header_is_refused() {
         let zero = [0; HASH_BYTES];
         let refused = |body: Vec<u8>| Segment::parse(&signed(&body)).err();

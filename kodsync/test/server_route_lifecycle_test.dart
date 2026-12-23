@@ -128,6 +128,17 @@ void main() {
     expect(b.sync.pool!.routes, [moved]);
   });
 
+  test('a move from a route the pool does not have is refused', () async {
+    final a = await serverPool('A');
+    await expectLater(
+      a.sync.moveRoute(
+        PoolRoute.server(Uri.parse('https://other.test')),
+        PoolRoute.server(Uri.parse('https://moved.test')),
+      ),
+      throwsArgumentError,
+    );
+  });
+
   test('a move to a server that cannot be reached changes nothing', () async {
     final a = await serverPool('A');
     final old = PoolRoute.server(Uri.parse('https://sync.test'));

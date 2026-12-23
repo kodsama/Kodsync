@@ -183,6 +183,20 @@ async fn a_blob_chunk_must_be_one_p3_envelope_of_full_size() {
 }
 
 #[tokio::test]
+async fn a_pool_file_over_eight_mebibytes_is_refused() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    h.put_file(
+        &pool.id,
+        &pool.token,
+        "blobs/big",
+        vec![0; 8 * 1024 * 1024 + 1],
+    )
+    .await
+    .expect_error(413, "file_too_large");
+}
+
+#[tokio::test]
 async fn a_path_outside_the_pool_rules_is_refused() {
     let h = Harness::new().await;
     let pool = h.create_pool("notes").await;
