@@ -220,6 +220,54 @@ void main() {
       expect(view.head!.seq, log.raws.length);
     });
 
+    test('an add whose keys have the wrong size', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.add,
+          alice.id,
+          ChainPayload.add(
+            deviceId: erin.id,
+            signPub: erin.signPub,
+            boxPub: Uint8List(1),
+          ),
+          alice.sign,
+        ),
+        'add with a one-byte sealing key',
+      );
+    });
+
+    test('a kit replacement closes the recovery the old kit opened', () async {
+      await log.add(
+        ChainKind.recoverStart,
+        kKitActor,
+        ChainPayload.recoverStart(
+          deviceId: erin.id,
+          signPub: erin.signPub,
+          boxPub: erin.boxPub,
+        ),
+        kit.sign,
+      );
+      expect((await log.hosted()).pendingDevice, erin.id);
+      final next = await _Person.make('next');
+      await log.add(
+        ChainKind.kit,
+        alice.id,
+        ChainPayload.kit(
+          signPub: next.signPub,
+          kitId: _bytes(32),
+          kitPackage: Uint8List(366),
+          boxPub: next.boxPub,
+          wrapCommit: _bytes(64),
+        ),
+        alice.sign,
+      );
+      expect((await log.hosted()).pendingDevice, isNull);
+      final view = await evaluateChain(app: _app, poolId: _pool, raw: log.raws);
+      expect(view.head!.seq, log.raws.length - 1);
+      expect(view.pendingRecovery, isNull);
+    });
+
     test('an add of a member already in the chain', () async {
       await _expectRefused(
         log,

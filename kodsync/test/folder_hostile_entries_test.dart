@@ -1,12 +1,19 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/chain.dart';
+import 'package:kodsync/src/crypto.dart';
+import 'package:kodsync/src/feed.dart';
+import 'package:kodsync/src/feed_writer.dart';
 import 'package:kodsync/src/folder_store.dart';
+import 'package:kodsync/testing.dart' show MemorySecretStore;
 import 'package:test/test.dart';
 
 import 'support/folder_group.dart';
+import 'support/memory_feed_archive.dart';
 
 /// A folder that lists names a provider may list, and refuses what the real
 /// stores refuse: a link, a name that is not one entry, and a file over its cap.
@@ -115,7 +122,8 @@ void main() {
     expect(await g.ownerAdapter.pendingChanges(limit: 10), isEmpty);
   });
 
-  test('foreign bytes at the next segment path stop the feed instead of hiding a later write', () async {
+  test('foreign bytes at the next segment path are replaced, and the feed '
+      'goes on', () async {
     final store = _HostileFolder();
     final g = await folderGroup(2, folder: store);
     final dev = g.devices[1];
@@ -127,9 +135,59 @@ void main() {
     final next = highestSeqOf(store, id) + 1;
     store.files['feeds/$id/$next.seg'] = Uint8List.fromList([1, 2, 3]);
     ad.put('notes', 'n2', 'second', modifiedMs: 2);
-    await expectLater(dev.sync(ad), throwsA(isA<IntegrityException>()));
-    ad.put('notes', 'n3', 'third', modifiedMs: 3);
-    await expectLater(dev.sync(ad), throwsA(isA<IntegrityException>()));
-    expect(store.files.containsKey('feeds/$id/${next + 1}.seg'), isFalse);
+    await dev.sync(ad);
+    await g.owner.sync(g.ownerAdapter);
+    expect(g.ownerAdapter.text('notes', 'n2'), 'second');
   });
+
+  test(
+    'a second genesis planted in the folder does not empty the chain',
+    () async {
+      final store = _HostileFolder();
+      final g = await folderGroup(2, folder: store);
+      await _round(g);
+      final poolId = normalizePoolId(g.poolId)!;
+      const rogueId = 'RogueAAAAAAAAAAAAAAAAA';
+      final rogue = SignKey.fromSeed(Uint8List(32)..[0] = 9);
+      final genesis = await buildChainEntry(
+        app: folderTestApp,
+        poolId: poolId,
+        seq: 0,
+        prev: ChainHead.zeroHash,
+        kind: ChainKind.genesis,
+        actor: rogueId,
+        payload: ChainPayload.genesis(
+          kitPackage: Uint8List(366),
+          kitWrapCommit: Uint8List(64),
+          deviceId: rogueId,
+          signPub: rogue.publicKey,
+          boxPub: KemKey.fromSeed(Uint8List(64)..[0] = 9).publicKey,
+          kitSignPub: rogue.publicKey,
+          kitId: Uint8List(32),
+          kitBoxPub: KemKey.fromSeed(Uint8List(64)..[0] = 8).publicKey,
+        ),
+        signer: rogue,
+        random: Random(1),
+      );
+      // Written as a device would, then copied in: anyone with write access to
+      // the folder can do as much.
+      final staging = MemoryFolderStore();
+      await FeedWriter(
+        app: folderTestApp,
+        poolId: poolId,
+        deviceId: rogueId,
+        archive: MemoryFeedArchive(),
+        folder: staging,
+        signer: rogue,
+        random: Random(2),
+        marker: PublishMarker(MemorySecretStore(), 'publish'),
+      ).append([FeedEntry(FeedKind.chain, genesis)]);
+      store.files.addAll(staging.files);
+
+      g.adapters[1].put('notes', 'm1', 'after the plant', modifiedMs: 1);
+      await _round(g);
+      expect(g.ownerAdapter.text('notes', 'm1'), 'after the plant');
+      expect((await g.owner.status()).members, hasLength(2));
+    },
+  );
 }

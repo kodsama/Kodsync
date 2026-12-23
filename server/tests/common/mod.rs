@@ -35,7 +35,7 @@ use tower::ServiceExt;
 
 pub use kodsync::sign::SignKey;
 
-pub const ADMIN_TOKEN: &str = "admin-token-admin-token-admin-token-0123";
+pub const ADMIN_TOKEN: &str = "admin-token-0123456789-abcdefghij-xyz";
 
 pub fn b64u(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
@@ -218,7 +218,7 @@ pub fn sign_with(
     pool_id: &str,
     device_id: &str,
 ) -> String {
-    let message = challenge_message(purpose, app, challenge, pool_id, device_id)
+    let message = challenge_message(purpose, app, challenge, pool_id, device_id, None)
         .expect("a test challenge message");
     b64u(&key.sign(&message))
 }

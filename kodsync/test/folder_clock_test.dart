@@ -5,7 +5,6 @@ import 'dart:typed_data';
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/directory_store.dart';
 import 'package:kodsync/src/folder_clock.dart';
-import 'package:kodsync/src/webdav_store.dart';
 import 'package:test/test.dart';
 
 import 'support/webdav_fake.dart';
@@ -17,7 +16,7 @@ void main() {
     test('on WebDAV the server clock decides the wait', () async {
       final fake = await WebDavFake.start();
       addTearDown(fake.close);
-      final store = WebDavStore(fake.root);
+      final store = fake.store();
       final start = DateTime.utc(2026, 12, 1, 9);
       fake.clock = () => start;
       await publishRecoverStart(store, _entry);
@@ -34,7 +33,7 @@ void main() {
     test('a probe is removed after each read', () async {
       final fake = await WebDavFake.start();
       addTearDown(fake.close);
-      final store = WebDavStore(fake.root);
+      final store = fake.store();
       await publishRecoverStart(store, _entry);
       final clock = folderRecoveryClock(store: store, random: Random(2));
       await clock(await sha512(_entry));
@@ -44,10 +43,7 @@ void main() {
     test('a start that was never published does not elapse', () async {
       final fake = await WebDavFake.start();
       addTearDown(fake.close);
-      final clock = folderRecoveryClock(
-        store: WebDavStore(fake.root),
-        random: Random(3),
-      );
+      final clock = folderRecoveryClock(store: fake.store(), random: Random(3));
       expect(await clock(await sha512(_entry)), isFalse);
     });
 

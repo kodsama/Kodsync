@@ -31,9 +31,9 @@ final sync = Kodsync(
 await sync.open();
 ```
 
-`SyncConfig` throws `ArgumentError` naming the field when `appId`, `server`, `client`, `platform` or `deviceName` is one the server would refuse: `client` is 1 to 64 printable ASCII characters. `server` is required. An app that never uses a server route still passes a valid URL, for example `https://localhost`. It is contacted only when a pool uses a server route.
+`SyncConfig` throws `ArgumentError` naming the field when `appId`, `server`, `client`, `platform` or `deviceName` is one the server would refuse: `client` is 1 to 64 printable ASCII characters. `server` is required and must be `https` with no path. An app that never uses a server route still passes a valid URL, for example `https://localhost`. A folder pool contacts it only through a server route. A peers pool asks it for the rendezvous and the relay, and syncs without it when it does not answer.
 
-Call `open()` once at start up, before any sync screen. On the first run it makes the device identity and stores it under `kodsync.<app>.device`. Keep one `Kodsync` for the life of the app. Every other call before `open()` throws `StateError`, so a missed `open()` is not mistaken for "not in a pool".
+Call `open()` once at start up, before any sync screen, and `close()` when the app is done with the instance: it stops the listeners and timers the instance started. On the first run it makes the device identity and stores it under `kodsync.<app>.device`. Keep one `Kodsync` for the life of the app. Every other call before `open()` throws `StateError`, so a missed `open()` is not mistaken for "not in a pool".
 
 ### Storage
 
@@ -43,7 +43,7 @@ Every pool keeps a replica on each device. The constructor gives the device the 
 - `openFolder` (needed for shared folders): opens a shared folder from its descriptor, the app's own map that says how to reach it (a WebDAV address and login, a path). `createPool(routes: [PoolRoute.folder(descriptor)])` takes the descriptor. The library keeps it with the pool's keys and calls `openFolder` on every start. The descriptor reaches each new device sealed in its welcome, so nobody types it twice. Without `openFolder`, a pool that lists a folder route throws `FolderRequiredException`.
 - `joinFolders` (optional): descriptors of shared folders this device reaches before it is in any pool, such as the app's iCloud container. A new device writes its offer into each, so a member of a pool kept there finds it with no network path between the two devices.
 - `directJoin` (default `true`): when true, a new device listens for its offer on its network addresses, and the QR code names those addresses. Set it to `false` when the app uses only server routes. Then the app opens no port, raises no local network prompt, and its QR code names no address.
-- `localDiscovery` (optional): a `LocalDiscovery` the app writes over its platform's DNS-SD (Bonjour on Apple, NsdManager on Android, Avahi or `dns-sd` on desktop), under one service type of its own such as `_kodsync-notes._tcp`. It has three calls: `advertise(name, port)`, `withdraw(name)` and `browse(wait)`, which returns the `host:port` list of each instance seen, by instance name. A new device advertises its offer listener, and a device serving a peers pool advertises its server, so devices on one network pair and sync with no server. The names are tags that only the offer's QR code or the pool's keys link to anything: put nothing else in the instance name or the TXT record. Declare the service type and the local network permission where the platform asks (`NSBonjourServices` and `NSLocalNetworkUsageDescription` on iOS and macOS, `CHANGE_WIFI_MULTICAST_STATE` on Android). Without it, devices meet through the QR code's addresses, the server's rendezvous and the addresses they remember.
+- `localDiscovery` (optional): a `LocalDiscovery` the app writes over its platform's DNS-SD (Bonjour on Apple, NsdManager on Android, Avahi or `dns-sd` on desktop), under one service type of its own such as `_kodsync-notes._tcp`. It has three calls: `advertise(name, port)`, `withdraw(name)` and `browse(wait)`, which returns the `host:port` list of each instance seen, by instance name. A new device advertises its offer listener, and a device serving a peers pool advertises its server, so devices on one network pair and sync with no server. The names are tags that only the offer's QR code or the pool's keys link to anything: put nothing else in the instance name or the TXT record. Declare the service type and the local network permission where the platform asks (`NSBonjourServices` and `NSLocalNetworkUsageDescription` on iOS and macOS, `CHANGE_WIFI_MULTICAST_STATE` on Android). Without it, devices meet through the QR code's addresses, the server's rendezvous and the addresses they remember. An error thrown by one of its calls is caught and not reported: the library goes on with those other ways, so log inside the implementation to see it.
 
 ### OpenSSL and trust anchors
 
@@ -80,7 +80,7 @@ The order is: the `SyncConfig` paths when set, then the directory in the `KODSYN
 
 On this machine, with Homebrew: `export KODSYNC_OPENSSL_DIR=$(brew --prefix openssl@4)/lib`. `tool/check.sh` and `tool/coverage.sh` set it to that Homebrew path when it is unset.
 
-A copy that lives elsewhere, or under another name, goes in `openSslLibssl` and `openSslLibcrypto`. Both paths are used together; set both or neither. A process loads one explicit pair: a second `Kodsync` given different explicit paths throws `StateError`. A pair loaded from the default names is replaced by the first explicit pair. Plain `http` is accepted only for loopback hosts.
+A copy that lives elsewhere, or under another name, goes in `openSslLibssl` and `openSslLibcrypto`. Both paths are used together; set both or neither. A process loads one explicit pair: a second `Kodsync` given different explicit paths throws `StateError`. A pair loaded from the default names is replaced by the first explicit pair. Plain `http` is refused, loopback included: a server URL, a server route and a WebDAV base are https only.
 
 ### SecretStore over flutter_secure_storage
 
@@ -347,25 +347,26 @@ A start is contested only when another device's write lands on the route between
 | `StateError` before `open()` | A bug in the app: call `open()` first. |
 | `OfferExpiredException` | "That QR expired. Make a new one on the other device." |
 | `OfferTakenException` | "Another device already answered this QR. If that was not you, cancel on the new device and start again." Thrown by `readOffer` when the offer was already answered. |
-| `AlreadyInPoolException` | "This device already syncs here." (offer flow) or "Leave the current pool first." |
+| `AlreadyInPoolException` | "This device already syncs here." (offer flow) or "Leave the current pool first." From `joinPool` without `confirmReplace` on a device already in a pool: a bug in the app, pass `confirmReplace`. |
 | `NotInPoolException` | Show the first-launch prompt. |
 | `DeviceRemovedException` | "This device was removed from the pool." See removed devices. Thrown only after the removal the server sends checks against the chain this device verified. A server alone cannot remove a device. |
 | `OwnerTransferFirstException` | "You own this pool. Hand ownership to another device before you leave." |
-| `IncompatibleProtocolException` | Compare `poolProtocol` with `deviceMin` and `deviceMax`. Above the range: "Update the app on this device." Below: "Update the app on your other devices." |
+| `IncompatibleProtocolException` | Compare `poolProtocol` with `deviceMin` and `deviceMax`. From `acceptWelcome` and `joinPool` the range is this device's: above it, "Update the app on this device"; below it, "Update the app on your other devices". From `approveOffer` and `addDevice` the range is the joining device's: above it, "Update the app on the new device"; below it, "Update the app on this device and your other devices". |
 | `IntegrityException` from `sync`, `acceptWelcome` or `recover` (chain refused: a rollback, a fork, a broken entry, a welcome that names another chain entry, an inviter not active at its head, or a device the chain does not admit) | "The pool's records could not be verified. Stop and report it; do not retry on this device." Nothing past the last good entry is stored. |
-| `IntegrityException` with "rolled back" in the message | A route showed less than this device has already seen. Nothing was changed. Show "The data on the sync route is older than this device has seen. Try again later, and contact support if it keeps happening." Log the message. |
+| `IntegrityException` with `code == 'rolled_back'` | A route showed less than this device has already seen. Nothing was changed. Show "The data on the sync route is older than this device has seen. Try again later, and contact support if it keeps happening." Log the message. |
 | `IntegrityException` | "Data from the server did not check out. Nothing was changed. Try again, and contact support if it keeps happening." Log the message; never the data. |
-| `IntegrityException` with "blob chunk N is missing" | The file is gone or incomplete. Show that the attachment cannot be opened. |
-| `SyncApiException` `rate_limited` (429) | "Too many tries. Wait `details['retryAfter']` seconds." |
-| `SyncApiException` `quota_exceeded` (507) | "The pool is full." Show `details['limit']`. The library treats any status other than 400, 403, 409 and 413 as the server route being unavailable for that sync, so a 507 stops the push to that route and the sync reports the route. Other routes still sync. |
+| `IntegrityException` with `code == 'blob_missing'` | The file is gone or incomplete. Show that the attachment cannot be opened. |
+| `SyncApiException` `rate_limited` (429) | "Too many tries. Wait `details['retryAfter']` seconds." From `sync`, the refusal is on the route instead: see the next row. |
+| `RouteOutcome.error` is a `RouteUnavailableException` with `code` `rate_limited`, `server_busy` or `quota_exceeded` | A sync does not throw for one route. The route's `error.code` names the refusal and `error.cause` is the `SyncApiException`, whose `details` hold `retryAfter` or `limit`. `quota_exceeded` (507): "The pool is full on the server." Show `limit`. Other routes still sync. |
+| `SyncApiException` `quota_exceeded` (507) | Outside sync: "The pool is full." Show `details['limit']`. |
 | `pool_not_found` | "This pool no longer exists on the server." |
 | `SyncApiException` `entitlement_required` (403) | Only from `createPool`. Show the paywall. If the person already paid, the backend's token was refused: retry once, then report it. |
 | `SyncApiException` `pool_creation_closed` (403) | Only from `createPool`, on a server that is not open to pool creation. Not a paywall: report it as a server setup problem. |
 | `SyncApiException` `protocol_retired` (426) | "Your pool uses a retired format." Read only; offer a backup. |
 | `SyncApiException` `protocol_unsupported` | Mapped to `IncompatibleProtocolException`. |
 | `SyncApiException` `body_too_large` or `file_too_large` (413) | A request or file is too big for the server (a JSON body over 1 MiB, a file over 8 MiB). The library refuses that one file and goes on. Log which collection or blob. A file too large is a bug in the package; log it. |
-| `SyncReport.oversized` not empty | A record is too big to sync (a sealed record is at most 256 KiB). Log which collection; the app should keep records under 256 KiB sealed. |
-| `SyncApiException` `server_busy` (503) | "The sync server is busy. Trying again shortly." Retry after `details['retryAfter']`. |
+| `SyncReport.oversized` not empty | A record is too big to sync (a sealed record is at most 256 KiB). Each entry names the collection and id. The record stays dirty and the rest of the batch syncs. Log which collection; the app should keep records under 256 KiB sealed. |
+| `SyncApiException` `server_busy` (503) | "The sync server is busy. Trying again shortly." Retry after `details['retryAfter']`. From `sync`, read it on the route's `error.cause`. |
 | `ImpostorOfferException` (an `InvalidCodeException`) from `approveOffer` | "This QR belongs to a device pretending to be one of yours. Do not add it." |
 | other `SyncApiException`, socket and timeout errors | "Could not reach the sync server." Retry later; never wipe on a network error. |
 
@@ -414,7 +415,7 @@ await sub.cancel();
 
 Cancel the subscription when the app no longer needs it. Polling stops at once.
 
-Only one `sync` at a time; queue or drop a second call. `sync` is safe to call with nothing to do: it checks the pool, pushes nothing and pulls from the cursor. Show `SyncReport` on a debug screen: `pushed`, `pulled`, `conflicts`, `rotated`, `unreadable`, `oversized`, `routes` and `refusals`. Each refusal is a `FolderRefusal` with `kind` (`malformed`, `forged`, `badSignature`, `changedSegment`, `equivocation`, `broken`, `fork`, `refusedChainEntry`, `overLimit`, `emptied`, `staleChain`), `deviceId` (null when the refusal has no device) and `seq`. Show `refusals` to the person when it is not empty, and log it. A refused feed's records are missing from the pool view until the cause is fixed, so an `equivocation` or `forged` entry is a security event. A rollback throws `IntegrityException` from `sync` and `status`. `status().refusals` holds the refusals of the last read.
+The library queues `sync` calls itself: a second call waits for the first. `changes()` runs beside sync and is not queued. A Kodsync call from inside an adapter callback throws `StateError`: the adapter runs inside a sync, so call back only after it returns. `sync` is safe to call with nothing to do: it checks the pool, pushes nothing and pulls from the cursor. Show `SyncReport` on a debug screen: `pushed`, `pulled`, `conflicts`, `rotated`, `unreadable`, `oversized`, `routes` and `refusals`. Each refusal is a `FolderRefusal` with `kind` (`malformed`, `forged`, `badSignature`, `changedSegment`, `equivocation`, `broken`, `fork`, `refusedChainEntry`, `overLimit`, `emptied`, `staleChain`), `deviceId` (null when the refusal has no device) and `seq`. Show `refusals` to the person when it is not empty, and log it. A refused feed's records are missing from the pool view until the cause is fixed, so an `equivocation` or `forged` entry is a security event. A rollback throws `IntegrityException` from `sync` and `status`. `status().refusals` holds the refusals of the last read.
 
 A `fork` refusal means two valid chain entries extend one head: a device signed two histories, or two members raced. Show it as a security event ("This device and another one were shown different histories of the pool. Stop and report it.") and never try to repair it. `status().recoveryKitOld` is true once the kit is more than a year old: ask the person to make a fresh one with `newRecoveryKit`.
 
@@ -542,7 +543,7 @@ dependencies:
     git:
       url: https://github.com/kodsama/Kodsync.git
       path: kodsync
-      ref: v1.3.0
+      ref: v1.4.0
 ```
 
 `pubspec.lock` pins the commit, so every machine builds the same code. Upgrade by moving `ref` to a newer tag after reading `CHANGELOG.md`; a protocol or API break is listed there.
@@ -576,7 +577,7 @@ Order of work, any app:
 1. Add the dependency as in [Depending on the package](#depending-on-the-package). Import it with a prefix where names collide: `import 'package:kodsync/kodsync.dart' as ks;`.
 2. Write `SecretStore` as above, and give the device a `deviceFolder`.
 3. Add change tracking: `modifiedMs`, a dirty flag or outbox, and tombstones. Test it alone before touching sync.
-4. Write the `SyncAdapter`. Test it with round trips: push, pull, conflict, delete, `wipe`. `package:kodsync/testing.dart` gives `MemoryAdapter` and `MemorySecretStore` for the app's side, and an in-memory `FakeServer` that speaks the protocol and checks every signature: pass `server.client` as the `httpClient` of two `Kodsync` instances, with a loopback `server` URL such as `http://127.0.0.1:8080`, to test create, offer, join, recover and sync end to end without a network. Swap `MemoryAdapter` for the app's own adapter once the round trips pass.
+4. Write the `SyncAdapter`. Test it with round trips: push, pull, conflict, delete, `wipe`. `package:kodsync/testing.dart` gives `MemoryAdapter` and `MemorySecretStore` for the app's side, and an in-memory `FakeServer` that speaks the protocol and checks every signature: pass `server.client` as the `httpClient` of two `Kodsync` instances, with any https `server` URL such as `https://sync.test`, to test create, offer, join, recover and sync end to end without a network. Swap `MemoryAdapter` for the app's own adapter once the round trips pass.
 5. Put a `Kodsync` provider beside the old sync, behind a build flag. Build the screens in "Screens and the facts each must show".
 6. Add the mint route to the app's backend. Run a `kodsync` server beside the backend, with its own database and the backend's public key.
 7. Ship with the old sync turned off for new installs. On update, stop the old sync, show "Sync was rebuilt. Set it up again on this device." and offer the first-launch prompt.

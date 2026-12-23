@@ -17,6 +17,7 @@ import 'package:test/test.dart';
 import 'support/tls_servers.dart';
 import 'support/tls_support.dart';
 import '../support/net.dart';
+import '../support/tls_front.dart';
 
 import 'package:kodsync/src/codec.dart';
 
@@ -213,13 +214,28 @@ void main() {
       await served;
     }, skip: openSslSkip);
 
-    test('sends plain http only to loopback', () async {
+    test('refuses plain http, loopback included', () async {
+      final tcp = await _listen();
+      addTearDown(tcp.close);
+      var dialed = false;
+      tcp.listen((socket) {
+        dialed = true;
+        socket.destroy();
+      });
       final client = ProfileHttpClient(timeout: _wait);
       addTearDown(client.close);
-      await expectLater(
-        client.get(Uri.parse('http://example.com/')),
-        throwsA(isA<TlsFailure>()),
-      );
+      for (final url in [
+        'http://example.com/',
+        'http://127.0.0.1:${tcp.port}/',
+        'http://localhost:${tcp.port}/',
+      ]) {
+        await expectLater(
+          client.get(Uri.parse(url)),
+          throwsA(isA<TlsFailure>()),
+          reason: url,
+        );
+      }
+      expect(dialed, isFalse, reason: 'refused before any connection');
     });
 
     test('binds the source port for a punch', () async {
@@ -259,10 +275,11 @@ void main() {
         socket.add(utf8.encode(wire));
         await socket.close();
       });
+      final front = await TlsFront.start(server.port);
+      addTearDown(front.close);
       try {
-        final response = await ProfileHttpClient().get(
-          Uri.parse('http://127.0.0.1:${server.port}/x'),
-        );
+        final response = await ProfileHttpClient(anchorsPem: front.anchors)
+            .get(front.url.resolve('/x'));
         return response.bodyBytes;
       } on Object catch (e) {
         return e;
@@ -364,9 +381,10 @@ void main() {
           );
           await socket.close();
         });
-        final response = await ProfileHttpClient().head(
-          Uri.parse('http://127.0.0.1:${server.port}/x'),
-        );
+        final front = await TlsFront.start(server.port);
+        addTearDown(front.close);
+        final response = await ProfileHttpClient(anchorsPem: front.anchors)
+            .head(front.url.resolve('/x'));
         expect(response.statusCode, 200);
         expect(response.bodyBytes, isEmpty);
       },

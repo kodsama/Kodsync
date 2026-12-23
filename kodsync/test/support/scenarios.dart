@@ -26,10 +26,19 @@ Future<PoolMembership> recoverPool(
 }
 
 class Env {
-  Env(this.server, [this.client, this.realClock = false, this.advance]);
+  Env(
+    this.server, [
+    this.client,
+    this.realClock = false,
+    this.advance,
+    this.anchors,
+  ]);
 
   final Uri server;
   final http.Client? client;
+
+  /// Trust anchors for a local https server, such as a [TlsFront]'s.
+  final List<String>? anchors;
 
   /// A real server stamps files with its own clock, so a recovery started in
   /// a test cannot pass the 72 hour wait; only the fake server's clock can.
@@ -136,6 +145,7 @@ class TestDevice {
         deviceName: name,
         openSslLibssl: openSslLibPath('ssl'),
         openSslLibcrypto: openSslLibPath('crypto'),
+        trustAnchorsPem: env.anchors,
       ),
       secrets: store,
       httpClient: env.client,
@@ -165,6 +175,7 @@ class TestDevice {
         client: 'notes/2.3.1',
         platform: 'test',
         deviceName: 'restarted',
+        trustAnchorsPem: env.anchors,
       ),
       secrets: secrets,
       httpClient: env.client,

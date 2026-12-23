@@ -341,7 +341,7 @@ void main() {
           replacesPoolKeyword: inc.replacesPoolKeyword,
           compatibility: inc.compatibility,
           digits: inc.digits,
-          folder: inc.folder,
+          open: inc.open,
         );
 
         await expectLater(
@@ -391,7 +391,7 @@ void main() {
           replacesPoolKeyword: inc.replacesPoolKeyword,
           compatibility: inc.compatibility,
           digits: inc.digits,
-          folder: inc.folder,
+          open: inc.open,
         );
 
         await expectLater(

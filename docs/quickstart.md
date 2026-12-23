@@ -18,15 +18,15 @@ Without Docker, for development:
 tool/dev-server.sh
 ```
 
-It listens on `http://127.0.0.1:8080` with pool creation open and a scratch database that is removed on exit. Clients accept plain `http` for loopback hosts only.
+It serves `https://localhost:8443` with pool creation open and a scratch database that is removed on exit. The server itself listens on plain `http://127.0.0.1:8080`, behind a TLS front that the script starts, since clients speak https only, loopback included. The script prints the front's certificate file: pass its text in `trustAnchorsPem`.
 
 From a release, without building: each tag's GitHub release carries `kodsync-server-<tag>.tar.gz`.
 
 ```sh
-gunzip -c kodsync-server-v1.3.0.tar.gz | docker load
+gunzip -c kodsync-server-v1.4.0.tar.gz | docker load
 docker run -p 127.0.0.1:8080:8080 -v kodsync-data:/data \
   -e KODSYNC_PUBLIC_ORIGIN=https://sync.example.com \
-  kodsync:v1.3.0
+  kodsync:v1.4.0
 ```
 
 The image serves plain HTTP on port 8080. Put a TLS proxy in front of it, as the compose file does, or reach it only from the same host. The command publishes the port on loopback only. Pool creation answers `403 pool_creation_closed` until `KODSYNC_ENTITLEMENT_KEYS` is set, and then answers `403 entitlement_required` to a request without a valid token.
@@ -45,7 +45,7 @@ dependencies:
     git:
       url: https://github.com/kodsama/Kodsync.git
       path: kodsync
-      ref: v1.3.0
+      ref: v1.4.0
 ```
 
 `pubspec.lock` pins the commit. To upgrade, change `ref` to a newer tag and read `CHANGELOG.md`.
@@ -93,7 +93,7 @@ final membership = await sync.joinPool(
 
 The new device does not choose a route. Its offer goes out on every route it has: the server, the folders it joined, and its own network addresses. A peers route on the same network adds it even with the server down.
 
-It returns the new membership, or null when the person said the digits differ, the offer expired or `cancelled` returned true. Any error cancels the offer and is rethrown. `DigitsMismatchException` means the digits differed, so the device did not join.
+It returns the new membership, or null when the person said the digits differ, the offer expired or `cancelled` returned true. Any error cancels the offer and is rethrown. A device already in a pool needs `confirmReplace`: it gets the current pool's keyword once the welcome arrives, and the join goes on only when it returns true, since joining leaves that pool and erases its synced rows. Without `confirmReplace`, such a device gets `AlreadyInPoolException` before any offer opens.
 
 On the device already in the pool, scan the QR and call `addDevice`:
 

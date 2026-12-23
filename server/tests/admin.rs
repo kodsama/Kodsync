@@ -171,7 +171,7 @@ async fn the_stats_count_pools_devices_and_files() {
     let h = admin_harness().await;
     let notes = h.create_pool("notes").await;
     h.create_pool("photos").await;
-    h.put_file(&notes.id, &notes.token, "blobs/a", vec![9; 10])
+    h.put_file(&notes.id, &notes.token, "blobs/a", vec![9; 2000])
         .await
         .expect(201);
     let stats = admin_get(&h, "/admin/v1/stats").await;
@@ -180,7 +180,7 @@ async fn the_stats_count_pools_devices_and_files() {
     // Each pool holds its creator and its kit's device row.
     assert_eq!(stats.body["devices"], 4);
     assert_eq!(stats.body["files"], 1);
-    assert_eq!(stats.body["bytes"], 10);
+    assert_eq!(stats.body["bytes"], 2000);
     assert_eq!(
         stats.body["byApp"][0],
         serde_json::json!({"app": "notes", "pools": 1})

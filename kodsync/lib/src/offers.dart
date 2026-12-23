@@ -160,7 +160,8 @@ Future<Uint8List> openReveal({
   return nonce;
 }
 
-/// The new device's nonce, which the commitment in the hello binds.
+/// Length of the nonce an offer's reveal and answer carry. The new device's
+/// is the one the commitment in the hello binds.
 const int kOfferNonceBytes = 32;
 
 Uint8List _answerAad(String app, String offerId) =>

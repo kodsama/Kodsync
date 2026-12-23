@@ -8,6 +8,7 @@ export 'src/config.dart'
     show SecretStore, SyncConfig, kLibraryVersion, kProtocolVersion;
 export 'src/errors.dart';
 export 'src/events.dart' show PoolChange, PoolChangeKind;
+export 'src/feed_archive.dart' show FeedArchive;
 export 'src/local_discovery.dart' show LocalDiscovery;
 export 'src/folder_store.dart'
     show
@@ -16,3 +17,4 @@ export 'src/folder_store.dart'
         FolderStore,
         RouteUnavailableException;
 export 'src/models.dart' hide OfferRoute, ServerRoute, FolderRoute, PeerRoute;
+export 'src/tls/openssl.dart' show OpenSslFailure, TlsFailure;

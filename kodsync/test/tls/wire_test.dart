@@ -11,6 +11,8 @@ import 'package:kodsync/src/tls/openssl.dart';
 import 'package:kodsync/src/tls/websocket.dart';
 import 'package:test/test.dart';
 
+import '../support/tls_front.dart';
+
 const String _guid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 /// Reads one request head from [socket] and returns it as text.
@@ -63,11 +65,12 @@ void main() {
         socket.add(utf8.encode('HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n'));
         await socket.close();
       });
-      final request =
-          http.Request('POST', Uri.parse('http://127.0.0.1:${server.port}/x'))
-            ..headers['content-length'] = '999'
-            ..body = 'hi';
-      await ProfileHttpClient().send(request);
+      final front = await TlsFront.start(server.port);
+      addTearDown(front.close);
+      final request = http.Request('POST', front.url.resolve('/x'))
+        ..headers['content-length'] = '999'
+        ..body = 'hi';
+      await ProfileHttpClient(anchorsPem: front.anchors).send(request);
       final lengths = RegExp(
         r'content-length: (\d+)',
         caseSensitive: false,
@@ -94,9 +97,10 @@ void main() {
         socket.add(utf8.encode('9\r\ndata: b\n\n\r\n0\r\n\r\n'));
         await socket.close();
       });
-      final response = await ProfileHttpClient().send(
-        http.Request('GET', Uri.parse('http://127.0.0.1:${server.port}/e')),
-      );
+      final front = await TlsFront.start(server.port);
+      addTearDown(front.close);
+      final response = await ProfileHttpClient(anchorsPem: front.anchors)
+          .send(http.Request('GET', front.url.resolve('/e')));
       final events = <String>[];
       await for (final text in response.stream.transform(utf8.decoder)) {
         events.add(text);
@@ -110,7 +114,7 @@ void main() {
     test(
       'is refused before anything is sent, so no header is injected',
       () async {
-        final request = http.Request('GET', Uri.parse('http://127.0.0.1:9/x'))
+        final request = http.Request('GET', Uri.parse('https://127.0.0.1:9/x'))
           ..headers['X-Token'] = 'a\r\nInjected: yes';
         await expectLater(
           ProfileHttpClient().send(request),

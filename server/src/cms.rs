@@ -3,7 +3,7 @@
 //! SignedData (RFC 9882) with the signed body as eContent. P2 is an envelope to
 //! an ML-KEM-1024 key (RFC 5083 with the KEMRecipientInfo of RFC 9629). P3 is an
 //! envelope under a symmetric key (KEKRecipientInfo). The server verifies P1,
-//! checks P2 and P3 structure, and never opens either envelope.
+//! checks the P3 structure of blob chunks, and never opens an envelope.
 //!
 //! The reader is strict DER: definite minimal lengths, single-byte tags, no
 //! trailing bytes, and every field checked for its exact tag, length and OID.

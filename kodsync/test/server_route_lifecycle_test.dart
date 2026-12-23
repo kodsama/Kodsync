@@ -1,9 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
+
+import 'package:http/http.dart' as http;
 
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/testing.dart' show FakePool, FakeServer;
 import 'package:test/test.dart';
 
+import 'support/admit.dart';
 import 'support/scenarios.dart';
 
 /// A pool whose only route is a server: leaving and deleting must reach it.
@@ -137,5 +141,58 @@ void main() {
     expect(a.sync.pool!.routes, [old]);
     a.adapter.put('notes', 'n2', 'still on the old server', modifiedMs: 2);
     await a.sync.sync(a.adapter);
+  });
+
+  test('a welcome is not acted on before the digits are accepted: the new '
+      'device signs in to none of its routes', () async {
+    final a = await TestDevice.create(env, 'A');
+    await a.sync.createPool(
+      routes: const [PoolRoute.peers(), PoolRoute.server()],
+    );
+    final b = await TestDevice.create(env, 'B', peerHosts: const ['127.0.0.1']);
+    var signIns = 0;
+    fake.intercept = (r) {
+      if (r.url.path == '/v1/sessions' && r.body.contains(b.sync.device.id)) {
+        signIns++;
+      }
+      return null;
+    };
+    final offer = await b.sync.openOffer(adapter: b.adapter, viaServer: false);
+    final approval = await a.sync.approveOffer(
+      await a.sync.readOffer(offer.qrText),
+    );
+    final (welcome, digits) = await admitOffer(a.sync, approval, b.sync, offer);
+    expect(welcome, isNotNull);
+    expect(signIns, 0, reason: 'nothing the welcome names was contacted');
+
+    await b.sync.acceptWelcome(welcome!, digits: digits, adapter: b.adapter);
+    expect(signIns, greaterThan(0));
+  });
+
+  test('a server that refuses a sync for now keeps its code and details in '
+      'the route outcome', () async {
+    final a = await serverPool('A');
+    fake.intercept = (r) => r.url.path.contains('/files')
+        ? http.Response(
+            jsonEncode({
+              'error': {'code': 'rate_limited', 'message': 'slow down'},
+            }),
+            429,
+            headers: {'content-type': 'application/json', 'retry-after': '7'},
+          )
+        : null;
+    a.adapter.put('notes', 'n2', 'y', modifiedMs: 2);
+    final report = await a.sync.sync(a.adapter);
+    final error = report.routes.single.error;
+    expect(
+      error,
+      isA<RouteUnavailableException>()
+          .having((e) => e.code, 'code', 'rate_limited')
+          .having(
+            (e) => (e.cause! as SyncApiException).details['retryAfter'],
+            'retryAfter',
+            7,
+          ),
+    );
   });
 }

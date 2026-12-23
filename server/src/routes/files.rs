@@ -20,6 +20,7 @@ use crate::chain::{self, Entry, KIT_ACTOR, Kind, Payload};
 use crate::db::{Scope, begin_write};
 use crate::error::ApiError;
 use crate::feed::{SEGMENT_MAX_BYTES, Segment, segment_seq};
+use crate::protocol::{DEPRECATIONS, check_not_retired};
 use crate::routes::pools::{PoolRow, fetch_pool};
 use crate::state::AppState;
 
@@ -27,6 +28,18 @@ use crate::state::AppState;
 const ROOTS: [&str; 6] = ["feeds", "wraps", "recover", "offers", "clock", "blobs"];
 const PATH_MAX_BYTES: usize = 512;
 const PATH_DEPTH_MAX: usize = 6;
+/// Every blob chunk is sealed padded to this size, the last one included, so
+/// the server can check its envelope without opening it.
+pub const BLOB_CHUNK_CONTENT_BYTES: usize = 4 * 1024 * 1024;
+
+/// `blobs/<blobId>/<index>.chunk`, the only file a blob is made of.
+fn is_blob_chunk(parts: &[&str]) -> bool {
+    matches!(parts, ["blobs", _, name] if name.ends_with(".chunk"))
+}
+
+/// The least a file costs against the pool's bytes. Without it empty files
+/// would be free, and one member could fill the store with rows.
+pub const FILE_CHARGE_MIN: i64 = 1024;
 /// The device id a pool's recovery kit signs in as. Its key is the kit's sign
 /// key; a recovering device uses it to read the pool and to write its
 /// recovery files before it is a member. No device draws this id: theirs are
@@ -144,20 +157,40 @@ pub async fn put(
     if auth.device_id == KIT_DEVICE && !matches!(parts[0], "recover" | "clock") {
         return Err(chain::not_permitted());
     }
+    // ML-DSA checks run before the write lock, against the keys a plain read
+    // sees, so one large segment does not stall every writer of the pool.
+    // Under the lock a key that changed meanwhile is checked again.
+    // A path that holds a file answers 409 before any check: a device that
+    // rekeyed republishes its old segments, which its new key did not sign.
+    let checked = if parts[0] == "feeds" {
+        let mut conn = state.db.acquire().await?;
+        if file_held(&mut conn, &pool_id, &path).await? {
+            return Err(file_exists());
+        }
+        let pool = fetch_pool(&mut conn, &pool_id).await?;
+        Some(precheck_segment(&mut conn, &pool, &parts, &data).await?)
+    } else {
+        None
+    };
     let mut tx = begin_write(&state, Scope::Pool(&pool_id)).await?;
     auth.recheck(&mut tx).await?;
     let pool = fetch_pool(&mut tx, &pool_id).await?;
-    let held: Option<i64> =
-        sqlx::query_scalar("SELECT 1 FROM pool_files WHERE pool_id = $1 AND path = $2")
-            .bind(&pool_id)
-            .bind(&path)
-            .fetch_optional(&mut *tx)
-            .await?;
-    if held.is_some() {
-        return Err(ApiError::conflict("file_exists", "The path holds a file."));
+    check_not_retired(
+        u16::try_from(pool.protocol).unwrap_or(u16::MAX),
+        DEPRECATIONS,
+        &crate::day(crate::now()),
+    )?;
+    if file_held(&mut tx, &pool_id, &path).await? {
+        return Err(file_exists());
     }
-    if parts[0] == "feeds" {
-        check_segment(&mut tx, &pool, &parts, &data).await?;
+    if let Some(checked) = checked {
+        apply_segment(&mut tx, &pool, &data, checked).await?;
+    }
+    if is_blob_chunk(&parts) && !crate::cms::check_p3(&data, BLOB_CHUNK_CONTENT_BYTES) {
+        return Err(ApiError::invalid(
+            "body",
+            "A blob chunk is one P3 envelope of 4 MiB content.",
+        ));
     }
     // A recovery's start and complete are kit-signed chain entries kept as
     // files: the start names the recovering device, the complete lets it in.
@@ -166,9 +199,9 @@ pub async fn put(
             .last()
             .is_some_and(|n| n.ends_with(".start") || n.ends_with(".complete"))
     {
-        apply_entry(&mut tx, &pool, &data).await?;
+        apply_entry(&mut tx, &pool, &data, None).await?;
     }
-    let size = data.len() as i64;
+    let size = (data.len() as i64).max(FILE_CHARGE_MIN);
     if pool.bytes + size > state.config.pool_bytes {
         return Err(ApiError::pool_quota(state.config.pool_bytes));
     }
@@ -205,16 +238,18 @@ pub async fn delete(
     let mut tx = begin_write(&state, Scope::Pool(&pool_id)).await?;
     auth.recheck(&mut tx).await?;
     // A device removes its own feed's segments; only the owner, deleting the
-    // pool, removes another's.
-    if parts[0] == "feeds" && parts.get(1).is_some_and(|d| *d != auth.device_id) {
+    // pool, removes another's, or the whole `feeds` folder with every feed.
+    if parts[0] == "feeds" && parts.get(1).is_none_or(|d| *d != auth.device_id) {
         let owner = fetch_pool(&mut tx, &pool_id).await?.owner_id;
         if owner != auth.device_id {
             return Err(chain::not_permitted());
         }
     }
     let prefix = format!("{path}/");
+    // What each file was charged: at least `FILE_CHARGE_MIN`.
     let freed: i64 = sqlx::query_scalar(
-        "SELECT CAST(COALESCE(SUM(length(data)), 0) AS BIGINT) FROM pool_files
+        "SELECT CAST(COALESCE(SUM(CASE WHEN length(data) < 1024 THEN 1024 ELSE length(data) END), 0)
+         AS BIGINT) FROM pool_files
          WHERE pool_id = $1 AND (path = $2 OR substr(path, 1, CAST($3 AS INTEGER)) = $4)",
     )
     .bind(&pool_id)
@@ -232,11 +267,14 @@ pub async fn delete(
     .bind(&prefix)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("UPDATE pools SET bytes = bytes - $1 WHERE id = $2")
-        .bind(freed)
-        .bind(&pool_id)
-        .execute(&mut *tx)
-        .await?;
+    // Files written before the minimum charge cost less than they now free.
+    sqlx::query(
+        "UPDATE pools SET bytes = CASE WHEN bytes < $1 THEN 0 ELSE bytes - $1 END WHERE id = $2",
+    )
+    .bind(freed)
+    .bind(&pool_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -245,12 +283,18 @@ pub async fn delete(
 /// seq, signed with that device's current key. Any member may relay it: a
 /// route that missed a segment gets it from whichever device holds it. Its
 /// chain entries then update which devices the server lets write.
-async fn check_segment(
+struct Checked {
+    writer_key: Vec<u8>,
+    /// For each chain entry, the key it verified under, if any.
+    entry_keys: Vec<Option<Vec<u8>>>,
+}
+
+async fn precheck_segment(
     conn: &mut AnyConnection,
     pool: &PoolRow,
     parts: &[&str],
     data: &[u8],
-) -> Result<(), ApiError> {
+) -> Result<Checked, ApiError> {
     let invalid = |why: &'static str| ApiError::invalid("body", why);
     let [_, writer, name] = parts else {
         return Err(bad_path());
@@ -268,16 +312,63 @@ async fn check_segment(
     {
         return Err(invalid("the segment names another pool, device or seq"));
     }
-    let key = device_key(conn, &pool.id, writer)
+    let writer_key = device_key(conn, &pool.id, writer)
         .await?
         .ok_or_else(chain::not_permitted)?;
-    if !segment.verify(&key) {
+    if !segment.verify(&writer_key) {
         return Err(invalid("the segment is not signed by its device"));
     }
+    let mut entry_keys = Vec::new();
     for raw in segment.chain_entries() {
-        apply_entry(conn, pool, raw).await?;
+        let key = match Entry::parse(raw) {
+            Ok(entry) => match entry_key(conn, pool, &entry).await? {
+                Some(key) if chain::verify_entry(&entry, &pool.app, &pool.id, &key) => Some(key),
+                _ => None,
+            },
+            Err(_) => None,
+        };
+        entry_keys.push(key);
+    }
+    Ok(Checked {
+        writer_key,
+        entry_keys,
+    })
+}
+
+async fn apply_segment(
+    conn: &mut AnyConnection,
+    pool: &PoolRow,
+    data: &[u8],
+    checked: Checked,
+) -> Result<(), ApiError> {
+    let segment = Segment::parse(data).map_err(|why| ApiError::invalid("body", why))?;
+    let key = device_key(conn, &pool.id, &segment.device_id)
+        .await?
+        .ok_or_else(chain::not_permitted)?;
+    if key != checked.writer_key && !segment.verify(&key) {
+        return Err(ApiError::invalid(
+            "body",
+            "the segment is not signed by its device",
+        ));
+    }
+    for (raw, verified) in segment.chain_entries().zip(checked.entry_keys) {
+        apply_entry(conn, pool, raw, verified.as_deref()).await?;
     }
     Ok(())
+}
+
+async fn file_held(conn: &mut AnyConnection, pool_id: &str, path: &str) -> Result<bool, ApiError> {
+    let held: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM pool_files WHERE pool_id = $1 AND path = $2")
+            .bind(pool_id)
+            .bind(path)
+            .fetch_optional(conn)
+            .await?;
+    Ok(held.is_some())
+}
+
+fn file_exists() -> ApiError {
+    ApiError::conflict("file_exists", "The path holds a file.")
 }
 
 async fn device_key(
@@ -294,15 +385,38 @@ async fn device_key(
     .await?)
 }
 
+/// The key an entry must verify under. Recovery entries come from the kit
+/// alone, and only the kit signs them. Every other entry comes from a device
+/// the pool still holds.
+async fn entry_key(
+    conn: &mut AnyConnection,
+    pool: &PoolRow,
+    entry: &Entry,
+) -> Result<Option<Vec<u8>>, ApiError> {
+    let recovery = matches!(entry.kind, Kind::RecoverStart | Kind::RecoverComplete);
+    match (entry.actor == KIT_ACTOR, recovery) {
+        (true, true) => Ok(Some(
+            sqlx::query_scalar("SELECT recovery_sign_pub FROM pools WHERE id = $1")
+                .bind(&pool.id)
+                .fetch_one(&mut *conn)
+                .await?,
+        )),
+        (false, false) => device_key(conn, &pool.id, &entry.actor).await,
+        _ => Ok(None),
+    }
+}
+
 /// Applies one chain entry to the devices the server lets write. Entries are
 /// taken in any order and forks are not settled here: the devices decide the
 /// chain. An entry that does not parse, verify or hold the authority its kind
 /// needs changes nothing and is not an error: the segment is still stored, and
-/// the devices judge the chain.
+/// the devices judge the chain. `verified` is the key the entry already
+/// verified under outside the lock; the check runs again only if that changed.
 pub(crate) async fn apply_entry(
     conn: &mut AnyConnection,
     pool: &PoolRow,
     raw: &[u8],
+    verified: Option<&[u8]>,
 ) -> Result<(), ApiError> {
     let Ok(entry) = Entry::parse(raw) else {
         return Ok(());
@@ -310,26 +424,27 @@ pub(crate) async fn apply_entry(
     let Ok(payload) = Payload::parse(entry.kind, &entry.payload) else {
         return Ok(());
     };
-    // Recovery entries come from the kit alone, and only the kit signs them.
-    // Every other entry comes from a device the pool still holds.
-    let recovery = matches!(entry.kind, Kind::RecoverStart | Kind::RecoverComplete);
-    let (owner, recovery_key): (String, Vec<u8>) =
-        sqlx::query_as("SELECT owner_id, recovery_sign_pub FROM pools WHERE id = $1")
+    let Some(key) = entry_key(conn, pool, &entry).await? else {
+        return Ok(());
+    };
+    if verified != Some(key.as_slice()) && !chain::verify_entry(&entry, &pool.app, &pool.id, &key) {
+        return Ok(());
+    }
+    let (owner, kit_seq, owner_seq): (String, i64, i64) =
+        sqlx::query_as("SELECT owner_id, kit_seq, owner_seq FROM pools WHERE id = $1")
             .bind(&pool.id)
             .fetch_one(&mut *conn)
             .await?;
-    let key = match (entry.actor == KIT_ACTOR, recovery) {
-        (true, true) => Some(recovery_key),
-        (true, false) => None,
-        (false, true) => None,
-        (false, false) => device_key(conn, &pool.id, &entry.actor).await?,
-    };
-    let Some(key) = key else { return Ok(()) };
-    if !chain::verify_entry(&entry, &pool.app, &pool.id, &key) {
-        return Ok(());
-    }
     if !authorized(conn, pool, &entry, &owner, &payload).await? {
         return Ok(());
+    }
+    // A signed entry stays valid forever and snapshots carry old ones again:
+    // an older kit or owner entry must not undo a later one.
+    let seq = i64::try_from(entry.seq).unwrap_or(i64::MAX);
+    match payload {
+        Payload::Kit { .. } if seq <= kit_seq => return Ok(()),
+        Payload::Owner { .. } if seq <= owner_seq => return Ok(()),
+        _ => {}
     }
     let now = crate::now();
     match payload {
@@ -412,8 +527,9 @@ pub(crate) async fn apply_entry(
             .await?;
         }
         Payload::Owner { device_id } => {
-            sqlx::query("UPDATE pools SET owner_id = $1 WHERE id = $2")
+            sqlx::query("UPDATE pools SET owner_id = $1, owner_seq = $2 WHERE id = $3")
                 .bind(&device_id)
+                .bind(seq)
                 .bind(&pool.id)
                 .execute(&mut *conn)
                 .await?;
@@ -428,10 +544,12 @@ pub(crate) async fn apply_entry(
             crate::routes::kits::replace(conn, &pool.id, &crate::wire::b64u(&kit_id), &kit_package)
                 .await?;
             sqlx::query(
-                "UPDATE pools SET recovery_sign_pub = $1, recovery_box_pub = $2 WHERE id = $3",
+                "UPDATE pools SET recovery_sign_pub = $1, recovery_box_pub = $2, kit_seq = $3
+                 WHERE id = $4",
             )
             .bind(&sign_pub)
             .bind(&box_pub)
+            .bind(seq)
             .bind(&pool.id)
             .execute(&mut *conn)
             .await?;
@@ -470,9 +588,16 @@ async fn authorized(
     Ok(match payload {
         Payload::Add { .. } | Payload::Rekey { .. } => true,
         Payload::RecoverStart { .. } | Payload::RecoverComplete { .. } => true,
+        // The owner leaving with members left would strand the pool: nobody
+        // could pass the owner check again. It transfers ownership first.
+        Payload::Remove { device_id } if *device_id == owner => {
+            by_owner && !others_live(conn, &pool.id, owner).await?
+        }
         Payload::Remove { device_id } => by_owner || *device_id == entry.actor,
         Payload::Kit { .. } => by_owner,
-        Payload::Owner { device_id } => by_owner && device_live(conn, &pool.id, device_id).await?,
+        Payload::Owner { device_id } => {
+            by_owner && device_id != owner && device_live(conn, &pool.id, device_id).await?
+        }
         _ => false,
     })
 }
@@ -485,8 +610,28 @@ async fn device_live(
     Ok(device_key(conn, pool_id, device_id).await?.is_some())
 }
 
+/// Whether a device other than `owner` and the kit is still in the pool.
+async fn others_live(
+    conn: &mut AnyConnection,
+    pool_id: &str,
+    owner: &str,
+) -> Result<bool, ApiError> {
+    let other: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM devices WHERE pool_id = $1 AND id <> $2 AND id <> $3
+         AND status <> 'removed' LIMIT 1",
+    )
+    .bind(pool_id)
+    .bind(owner)
+    .bind(KIT_DEVICE)
+    .fetch_optional(conn)
+    .await?;
+    Ok(other.is_some())
+}
+
 /// Lets a device the chain admitted sign in: it is invited until its first
-/// session makes it active.
+/// session makes it active. A removed id never comes back: its device row
+/// goes after a while, but the removal stays, and an old signed add replayed
+/// after that would otherwise let the device in again.
 async fn invite(
     conn: &mut AnyConnection,
     pool: &PoolRow,
@@ -500,7 +645,8 @@ async fn invite(
          (pool_id, id, status, sign_pub, box_pub, platform, client, library, protocol_min,
           protocol_max, joined_on, joined_protocol, joined_library, last_seen_on, read_seq,
           invite_expires_at, removed_on)
-         VALUES ($1, $2, 'invited', $3, $4, '', '', '', $5, $5, $6, $5, '', $6, 0, NULL, NULL)
+         SELECT $1, $2, 'invited', $3, $4, '', '', '', $5, $5, $6, $5, '', $6, 0, NULL, NULL
+         WHERE NOT EXISTS (SELECT 1 FROM removals WHERE pool_id = $1 AND device_id = $2)
          ON CONFLICT (pool_id, id) DO NOTHING",
     )
     .bind(&pool.id)

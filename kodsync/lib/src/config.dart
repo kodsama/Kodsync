@@ -5,7 +5,7 @@ import 'crypto.dart' show kProtocolVersion;
 export 'crypto.dart' show kProtocolVersion;
 
 /// The library version, reported to the server and written to backup headers.
-const String kLibraryVersion = '1.3.0';
+const String kLibraryVersion = '1.4.0';
 
 /// Protocol 2 is the only one this build reads or writes.
 const int kProtocolMin = kProtocolVersion;
@@ -57,9 +57,11 @@ class SyncConfig {
   /// 2 to 32 of `a-z0-9-`, starting with a letter.
   final String appId;
 
-  /// The app's default server: `https`, or `http` on a loopback host, with no
-  /// path. Folder-only and peer-only apps have no server, but must still pass
-  /// a valid URL here; it is never contacted unless a pool uses a server route.
+  /// The app's default server: `https`, with no path. Plain http is refused,
+  /// loopback included. Folder-only and peer-only apps have no server, but must still pass
+  /// a valid URL here. A folder pool contacts it only through a server route.
+  /// A peers pool asks it for the rendezvous and the relay when it answers,
+  /// and syncs without it when it does not.
   final Uri server;
 
   /// The app and its version as the server logs them, 1 to 64 printable ASCII
@@ -122,17 +124,7 @@ final RegExp _appPattern = RegExp(r'^[a-z][a-z0-9-]{1,31}$');
 
 bool isValidApp(String app) => _appPattern.hasMatch(app);
 
-final RegExp _loopbackV4 = RegExp(
-  r'^127(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$',
-);
-
-bool _isLoopback(String host) =>
-    host == 'localhost' ||
-    host == '::1' ||
-    host == '[::1]' ||
-    _loopbackV4.hasMatch(host);
-
-/// Throws [ArgumentError] unless [server] is https, or http on a loopback host.
+/// Throws [ArgumentError] unless [server] is https with no path.
 void checkServer(Uri server) {
   // The offer QR carries only the origin, so a server under a path could
   // never be reached by the joining device. Credentials never go in a URL.
@@ -142,13 +134,12 @@ void checkServer(Uri server) {
       (server.path.isEmpty || server.path == '/') &&
       !server.hasQuery &&
       !server.hasFragment &&
-      (server.scheme == 'https' ||
-          (server.scheme == 'http' && _isLoopback(server.host)));
+      server.scheme == 'https';
   if (!ok) {
     throw ArgumentError.value(
       server.toString(),
       'server',
-      'must be https, or http on a loopback host, with no path',
+      'must be https with no path',
     );
   }
 }

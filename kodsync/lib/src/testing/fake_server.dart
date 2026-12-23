@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import '../chain.dart';
 import '../cms.dart';
 import '../codec.dart';
+import '../config.dart' show originOf;
 import '../crypto.dart';
 import '../feed.dart';
 
@@ -68,8 +69,8 @@ class FakeOffer {
 /// serves. It is not the reference: the end-to-end suite covers the real
 /// server.
 ///
-/// Use [client] as the `httpClient` of each `Kodsync` and a loopback server
-/// URL such as `http://127.0.0.1:8080`. The host in the URL is ignored.
+/// Use [client] as the `httpClient` of each `Kodsync` and any https server
+/// URL, such as `https://sync.test`. The host in the URL is ignored.
 ///
 /// The knobs an app test may set:
 /// - [entitlementFor]: the pool-creation gate. Creation needs the entitlement
@@ -246,7 +247,9 @@ class FakeServer {
     if (method == 'POST' && path == '/v1/feed-pools') {
       return _createPool(body());
     }
-    if (method == 'POST' && path == '/v1/sessions') return _session(body());
+    if (method == 'POST' && path == '/v1/sessions') {
+      return _session(body(), originOf(r.url));
+    }
     final kit = m('/v1/kits/([^/]+)');
     if (kit != null && method == 'GET') return _getKit(kit[1]!);
     final offer = m('/v1/offers/([^/]+)/([^/]+)');
@@ -393,7 +396,13 @@ class FakeServer {
     return _err(404, 'kit_not_found');
   }
 
-  Future<bool> _verify(J body, FakePool pool, String deviceId, Uint8List key) {
+  Future<bool> _verify(
+    J body,
+    FakePool pool,
+    String deviceId,
+    Uint8List key,
+    String origin,
+  ) {
     final c = body['challenge']! as String;
     if (!challenges.remove(c)) return Future.value(false);
     return wireVerifies(
@@ -404,6 +413,7 @@ class FakeServer {
         challenge: c,
         poolId: pool.id,
         deviceId: deviceId,
+        origin: origin,
       ),
       unb64u(body['signature']! as String),
     );
@@ -415,11 +425,11 @@ class FakeServer {
     return {'token': t, 'expiresAt': _now() + 3600};
   }
 
-  Future<http.Response> _session(J body) async {
+  Future<http.Response> _session(J body, String origin) async {
     final pool = pools[body['poolId']];
     final d = pool?.devices[body['deviceId']];
     if (pool == null || d == null) return _err(401, 'signature_invalid');
-    if (!await _verify(body, pool, d.id, d.signPub)) {
+    if (!await _verify(body, pool, d.id, d.signPub, origin)) {
       return _err(401, 'signature_invalid');
     }
     if (d.status == 'removed') return _removed(pool, d.id);

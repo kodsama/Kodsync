@@ -33,7 +33,7 @@ pub async fn run(state: AppState) {
 /// round and the others skip it. Session-scoped: it ends with its connection.
 pub const SWEEP_LOCK: i64 = 0x6b6f_6473_7765_6570;
 
-/// The longest rate-limit window, a day (pool creation per day, rekeys per day). A
+/// The longest rate-limit window, a day (pool creation per day). A
 /// counter older than this has expired for every limiter, so it can be deleted.
 const LONGEST_WINDOW_SECS: i64 = 86_400;
 

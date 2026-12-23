@@ -241,12 +241,27 @@ class FeedWriter {
       throw KodsyncException('the folder refused segment $seq and has none');
     }
     if (constantTimeEquals(have, raw)) return;
-    if (have.length < raw.length && _isPrefix(have, raw)) {
+    // A torn write, or bytes this device never signed: anyone who can write
+    // the folder could plant them, and leaving them would stop this feed for
+    // good. Only a segment this device signed is kept, as readers judge two of
+    // those at one seq.
+    if ((have.length < raw.length && _isPrefix(have, raw)) ||
+        !await _signedHere(have)) {
       await folder.delete(path);
       if (await folder.writeOnce(path, raw)) return;
-      throw KodsyncException('the folder refused torn segment $seq again');
+      throw KodsyncException('the folder refused segment $seq again');
     }
     throw IntegrityException('the folder holds other bytes for segment $seq');
+  }
+
+  Future<bool> _signedHere(Uint8List bytes) async {
+    try {
+      final segment = Segment.parse(bytes);
+      return segment.deviceId == deviceId &&
+          await segment.verify(signer.publicKey);
+    } on FormatException {
+      return false;
+    }
   }
 
   static bool _isPrefix(Uint8List short, Uint8List full) {

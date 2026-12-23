@@ -372,9 +372,14 @@ class Kodsync {
   final Expando<String> _confirmedDigits = Expando('confirmed digits');
 
   /// Member side: the peer session each read offer opened, until the offer is
-  /// approved and its snapshot sent.
-  final Map<String, ({PeerSession session, String endpoint})> _peerSessions =
-      {};
+  /// approved and its snapshot sent, declined, or read again. Its offer files
+  /// stay with it: they are no route's business, and a server mailbox would
+  /// refuse a hello this device did not open.
+  final Map<
+    String,
+    ({PeerSession session, String endpoint, MemoryFolderStore files})
+  >
+  _peerSessions = {};
 
   /// Wipes the unconfirmed kit entropy and forgets it. Called once the kit is
   /// confirmed or the pool is left, so the words cannot be recovered from
@@ -575,7 +580,6 @@ class Kodsync {
   /// This device's identity. Throws [StateError] before [open].
   DeviceIdentity get device => _dev.identity;
 
-  /// Null when this device is in no pool.
   /// The pool this device belongs to, or null when it is in none. Throws
   /// [StateError] before [open].
   PoolMembership? get pool {
@@ -774,8 +778,8 @@ class Kodsync {
     _dropPendingEntropy();
   }
 
-  /// Calls made outside [_call] map the server's protocol refusal the same
-  /// way, so apps see one exception type for it.
+  /// Maps the server's protocol refusal to [IncompatibleProtocolException], so
+  /// apps see one exception type for it.
   Future<T> _mapProtocol<T>(Future<T> call) async {
     try {
       return await call;
@@ -813,6 +817,7 @@ class Kodsync {
         challenge: ch.challenge,
         poolId: poolId,
         deviceId: id,
+        origin: originOf(server),
       ),
     );
     return _mapProtocol(
@@ -1379,7 +1384,7 @@ class Kodsync {
           await _folderKit(await _readFolderView(shared, id), words),
         );
       case final ServerPoolRoute server:
-        final kit = await _hostedKit(_apiFor(server.origin!), words);
+        final kit = await _serverKit(_apiFor(server.origin!), words);
         final store = await _poolFolder(id, [server], kit: kit.sign);
         return _startFolderRecovery(
           store,
@@ -1421,7 +1426,7 @@ class Kodsync {
           routes: [folder],
         );
       case final ServerPoolRoute server:
-        final kit = await _hostedKit(_apiFor(server.origin!), words);
+        final kit = await _serverKit(_apiFor(server.origin!), words);
         final store = await _poolFolder(id, [server], kit: kit.sign);
         final membership = await _completeFolderRecovery(
           id,
@@ -1455,7 +1460,7 @@ class Kodsync {
   }
 
   /// Vetoes the open recovery of [deviceId]. The device is refused, and the
-  /// pool's kit is due for replacement: until [newRecoveryKit] lands, no
+  /// pool's kit is due for replacement: until [confirmRecoveryKit] lands, no
   /// recovery starts, and only the owner may replace the kit.
   Future<void> vetoRecovery(String deviceId) => _exclusive(() {
     return _vetoFolderRecovery(deviceId);
@@ -1503,7 +1508,7 @@ class Kodsync {
 
   /// The kit of [words] as the server holds it under the words' id. No
   /// package under that id means the words are not this pool's kit.
-  Future<_KitKeyRecord> _hostedKit(SyncApi api, String words) async {
+  Future<_KitKeyRecord> _serverKit(SyncApi api, String words) async {
     final entropy = await _entropyOf(words);
     final Uint8List package;
     try {
@@ -1715,16 +1720,26 @@ class Kodsync {
   /// error cancels the offer and is rethrown, so a failed pairing never joins
   /// and the offer cannot be reused.
   ///
+  /// A device already in a pool leaves it and loses its synced rows when it
+  /// joins another. Then [confirmReplace] gets the current pool's keyword once
+  /// the welcome arrives, and the join goes on only when it returns true;
+  /// without it such a device is refused at once with
+  /// [AlreadyInPoolException], before any offer opens.
+  ///
   /// Returns the new membership. Use [openOffer] and [acceptWelcome] directly
   /// to show the welcome's keyword or to choose [deleteOldPoolIfLast].
   Future<PoolMembership?> joinPool({
     required SyncAdapter adapter,
     required FutureOr<void> Function(String qrText) showQr,
     required FutureOr<bool> Function(String digits) confirmDigits,
+    FutureOr<bool> Function(String currentKeyword)? confirmReplace,
     Uri? server,
     bool viaServer = true,
     bool Function()? cancelled,
   }) async {
+    if (_pool != null && confirmReplace == null) {
+      throw const AlreadyInPoolException();
+    }
     final offer = await openOffer(
       adapter: adapter,
       server: server,
@@ -1738,7 +1753,10 @@ class Kodsync {
         cancelled: () => refused || (cancelled?.call() ?? false),
         onDigits: (digits) async => refused = !await confirmDigits(digits),
       );
-      if (welcome == null || refused) {
+      final replacing = welcome?.replacesPoolKeyword;
+      if (welcome == null ||
+          refused ||
+          (replacing != null && !await confirmReplace!(replacing))) {
         await cancelOffer(offer);
         return null;
       }
@@ -1797,6 +1815,7 @@ class Kodsync {
         if (digits != null && !reported) {
           reported = true;
           await onDigits?.call(digits);
+          if (cancelled?.call() ?? false) return null;
         }
         if (digits != null) {
           final blob = await _routeWelcome(offer, offer.route!);
@@ -1976,25 +1995,23 @@ class Kodsync {
     if (await keys.keyword() != welcome.keyword) {
       throw const IntegrityException('keyword does not match the keys');
     }
-    FolderMode? folder;
-    var routes = const <PoolRoute>[];
-    var standIns = const <PoolRoute, PoolRoute>{};
-    switch (route) {
-      case ServerRoute():
-        routes = _welcomeRoutes(welcome);
-        folder = await _poolFolder(welcome.poolId, routes);
-      case FolderRoute():
-        // This device keeps reaching the folder the way it found the offer.
-        routes = _welcomeRoutes(welcome);
-        standIns = _standIns(routes, route.descriptor);
-        folder = await _poolFolder(welcome.poolId, routes, standIns: standIns);
-      case PeerRoute():
-        routes = _welcomeRoutes(welcome);
-        folder = await _poolFolder(welcome.poolId, routes);
-        if (welcome.peer) {
-          await _movePeerOfferFiles(offer.offerId, route.mailbox, folder.store);
-        }
+    final routes = _welcomeRoutes(welcome);
+    // This device keeps reaching the folder the way it found the offer.
+    final standIns = route is FolderRoute
+        ? _standIns(routes, route.descriptor)
+        : const <PoolRoute, PoolRoute>{};
+    Future<FolderMode> open() async {
+      final folder = await _poolFolder(
+        welcome.poolId,
+        routes,
+        standIns: standIns,
+      );
+      if (route is PeerRoute && welcome.peer) {
+        await _movePeerOfferFiles(offer.offerId, route.mailbox, folder.store);
+      }
+      return folder;
     }
+
     final Compatibility compatibility;
     if (_pool?.keys.poolId == welcome.poolId) {
       compatibility = Compatibility.alreadyMember;
@@ -2010,7 +2027,7 @@ class Kodsync {
       replacesPoolKeyword: _pool?.keyword,
       compatibility: compatibility,
       digits: digits,
-      folder: folder,
+      open: open,
       routes: routes,
       standIns: standIns,
     );
@@ -2075,7 +2092,7 @@ class Kodsync {
     }
     return _acceptFolderWelcome(
       welcome,
-      welcome.folder!,
+      await welcome.open!(),
       adapter: adapter,
       deleteOldPoolIfLast: deleteOldPoolIfLast,
     );
@@ -2183,7 +2200,9 @@ class Kodsync {
         'Call confirmationDigits and have the person compare the digits first.',
       );
     }
-    await _admitFolderDevice(approval);
+    // The admission is appended to this device's feed, so it waits for a
+    // running sync: two appends at once would take the same seq.
+    await _exclusive(() => _admitFolderDevice(approval));
     await _servePeerSnapshot(approval.preview);
   }
 
@@ -2205,7 +2224,10 @@ class Kodsync {
   }) async {
     final preview = await readOffer(qrText);
     final approval = await approveOffer(preview);
-    if (!await confirmDigits(await confirmationDigits(approval))) return false;
+    if (!await confirmDigits(await confirmationDigits(approval))) {
+      await _dropPeerSession(preview.keys.offerId);
+      return false;
+    }
     await admitDevice(approval);
     return waitForJoin(preview, cancelled: cancelled);
   }
@@ -2264,7 +2286,7 @@ class Kodsync {
   }
 
   /// Hands the owner role to another active device. Only the owner may call
-  /// it; the server refuses anyone else with `not_permitted`.
+  /// it; anyone else is refused with `not_permitted`.
   Future<void> transferOwnership(String deviceId) => _exclusive(() async {
     if (deviceId == _dev.id) {
       throw ArgumentError.value(deviceId, 'deviceId', 'already the owner');

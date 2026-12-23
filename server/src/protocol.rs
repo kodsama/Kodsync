@@ -3,7 +3,7 @@
 //!
 //! To announce a retirement in a release: add `(protocol, sunset day, message)`
 //! to `DEPRECATIONS`. Clients then see `protocol_deprecated` in `/v1/meta` and
-//! pool info; from the sunset day record writes to pools on that protocol answer
+//! pool info; from the sunset day file writes to pools on that protocol answer
 //! `426 protocol_retired`. To recommend a newer protocol, raise
 //! `PROTOCOL_RECOMMENDED`; pools below it get `upgrade_available`.
 
@@ -64,7 +64,7 @@ pub const RENDEZVOUS_TTL_SECS: i64 = 120;
 /// Live presences one topic may hold. A pool's devices that each post every
 /// minute keep about two live presences apiece.
 pub const RENDEZVOUS_PER_TOPIC: i64 = 64;
-/// Live presences one address (IPv6: /64) may hold, across topics.
+/// Live presences one address (IPv6: its /48 site) may hold, across topics.
 pub const RENDEZVOUS_PER_ADDRESS: i64 = 64;
 /// Live presences the server holds at once. Past it a post answers `server_busy`.
 pub const RENDEZVOUS_MAX_LIVE: i64 = 100_000;
@@ -80,14 +80,14 @@ pub const RELAY_MAX_MESSAGE_BYTES: usize = 260 * 1024;
 pub const RELAY_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// A relayed pairing ends after this long, whatever it carries.
 pub const RELAY_MAX_SECS: u64 = 600;
-/// Open relay sockets, listeners and dialers, one address (IPv6: /64) may hold.
+/// Open relay sockets, listeners and dialers, one address (IPv6: its /48 site) may hold.
 pub const RELAY_PER_ADDRESS: usize = 4;
 /// Listeners waiting for a dialer, per relayed pairing the server allows. A
 /// listener holds its socket for `RELAY_WAIT_SECS`, so this bounds the sockets
 /// waiting at any time, whatever the number of sources.
 pub const RELAY_WAITING_PER_PAIRING: usize = 4;
 /// `Retry-After` for `server_busy` when a cap on unauthenticated rows is reached.
-/// Challenges last 120 s and offers 10 min, so a short wait frees room.
+/// Challenges last 60 s and offers 15 min, so a short wait frees room.
 pub const BUSY_RETRY_SECS: u64 = 30;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Notice {

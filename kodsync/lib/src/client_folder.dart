@@ -67,29 +67,36 @@ extension _FolderPools on Kodsync {
     await _folderWriter(p.keys.poolId).append(entries);
   }
 
-  /// Takes the route list the feeds settled on. A pool whose feeds hold no
-  /// route record yet (made by 1.1) keeps the list it has. Returns whether
-  /// the list changed, so the sync opens the new routes when it ends.
+  /// Takes the route changes the feeds hold: a route with a live record is
+  /// added, and a held route goes only when its own record is deleted. A
+  /// member that writes a record naming one route therefore cannot drop the
+  /// others silently; removing one takes a delete each member reads. A pool
+  /// whose feeds hold no route record yet (made by 1.1) keeps the list it
+  /// has. Returns whether the list changed, so the sync opens the new routes
+  /// when it ends.
   Future<bool> _adoptRoutes(Map<String, Uint8List?> records) async {
     if (records.isEmpty) return false;
     final p = _requirePool;
-    final listed = <PoolRoute>[];
+    final next = [
+      for (final r in p.routes)
+        if (!records.containsKey(await _routeId(r)) ||
+            records[await _routeId(r)] != null)
+          r,
+    ];
     for (final body in records.values) {
       if (body == null) continue;
+      final PoolRoute route;
       try {
-        listed.add(PoolRoute.fromJson(jsonDecode(utf8.decode(body))));
+        route = PoolRoute.fromJson(jsonDecode(utf8.decode(body)));
       } on FormatException {
         // A route this build cannot read is left out, as an unknown record is.
         continue;
       }
+      if (!next.contains(route)) next.add(route);
     }
-    if (listed.isEmpty) return false;
-    final next = [
-      for (final r in p.routes)
-        if (listed.contains(r)) r,
-      for (final r in listed)
-        if (!p.routes.contains(r)) r,
-    ];
+    // A delete of every route would leave the pool nowhere to sync; the
+    // devices keep what they hold until a route is listed again.
+    if (next.isEmpty) return false;
     if (next.length == p.routes.length &&
         next.every((r) => p.routes.contains(r))) {
       return false;
@@ -652,6 +659,9 @@ extension _FolderPools on Kodsync {
       listingRefusals: refusals,
       signatures: _signatures,
       loose: loose,
+      genesis: _pool?.keys.poolId == poolId
+          ? _pool!.chain.hashes.firstOrNull
+          : null,
       recoveryElapsed: asPeer
           ? null
           : folderRecoveryClock(
@@ -681,8 +691,9 @@ extension _FolderPools on Kodsync {
     // is the folder showing less than it verified, so it throws. Another device's rollback is only reported: a
     // removed device's newest segment, deleted by anyone, must not lock the pool.
     if (view.refused[_dev.id] == FeedRefusal.rollback) {
-      throw IntegrityException(
+      throw const IntegrityException(
         'the folder rolled back this device\'s own feed',
+        code: 'rolled_back',
       );
     }
     // Status reads the last refusals this device saw, so it needs no read of
@@ -886,7 +897,7 @@ extension _FolderPools on Kodsync {
   /// offer secret. Nothing is written.
   Future<OfferPreview> _readFolderOffer(OfferKeys keys) async {
     final p = _requirePool;
-    final store = _requireFolder.store;
+    final store = _offerFiles(keys.offerId);
     final read = await readFolderHello(
       folder: store,
       keys: keys,
@@ -930,7 +941,7 @@ extension _FolderPools on Kodsync {
       random: _random,
     );
     await publishFolderAnswer(
-      folder: _requireFolder.store,
+      folder: _offerFiles(preview.keys.offerId),
       keys: preview.keys,
       answer: answer,
     );
@@ -963,7 +974,7 @@ extension _FolderPools on Kodsync {
     final sealed = approval.folderAdmission;
     if (sealed != null) {
       await writeFolderWelcome(
-        folder: folder.store,
+        folder: _offerFiles(preview.keys.offerId),
         keys: preview.keys,
         welcome: sealed.welcome,
       );
@@ -982,7 +993,7 @@ extension _FolderPools on Kodsync {
     // gave up and removed its offer: admitting then would make a member that
     // never receives its keys. The hello read again says the offer still runs.
     await readFolderHello(
-      folder: folder.store,
+      folder: _offerFiles(preview.keys.offerId),
       keys: preview.keys,
       app: config.appId,
       now: DateTime.fromMillisecondsSinceEpoch(_nowMs),
@@ -1033,7 +1044,7 @@ extension _FolderPools on Kodsync {
     );
     approval.folderAdmission = (seq: head.nextSeq, entry: entry, welcome: blob);
     await writeFolderWelcome(
-      folder: folder.store,
+      folder: _offerFiles(preview.keys.offerId),
       keys: preview.keys,
       welcome: blob,
     );
@@ -1066,13 +1077,12 @@ extension _FolderPools on Kodsync {
   /// Member: the digits once the new device has revealed its nonce. The
   /// person has one deadline, as the server's offer expiry gives one.
   Future<String> _confirmFolderDigits(OfferApproval approval) async {
-    final folder = _requireFolder;
     final preview = approval.preview;
     await _receivePeerReveal(preview.keys.offerId);
     final deadline = _clock().add(kInviteWindow);
     while (true) {
       final digits = await memberFolderDigits(
-        folder: folder.store,
+        folder: _offerFiles(preview.keys.offerId),
         keys: preview.keys,
         app: config.appId,
         hello: preview.hello,
@@ -1317,10 +1327,15 @@ extension _FolderPools on Kodsync {
     // here from the verified heads, one per chain member, so the member view and
     // the upgrade blockers hold what each device published.
     final members = <String, MemberRecord>{};
-    for (final id in view.chain.members.keys) {
+    for (final MapEntry(key: id, value: member) in view.chain.members.entries) {
       final recordId = await p.keys.recordId(kMemberCollection, id);
-      final heads = [...?view.heads[recordId]]
-        ..sort((x, y) => compareDerBytes(x.id, y.id));
+      // Only the device itself, or the member that admitted it, describes it:
+      // another member could otherwise rename it or change the protocol range
+      // the owner's upgrade reads.
+      final heads = [
+        for (final h in view.heads[recordId] ?? const <VersionNode>[])
+          if (h.deviceId == id || h.deviceId == member.addedBy) h,
+      ]..sort((x, y) => compareDerBytes(x.id, y.id));
       if (heads.isEmpty) continue;
       try {
         final o = await openRecordData(
@@ -1345,6 +1360,7 @@ extension _FolderPools on Kodsync {
     }
     final bases = await _readFolderBases();
     final handled = <String>{};
+    final oversized = <({String collection, String id})>[];
     var pushed = 0;
     var conflicts = 0;
     // Held from the moment the folder chain says a rotation is due, until the rotate entry lands, a record sealed now would sit
@@ -1375,7 +1391,15 @@ extension _FolderPools on Kodsync {
           );
         }
       }
-      final r = await _folderPush(adapter, batch, view, remote, bases, handled);
+      final r = await _folderPush(
+        adapter,
+        batch,
+        view,
+        remote,
+        bases,
+        handled,
+        oversized,
+      );
       pushed += r.pushed;
       conflicts += r.conflicts;
       if (raw.length < _pushBatchSize) break;
@@ -1411,7 +1435,7 @@ extension _FolderPools on Kodsync {
       conflicts: conflicts,
       rotated: rotated,
       unreadable: merged.unreadable,
-      oversized: const [],
+      oversized: oversized,
       changedSegments: view.changedSegments,
       refusals: view.refusals,
       writesHeld: holding,
@@ -1639,6 +1663,7 @@ extension _FolderPools on Kodsync {
     Map<String, MergedRecord> remote,
     Map<String, Set<String>> bases,
     Set<String> handled,
+    List<({String collection, String id})> oversized,
   ) async {
     final p = _requirePool;
     final entries = <FeedEntry>[];
@@ -1646,6 +1671,7 @@ extension _FolderPools on Kodsync {
     final done = <OutgoingChange>[];
     var conflicts = 0;
     for (final c in batch) {
+      final appliedBefore = applied.length;
       final id = await p.keys.recordId(c.collection, c.id);
       handled.add(id);
       final nodes = view.heads[id] ?? const <VersionNode>[];
@@ -1690,16 +1716,25 @@ extension _FolderPools on Kodsync {
             );
         }
       }
-      final version = await _folderVersion(
-        p.keys,
-        c.collection,
-        c.id,
-        body,
-        modifiedMs: modifiedMs,
-        schema: c.schema,
-        sensitivity: c.sensitivity,
-        parents: [for (final n in nodes) n.id],
-      );
+      final RecordVersion version;
+      try {
+        version = await _folderVersion(
+          p.keys,
+          c.collection,
+          c.id,
+          body,
+          modifiedMs: modifiedMs,
+          schema: c.schema,
+          sensitivity: c.sensitivity,
+          parents: [for (final n in nodes) n.id],
+        );
+      } on RecordTooLargeException {
+        // The row stays dirty and is reported; the rest of the batch goes out.
+        // A merge made for it is not applied, as it was never sent.
+        applied.length = appliedBefore;
+        oversized.add((collection: c.collection, id: c.id));
+        continue;
+      }
       entries.add(FeedEntry(FeedKind.record, version.encode()));
       bases[id] = {b64u(await version.id())};
       done.add(c);
@@ -2747,7 +2782,12 @@ extension _FolderPools on Kodsync {
   Future<Uint8List> _folderBlobChunk(_Pool p, BlobRef ref, int index) async {
     final held = await _heldBlobChunk(ref.id, index);
     if (held != null) return held;
-    if (!p.peer) throw IntegrityException('blob chunk $index is missing');
+    if (!p.peer) {
+      throw IntegrityException(
+        'blob chunk $index is missing',
+        code: 'blob_missing',
+      );
+    }
     await _fetchPeerBlob(ref, index, dataChunks(ref.length));
     return await _heldBlobChunk(ref.id, index) ??
         (throw const BlobUnavailableException());

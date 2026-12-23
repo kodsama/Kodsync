@@ -24,22 +24,13 @@ class WebDavStore implements FolderStore {
         'must not carry credentials; pass them in headers',
       );
     }
-    final loopback =
-        base.host == 'localhost' ||
-        base.host == '127.0.0.1' ||
-        base.host == '::1' ||
-        base.host == '[::1]';
     final ok =
         base.host.isNotEmpty &&
         !base.hasQuery &&
         !base.hasFragment &&
-        (base.scheme == 'https' || (base.scheme == 'http' && loopback));
+        base.scheme == 'https';
     if (!ok) {
-      throw ArgumentError.value(
-        base.toString(),
-        'base',
-        'must be https, or http on a loopback host',
-      );
+      throw ArgumentError.value(base.toString(), 'base', 'must be https');
     }
   }
 

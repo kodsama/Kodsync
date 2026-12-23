@@ -5,6 +5,7 @@
 //! server never holds a key that opens them.
 
 use crate::cms;
+use crate::reader::Reader;
 use crate::sign::SignPub;
 
 /// The largest segment a device writes.
@@ -56,10 +57,7 @@ impl<'a> Segment<'a> {
             return Err("the segment is larger than 8 MiB");
         }
         let body = cms::content(raw).ok_or("the segment is not one CMS SignedData")?;
-        let mut r = Reader {
-            bytes: body,
-            pos: 0,
-        };
+        let mut r = Reader::new(body, "the segment is too short");
         if r.take(4)? != MAGIC {
             return Err("not a feed segment");
         }
@@ -84,7 +82,7 @@ impl<'a> Segment<'a> {
             let len = r.u32()? as usize;
             entries.push((kind, r.take(len)?));
         }
-        if r.pos != body.len() {
+        if !r.done() {
             return Err("trailing bytes in the segment");
         }
         Ok(Self {
@@ -123,43 +121,6 @@ pub fn segment_seq(name: &str) -> Option<u64> {
         return None;
     }
     digits.parse().ok()
-}
-
-struct Reader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], &'static str> {
-        let end = self.pos.checked_add(n).ok_or("length overflow")?;
-        let out = self
-            .bytes
-            .get(self.pos..end)
-            .ok_or("the segment is too short")?;
-        self.pos = end;
-        Ok(out)
-    }
-
-    fn u8(&mut self) -> Result<u8, &'static str> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn u32(&mut self) -> Result<u32, &'static str> {
-        let b: [u8; 4] = self.take(4)?.try_into().map_err(|_| "u32")?;
-        Ok(u32::from_be_bytes(b))
-    }
-
-    fn u64(&mut self) -> Result<u64, &'static str> {
-        let b: [u8; 8] = self.take(8)?.try_into().map_err(|_| "u64")?;
-        Ok(u64::from_be_bytes(b))
-    }
-
-    fn text(&mut self) -> Result<String, &'static str> {
-        let b: [u8; 2] = self.take(2)?.try_into().map_err(|_| "u16")?;
-        let s = self.take(usize::from(u16::from_be_bytes(b)))?;
-        String::from_utf8(s.to_vec()).map_err(|_| "text is not UTF-8")
-    }
 }
 
 #[cfg(test)]

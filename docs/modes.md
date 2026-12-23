@@ -119,9 +119,9 @@ Rules applied to each type in a feed pool:
 | remove | actor is the owner, or removes itself; the owner cannot remove itself while another device is active, so it transfers ownership first |
 | owner | actor is the owner; the target is another active device |
 | kit | actor is the owner |
-| rotate | a rotation is due (a remove or rekey left another active member); actor is the owner, or the device whose rekey made it due; epoch is the next one; the wraps sit at the path its `SHA-512(auth)` names, and `auth` binds the head the entry follows |
+| rotate | a rotation is due (a remove or rekey left another active member); actor is the owner, or the device whose rekey made it due; epoch is the next one; the wraps sit at the path its commitment `SHA-512(u32(epoch) \|\| key \|\| auth)` names, and `auth` binds the head the entry follows |
 | rekey | actor is the device; the new key signs its own position and `fromSeq`; `fromSeq` never moves back |
-| recover-start | actor is the kit, signed by its key; no other recovery is open; the device is not a member |
+| recover-start | actor is the kit, signed by its key; no other recovery is open; the chain does not know the device id (no member, removed device or earlier recovery used it) |
 | recover-cancel | actor is an active member; names the open recovery |
 | recover-complete | actor is the kit; names the open recovery; carries an active member's countersign of that recovery's start, or the recovery clock has passed the wait with no contest (see Recovery); then adds the device and makes it the owner |
 
@@ -396,7 +396,10 @@ remembers. None is required, and the failure of one does not fail the round.
   catches up through a session. Device identity is proven by the TLS handshake, not by the presence.
   Any active member holds the epoch key and so can seal a presence that names another member's id;
   that presence points at an address, and the handshake then fails unless the named member answers
-  there. The server learns that some devices are online at some addresses, and nothing about the pool.
+  there. From these presences the server learns that some devices are online at some addresses, and
+  each presence's epoch number, which travels in clear. Recovery presences are weaker: they are sealed
+  under a key derived from the kit id, which the chain carries and the server stores, so the server and
+  any reader of the chain can open them and learn the posting members' device ids and endpoints.
   Two pools never share a topic, and a request names only its own topic. Requests are rate limited per
   address and per topic. A round that cannot reach the server, or that the server refuses, names
   `server` among its drops and asks the server nothing more that round. Each request waits at most 10
@@ -437,7 +440,7 @@ second connect timeout, then the relay.
   relay completes, each side posts a presence from a fresh source port (it binds one port, so the
   server's answer names the NAT mapping of that port), and both sides send the endpoint the server saw
   to each other inside the relayed session. Then both connect from their bound port to the other's
-  endpoint for up to 10 seconds, one attempt every 250 ms. On the first socket that connects, the lower
+  endpoint for up to 10 seconds: each attempt waits up to 1 second, then 250 ms pass before the next. On the first socket that connects, the lower
   device id is the TLS client: the peer TLS handshake runs there, and the sync moves to that socket. The
   relay closes only after that handshake. If no socket lands, or the new handshake fails, the sync stays
   on the relay. Symmetric NAT, which gives each destination its own port, falls back to the relay. So
@@ -614,8 +617,9 @@ A new device never needs old segments. Its join reads the chain and the current 
 ## Epoch wraps
 
 A rotation is two writes, in this order. First the wraps, one file per active member and one for the kit,
-each written once at `wraps/<epoch>/<b64u SHA-512(auth_epoch)>/<recipient>.wrap`. Then the segment with the
-rotate entry, which commits to that same `SHA-512(auth_epoch)`. `auth_epoch` is an HMAC over the epoch, the
+each written once at `wraps/<epoch>/<b64u commitment>/<recipient>.wrap`, where the commitment is
+`SHA-512(u32(epoch) || key || auth_epoch)`. Then the segment with the rotate entry, which commits to that
+same value. `auth_epoch` is an HMAC over the epoch, the
 new key and the rotate entry's `prev`, the chain head it follows (see
 [protocol.md](protocol.md#wraps-an-epoch-key-sealed-to-one-recipient)). A reader opens a wrap only where the
 chain says the epoch is, and refuses a wrap whose auth does not hash to the committed value, even when the

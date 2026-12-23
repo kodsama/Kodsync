@@ -4,6 +4,80 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Tags `v*` start the release
 workflow, which publishes the server image, its SBOM and checksums, signed with ML-DSA-87.
 
+## 1.4.0 - 2026-12-23
+
+Security and usability fixes from an audit of the package and the server.
+
+### Breaking
+
+- Plain `http` is refused everywhere, loopback included: `SyncConfig.server`, `SyncApi`, server
+  routes in welcomes and route records, `WebDavStore` and the package's https client. A local
+  server goes behind TLS; `tool/dev-server.sh` now serves `https://localhost:8443` and prints the
+  certificate to trust.
+- `joinPool` on a device already in a pool needs `confirmReplace: (currentKeyword) => bool`.
+  Without it, `AlreadyInPoolException` before any offer opens. A false answer cancels the offer
+  and keeps the old pool and its data.
+- `IncomingWelcome.folder` is removed. The welcome's routes open only in `acceptWelcome`.
+
+### Added
+
+- `IntegrityException.code`: `rolled_back` when a route rolled back this device's own feed,
+  `blob_missing` when a blob chunk is gone. Apps branch on the code, not the message.
+- `RouteUnavailableException.code` and `.cause`: a server's `rate_limited`, `server_busy` or
+  `quota_exceeded` refusal keeps its code and its `SyncApiException`.
+- `FeedArchive`, `TlsFailure` and `OpenSslFailure` are exported.
+
+### Security
+
+- Sign-in is bound to the server: the signed message ends with the server's origin, so a server
+  that relays another server's challenge gets a signature the real one refuses.
+- A welcome is not acted on until the person confirmed the digits: no route it names is opened
+  or contacted, and no file moves into the device folder, before `acceptWelcome`.
+- A server route in a welcome or a route record must be https with no path.
+- A device pins the genesis entry it verified. Another genesis planted in a folder is ignored.
+- Chain entries with keys of the wrong size are refused.
+- A kit entry closes a recovery the previous kit opened, in every pool.
+- A member cannot drop routes by writing one route record. A held route goes only when its own
+  record is deleted, and a delete of every route is ignored.
+- Member records are read only from the device itself or the member that admitted it.
+- A device's own segment path holding bytes it never signed is overwritten from its archive.
+- Peer dials resolve names and numeric IPv4 forms first and refuse unspecified, link-local and
+  multicast addresses.
+- A new device's join snapshot is held to its device folder's `FolderLimits`.
+- Empty non-final peer chunks are refused.
+
+### Fixed
+
+- A member could not add a device over the direct path in a pool with both peers and a server
+  route: it wrote the offer's files to the pool's routes. They now stay with the session.
+- `admitDevice` waits for a running sync, so two appends cannot take one sequence number.
+- A socket write to a peer that stopped reading fails after 20 s with `PeerException`.
+- A recovery clock no longer falls back to the replica's file time while the pool has a route.
+- `SyncReport.oversized` lists a record too big to sync, which stays dirty while the rest of the
+  batch syncs. The sync threw `RecordTooLargeException` before.
+
+### Server
+
+- Sign-in verifies the origin-bound message: the signature must name `KODSYNC_PUBLIC_ORIGIN` or
+  `https://` and the request's Host. The form of earlier libraries, without an origin, still
+  verifies.
+- Only the owner deletes the whole `feeds` folder; a member deleted every feed with one call.
+- An older `kit` or `owner` entry, carried again by a snapshot or replayed, no longer undoes a
+  later one. A removed device id is never invited again, even after its device row is swept.
+- The owner cannot remove itself while other devices remain.
+- Device ids in chain payloads must be 22 characters of base64url.
+- A blob chunk must be one P3 envelope of 4 MiB content.
+- Each pool file costs at least 1 KiB of the pool's quota, so empty files cannot fill the store.
+- A write to a held path answers `409` before the signature check, so a device that rekeyed can
+  republish its old segments. Segment and chain entry signatures are checked before the write lock.
+- `DELETE /v1/offers/{id}` is rate limited and checks the owner token, in constant time, before
+  the write lock. Relay connects are limited to 60 a minute per site. Offer file writes are 40 an
+  hour per address, up from 5, so one home can pair several devices.
+- File writes to a pool on a retired protocol answer `426 protocol_retired`, as documented.
+- `KODSYNC_PUBLIC_ORIGIN` refuses `http://`. An admin token needs 16 different characters.
+- The bundled proxy takes 8 MiB bodies on the pool file route, the server's own cap; the old 5 MiB
+  exception matched no route. The sign-in limit covers kit reads in place of a dead path.
+
 ## 1.3.0 - 2026-12-21
 
 ### Added

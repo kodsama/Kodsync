@@ -33,10 +33,10 @@ async fn hello(h: &Harness, headers: &[(&str, &str)]) -> Reply {
 #[tokio::test]
 async fn a_hello_past_the_address_budget_is_refused_before_the_route() {
     let h = Harness::new().await;
-    for _ in 0..5 {
+    for _ in 0..40 {
         hello(&h, &from(ADDRESS)).await.expect(201);
     }
-    // The address is over its 5 an hour: the gate answers before the route runs.
+    // The address is over its 40 an hour: the gate answers before the route runs.
     let refused = hello(&h, &from(ADDRESS)).await;
     refused.expect_error(429, "rate_limited");
     assert!(refused.headers.get("retry-after").is_some());
@@ -480,13 +480,14 @@ async fn one_site_flooding_challenges_leaves_other_sites_signing_in() {
     .expect(201);
 }
 
-/// An address may post five offers an hour: enough for an honest join, too few
-/// to fill the offer table from one source.
+/// An address may write 40 offer files an hour: one pairing writes four, so a
+/// home behind one address pairs ten devices, and one source still cannot
+/// fill the offer table.
 #[tokio::test]
-async fn an_address_posts_five_offers_an_hour() {
+async fn an_address_writes_forty_offer_files_an_hour() {
     let (clock, _seconds) = manual_clock(1_800_000_000);
     let h = Harness::with_clock(clock).await;
-    for _ in 0..5 {
+    for _ in 0..40 {
         hello(&h, &[("x-forwarded-for", "10.90.0.1")])
             .await
             .expect(201);

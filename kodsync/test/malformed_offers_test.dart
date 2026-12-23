@@ -191,7 +191,7 @@ void main() {
       );
     }
 
-    Future<void> read() => readFolderHello(
+    Future<({Hello hello, Uint8List blob})> read() => readFolderHello(
       folder: folder,
       keys: keys,
       app: _app,
@@ -211,7 +211,9 @@ void main() {
 
     test('an intact hello is read', () async {
       await offer(_Hello((_) {}));
-      await read();
+      final got = await read();
+      expect(got.hello.device.id, _device);
+      expect(got.hello.device.name, 'Pixel');
     });
   });
 }

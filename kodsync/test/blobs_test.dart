@@ -70,11 +70,9 @@ void main() {
       await expectLater(
         a.sync.getBlob(ref),
         throwsA(
-          isA<IntegrityException>().having(
-            (e) => e.message,
-            'message',
-            contains('chunk 1 is missing'),
-          ),
+          isA<IntegrityException>()
+              .having((e) => e.message, 'message', contains('chunk 1'))
+              .having((e) => e.code, 'code', 'blob_missing'),
         ),
       );
     });

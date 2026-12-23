@@ -79,7 +79,14 @@ StreamPeerChannel socketChannel(Socket socket) => StreamPeerChannel(
   input: socket,
   send: (bytes) async {
     socket.add(bytes);
-    await socket.flush();
+    // A peer that stopped reading, or closed while bytes were queued, leaves
+    // the flush pending for good; the sender would wait with it.
+    try {
+      await socket.flush().timeout(kPeerTimeout);
+    } on TimeoutException {
+      socket.destroy();
+      throw const PeerException('the peer stopped reading');
+    }
   },
   closeOutput: () async {
     try {
@@ -97,18 +104,38 @@ Future<PeerChannel> dialPeer(
   int port, {
   Duration timeout = kPeerTimeout,
 }) async {
-  _requireDialable(host);
-  final connect = Socket.connect(host, port);
-  final socket = await connect.timeout(
-    timeout,
-    onTimeout: () {
-      // The connect keeps running after the deadline. Its socket has no other
-      // owner, so it is destroyed here when it lands.
-      connect.then((late) => late.destroy(), onError: (_) {});
-      throw const PeerException('connect timed out');
-    },
-  );
+  final socket = await _connectAny(await _dialable(host), (address) {
+    final connect = Socket.connect(address, port);
+    return connect.timeout(
+      timeout,
+      onTimeout: () {
+        // The connect keeps running after the deadline. Its socket has no
+        // other owner, so it is destroyed here when it lands.
+        connect.then((late) => late.destroy(), onError: (_) {});
+        throw const PeerException('connect timed out');
+      },
+    );
+  });
   return socketChannel(socket);
+}
+
+/// The first of [addresses] that [connect] reaches, in order, as a resolver
+/// lists IPv6 and IPv4 forms of one name. Throws the last failure.
+Future<Socket> _connectAny(
+  List<InternetAddress> addresses,
+  Future<Socket> Function(InternetAddress) connect,
+) async {
+  Object? failure;
+  StackTrace? stack;
+  for (final address in addresses) {
+    try {
+      return await connect(address);
+    } on Object catch (e, st) {
+      failure = e;
+      stack = st;
+    }
+  }
+  Error.throwWithStackTrace(failure!, stack!);
 }
 
 /// Accepts peers on one TCP port.
@@ -168,12 +195,10 @@ Future<PeerChannel> dialPeerFrom(
   int sourcePort, {
   Duration timeout = kPunchAttemptTimeout,
 }) async {
-  _requireDialable(host);
-  final socket = await Socket.connect(
-    host,
-    port,
-    sourcePort: sourcePort,
-    timeout: timeout,
+  final socket = await _connectAny(
+    await _dialable(host),
+    (address) =>
+        Socket.connect(address, port, sourcePort: sourcePort, timeout: timeout),
   );
   return socketChannel(socket);
 }
@@ -185,13 +210,25 @@ bool isPunchTarget(String host) {
   return address != null && !address.isLoopback && _routesToPeer(address);
 }
 
-/// Refuses an IP literal that names no peer address. Loopback is not refused:
-/// it reaches only this device, and same-device peers depend on it.
-void _requireDialable(String host) {
-  final address = _literal(host);
-  if (address != null && !_routesToPeer(address)) {
+/// The addresses to connect to for [host], refused when one names no peer
+/// address. A name, or an IPv4 form such as `0xa9.0xfe.0xa9.0xfe` that the
+/// parser does not take as a literal, is resolved first and each address it
+/// gives is checked, so none reaches a link-local or multicast address.
+/// Loopback is not refused: it reaches only this device, and same-device peers
+/// depend on it.
+Future<List<InternetAddress>> _dialable(String host) async {
+  final literal = _literal(host);
+  final List<InternetAddress> found;
+  try {
+    found = literal != null ? [literal] : await InternetAddress.lookup(host);
+  } on SocketException {
+    throw PeerException('no address for $host');
+  }
+  final mapped = [for (final a in found) _literal(a.address) ?? a];
+  if (mapped.isEmpty || !mapped.every(_routesToPeer)) {
     throw PeerException('not a peer address: $host');
   }
+  return mapped;
 }
 
 bool _routesToPeer(InternetAddress address) =>

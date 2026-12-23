@@ -9,7 +9,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-use crate::auth::{OfferOwner, sha512};
+use crate::auth::{OfferOwner, digests_equal, sha512};
 use crate::db::{Scope, begin_write};
 use crate::error::ApiError;
 use crate::protocol::{HELLO_MAX_BYTES, INVITE_TTL_SECS, REVEAL_MAX_BYTES, WELCOME_MAX_BYTES};
@@ -154,25 +154,31 @@ pub async fn get(
 }
 
 /// Removes an offer and its files. Only the device that posted the hello
-/// holds the token.
+/// holds the token. The token is checked before the write lock, so a caller
+/// without it never holds up the writers of every offer.
 pub async fn delete(
     State(state): State<AppState>,
+    _gate: Admit<OfferGet>,
     OfferOwner(owner): OfferOwner,
     Path(offer_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     check_id22("offerId", &offer_id)?;
-    let mut tx = begin_write(&state, Scope::Server).await?;
     let stored: Option<Option<Vec<u8>>> = sqlx::query_scalar(
         "SELECT owner_hash FROM offer_files WHERE offer_id = $1 AND name = 'hello'",
     )
     .bind(&offer_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&state.db)
     .await?;
     match stored {
         None => return Ok(StatusCode::NO_CONTENT),
-        Some(Some(hash)) if hash == owner.to_vec() => {}
+        Some(Some(hash))
+            if <[u8; 64]>::try_from(hash.as_slice())
+                .is_ok_and(|hash| digests_equal(&hash, &owner)) => {}
         Some(_) => return Err(ApiError::token_invalid()),
     }
+    // The hello is written once and its owner hash never changes, so the
+    // check above still holds under the lock.
+    let mut tx = begin_write(&state, Scope::Server).await?;
     sqlx::query("DELETE FROM offer_files WHERE offer_id = $1")
         .bind(&offer_id)
         .execute(&mut *tx)

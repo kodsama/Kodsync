@@ -13,6 +13,7 @@ use crate::sign::SignPub;
 use crate::wire::{check_app, decode_b64u};
 
 pub const MIN_ADMIN_TOKEN_CHARS: usize = 32;
+pub const MIN_ADMIN_TOKEN_DISTINCT: usize = 16;
 
 #[derive(Clone)]
 pub struct Config {
@@ -102,8 +103,6 @@ impl Default for Config {
         }
     }
 }
-
-/// The longest an hours setting may be: ten years.
 
 #[derive(Debug)]
 pub enum ConfigError {
@@ -208,6 +207,17 @@ impl Config {
                         format!("the token needs at least {MIN_ADMIN_TOKEN_CHARS} characters"),
                     ));
                 }
+                // Length alone passes a token of one repeated character. A
+                // random token of 32 characters has far more distinct ones.
+                let distinct: std::collections::HashSet<char> = token.chars().collect();
+                if distinct.len() < MIN_ADMIN_TOKEN_DISTINCT {
+                    return Err(ConfigError::Invalid(
+                        name,
+                        format!(
+                            "the token needs at least {MIN_ADMIN_TOKEN_DISTINCT} different characters; make one with openssl rand -base64 48"
+                        ),
+                    ));
+                }
                 Some(Sha512::digest(token.as_bytes()).into())
             }
         };
@@ -297,10 +307,12 @@ impl Config {
 /// the app's mint call and this check compare the same bytes.
 fn parse_public_origin(origin: &str) -> Result<String, ConfigError> {
     let name = "KODSYNC_PUBLIC_ORIGIN";
-    let rest = origin
-        .strip_prefix("https://")
-        .or_else(|| origin.strip_prefix("http://"))
-        .ok_or_else(|| ConfigError::Invalid(name, "use https://host[:port]".into()))?;
+    let rest = origin.strip_prefix("https://").ok_or_else(|| {
+        ConfigError::Invalid(
+            name,
+            "use https://host[:port]: plain http is refused".into(),
+        )
+    })?;
     let canonical = !rest.is_empty()
         && origin.bytes().all(|b| b.is_ascii_graphic())
         && origin == origin.to_ascii_lowercase()
@@ -485,6 +497,24 @@ mod tests {
     }
 
     #[test]
+    fn a_long_admin_token_of_few_characters_refuses_to_start() {
+        let err = load(&[("KODSYNC_ADMIN_TOKEN_FILE", "/t")], &"ab".repeat(20))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("different characters"), "{err}");
+    }
+
+    #[test]
+    fn a_plain_http_public_origin_refuses_to_start() {
+        for origin in ["http://sync.example.com", "http://127.0.0.1:8080"] {
+            let err = load(&[("KODSYNC_PUBLIC_ORIGIN", origin)], "")
+                .err()
+                .unwrap();
+            assert!(err.to_string().contains("plain http"), "{err}");
+        }
+    }
+
+    #[test]
     fn a_short_admin_token_refuses_to_start() {
         let err = load(&[("KODSYNC_ADMIN_TOKEN_FILE", "/t")], "short\n")
             .err()
@@ -494,7 +524,7 @@ mod tests {
 
     #[test]
     fn the_admin_token_is_trimmed_then_hashed() {
-        let token = "t".repeat(40);
+        let token = "abcdefghijklmnopqrstuvwxyz0123456789";
         let config = load(&[("KODSYNC_ADMIN_TOKEN_FILE", "/t")], &format!("{token}\n")).unwrap();
         let expected: [u8; 64] = Sha512::digest(token.as_bytes()).into();
         assert_eq!(config.admin_token_hash, Some(expected));

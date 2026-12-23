@@ -56,7 +56,11 @@ void main() {
     // A record type no TLS peer sends: the handshake fails at once.
     socket.add([0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
     await socket.flush();
-    await socket.drain<void>().timeout(const Duration(seconds: 5));
+    await expectLater(
+      socket.drain<void>().timeout(const Duration(seconds: 5)),
+      completes,
+      reason: 'the device closed the connection',
+    );
   });
 
   test('an inbound connection past the queue cap is closed unread', () async {
@@ -65,6 +69,10 @@ void main() {
       await _dial();
     }
     final extra = await _dial();
-    await extra.drain<void>().timeout(const Duration(seconds: 5));
+    await expectLater(
+      extra.drain<void>().timeout(const Duration(seconds: 5)),
+      completes,
+      reason: 'the connection past the cap was closed',
+    );
   });
 }

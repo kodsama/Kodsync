@@ -2,8 +2,9 @@
 //! Challenges, signatures, session tokens and the bearer extractors.
 
 use axum::extract::FromRequestParts;
+use axum::http::HeaderMap;
 use axum::http::Method;
-use axum::http::header::AUTHORIZATION;
+use axum::http::header::{self, AUTHORIZATION};
 use axum::http::request::Parts;
 use sha2::{Digest, Sha512};
 use sqlx::{AnyConnection, AnyPool};
@@ -64,38 +65,63 @@ pub async fn consume_challenge(
 
 /// What a challenge signature covers: a label, the app, then the challenge,
 /// pool and device. The app is in it so a signature made for one app is not
-/// valid for another that shares the device key and server.
+/// valid for another that shares the device key and server. `origin` is the
+/// server the device dialed: a server that relays another's challenge gets a
+/// signature the other refuses. None is the 1.3.0 form, without it.
 pub fn challenge_message(
     purpose: &str,
     app: &str,
     challenge: &str,
     pool_id: &str,
     device_id: &str,
+    origin: Option<&str>,
 ) -> Result<Vec<u8>, ApiError> {
     let mut m = format!("kodsync/2/{purpose}\n").into_bytes();
     push_lp(&mut m, app.as_bytes())?;
     m.extend_from_slice(format!("{challenge}\n{pool_id}\n{device_id}").as_bytes());
+    if let Some(origin) = origin {
+        m.extend_from_slice(format!("\n{origin}").as_bytes());
+    }
     Ok(m)
 }
 
-/// `purpose` is `session` or `delete-pool`.
+/// The origins a device may have dialed to reach this server: the configured
+/// public origin, and https with the Host the request names. Only https: a
+/// client never signs in over plain http.
+pub fn origins(public_origin: Option<&str>, headers: &HeaderMap) -> Vec<String> {
+    let mut out: Vec<String> = public_origin.map(str::to_owned).into_iter().collect();
+    if let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) {
+        let origin = format!("https://{}", host.to_ascii_lowercase());
+        if !out.contains(&origin) {
+            out.push(origin);
+        }
+    }
+    out
+}
+
+/// `purpose` is `session` or `delete-pool`. The signature verifies for one of
+/// `origins`, or in the 1.3.0 form that names none.
+#[allow(clippy::too_many_arguments)]
 pub fn verify_signature(
     purpose: &str,
     app: &str,
     challenge: &str,
     pool_id: &str,
     device_id: &str,
+    origins: &[String],
     public_key: &[u8],
     signature_b64: &str,
 ) -> Result<(), ApiError> {
     let signature = decode_signature("signature", signature_b64)?;
     let key = SignPub::cached(public_key).ok_or_else(ApiError::signature_invalid)?;
-    let message = challenge_message(purpose, app, challenge, pool_id, device_id)?;
-    if key.verify(&message, &signature) {
-        Ok(())
-    } else {
-        Err(ApiError::signature_invalid())
+    let forms = origins.iter().map(|o| Some(o.as_str())).chain([None]);
+    for origin in forms {
+        let message = challenge_message(purpose, app, challenge, pool_id, device_id, origin)?;
+        if key.verify(&message, &signature) {
+            return Ok(());
+        }
     }
+    Err(ApiError::signature_invalid())
 }
 
 /// A fresh token for a device. Only its SHA-512 is stored.
@@ -198,6 +224,7 @@ impl Auth {
         db: &AnyPool,
         purpose: &str,
         target: &str,
+        origins: &[String],
         proof: &Proof,
     ) -> Result<VerifiedKey, ApiError> {
         let (sign_pub, app): (Vec<u8>, String) = sqlx::query_as(
@@ -214,6 +241,7 @@ impl Auth {
             &proof.challenge,
             &self.pool_id,
             target,
+            origins,
             &sign_pub,
             &proof.signature,
         )?;
@@ -325,8 +353,9 @@ impl Auth {
 }
 
 /// The SHA-512 of the offer's owner token: the secret the new device sent
-/// when it posted the offer. Only it may cancel the offer or collect its
-/// welcome, so a QR code seen over a shoulder cannot do either.
+/// when it posted the offer. Only it may cancel the offer, so a QR code seen
+/// over a shoulder cannot. Anyone may read the offer's files, which are
+/// sealed under the offer secret the server never sees.
 pub struct OfferOwner(pub [u8; 64]);
 
 impl FromRequestParts<AppState> for OfferOwner {

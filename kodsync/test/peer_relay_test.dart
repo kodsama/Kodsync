@@ -15,6 +15,7 @@ import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
 import 'support/scenarios.dart';
+import 'support/tls_front.dart';
 import 'tls/support/tls_support.dart';
 import 'support/memory_feed_archive.dart';
 
@@ -50,16 +51,26 @@ class _Relay {
 
   static Future<_Relay> start() async {
     final relay = _Relay._(await HttpServer.bind('127.0.0.1', 0));
+    relay._front = await TlsFront.start(relay._http.port);
     relay._http.listen(relay._handle);
     return relay;
   }
 
-  Uri get url => Uri.parse('http://127.0.0.1:${_http.port}');
+  late final TlsFront _front;
+
+  Uri get url => _front.url;
+
+  /// An environment that reaches this relay over https.
+  Env env(FakeServer fake) =>
+      Env(url, fake.client, false, null, _front.anchors);
 
   bool isListening(Uint8List token) =>
       _listening.containsKey(base64Url.encode(token).replaceAll('=', ''));
 
-  Future<void> close() => _http.close(force: true);
+  Future<void> close() async {
+    await _front.close();
+    await _http.close(force: true);
+  }
 
   Future<void> _handle(HttpRequest request) async {
     if (request.method == 'PUT') return _answerPresence(request);
@@ -94,7 +105,8 @@ class _Relay {
       jsonEncode({
         'expiresAt': 1,
         'observed': observedAddress,
-        'observedPort': answerPort ?? from.remotePort + portShift,
+        'observedPort':
+            answerPort ?? _front.sourcePortOf(from.remotePort) + portShift,
       }),
     );
     request.response
@@ -157,7 +169,7 @@ void main() {
     relay = await _Relay.start();
     addTearDown(relay.close);
     fake = FakeServer()..relay = true;
-    env = Env(relay.url, fake.client);
+    env = relay.env(fake);
     a = await TestDevice.create(env, 'A', deviceFolder: _folder());
     await a.sync.createPool(routes: const [PoolRoute.peers()]);
     b = await TestDevice.create(
@@ -361,7 +373,7 @@ void main() {
           relay = await _Relay.start();
           addTearDown(relay.close);
           final fake = FakeServer()..relay = true;
-          final env = Env(relay.url, fake.client);
+          final env = relay.env(fake);
           final (a, b) = await _orderedPair(env, aIsClient: aIsClient);
           await a.sync.createPool(routes: const [PoolRoute.peers()]);
           await pairDevices(a, b);
@@ -411,7 +423,7 @@ void main() {
         relay = await _Relay.start();
         addTearDown(relay.close);
         final fake = FakeServer()..relay = true;
-        final env = Env(relay.url, fake.client);
+        final env = relay.env(fake);
         final (a, b) = await _orderedPair(env, aIsClient: false);
         await a.sync.createPool(routes: const [PoolRoute.peers()]);
         await pairDevices(a, b);

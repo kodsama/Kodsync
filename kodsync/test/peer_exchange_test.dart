@@ -4,7 +4,6 @@ import 'dart:typed_data';
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/client.dart' show encodePeerVector;
-import 'package:kodsync/src/feed_archive.dart';
 import 'package:kodsync/src/peer_session.dart';
 import 'package:kodsync/src/peer_socket_io.dart';
 import 'package:kodsync/testing.dart' show MemoryAdapter, MemorySecretStore;

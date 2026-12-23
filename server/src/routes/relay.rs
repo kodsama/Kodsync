@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::error::ApiError;
 use crate::protocol::{RELAY_MAX_MESSAGE_BYTES, RELAY_TOKEN_BYTES};
-use crate::ratelimit::{ClientIp, site_key};
+use crate::ratelimit::{Admit, ClientIp, RelayConnect, site_key};
 use crate::relay::serve_listener;
 use crate::state::AppState;
 use crate::wire::decode_exact;
@@ -21,6 +21,7 @@ pub struct RelayQuery {
 
 pub async fn connect(
     State(state): State<AppState>,
+    _gate: Admit<RelayConnect>,
     ClientIp(ip): ClientIp,
     Path(token): Path<String>,
     Query(query): Query<RelayQuery>,

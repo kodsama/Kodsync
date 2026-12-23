@@ -183,11 +183,11 @@ void main() {
 
     setUp(() async {
       fake = await WebDavFake.start();
-      store = WebDavStore(fake.root);
+      store = fake.store();
     });
     tearDown(() => fake.close());
 
-    folderStoreContract('WebDavStore', () async => WebDavStore(fake.root));
+    folderStoreContract('WebDavStore', () async => fake.store());
 
     test('modifiedMs reads the server clock, at second precision', () async {
       fake.clock = () => DateTime.utc(1994, 11, 15, 8, 12, 31);
@@ -200,8 +200,7 @@ void main() {
 
     test('sends the headers it is given on every request', () async {
       fake.requiredAuth = 'Basic dGVzdDp0ZXN0';
-      final store = WebDavStore(
-        fake.root,
+      final store = fake.store(
         headers: const {'Authorization': 'Basic dGVzdDp0ZXN0'},
       );
       expect(await store.writeOnce('offers/a.hello', _bytes('h')), isTrue);
@@ -212,7 +211,7 @@ void main() {
       'without the credentials the server refuses, and the store fails',
       () async {
         fake.requiredAuth = 'Basic dGVzdDp0ZXN0';
-        final store = WebDavStore(fake.root);
+        final store = fake.store();
         expect(
           () => store.read('offers/a.hello'),
           throwsA(isA<KodsyncException>()),
@@ -224,7 +223,7 @@ void main() {
       'does not follow a redirect, so credentials stay on the base host',
       () async {
         fake.redirectGetTo = '/elsewhere/leak';
-        final store = WebDavStore(fake.root);
+        final store = fake.store();
         await expectLater(
           store.read('feeds/BOB/0.seg'),
           throwsA(isA<KodsyncException>()),
@@ -233,11 +232,18 @@ void main() {
       },
     );
 
-    test('refuses a plain http base that is not loopback', () {
-      expect(
-        () => WebDavStore(Uri.parse('http://files.example.com/dav/')),
-        throwsArgumentError,
-      );
+    test('refuses a plain http base, loopback included', () {
+      for (final base in [
+        'http://files.example.com/dav/',
+        'http://127.0.0.1:8080/dav/',
+        'http://localhost/dav/',
+      ]) {
+        expect(
+          () => WebDavStore(Uri.parse(base)),
+          throwsArgumentError,
+          reason: base,
+        );
+      }
     });
 
     test(

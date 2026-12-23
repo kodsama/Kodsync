@@ -8,6 +8,7 @@ import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
 import 'support/scenarios.dart';
+import 'support/tls_front.dart';
 import 'support/memory_feed_archive.dart';
 
 void main() {
@@ -18,8 +19,10 @@ void main() {
   setUp(() async {
     relay = await HttpServer.bind('127.0.0.1', 0);
     addTearDown(() => relay.close(force: true));
+    final front = await TlsFront.start(relay.port);
+    addTearDown(front.close);
     fake = FakeServer()..relay = true;
-    final env = Env(Uri.parse('http://127.0.0.1:${relay.port}'), fake.client);
+    final env = Env(front.url, fake.client, false, null, front.anchors);
     final dir = Directory.systemTemp.createTempSync('kodsync-relay-listen-');
     addTearDown(() => dir.deleteSync(recursive: true));
     a = await TestDevice.create(

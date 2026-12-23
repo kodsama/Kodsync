@@ -22,7 +22,8 @@ class NotInPoolException extends KodsyncException {
   const NotInPoolException() : super('This device is not in a pool.');
 }
 
-/// The server removed this device. Pool secrets and sync state are already
+/// A member removed this device, as a removal entry the chain verifies shows,
+/// read from a server or a folder. Pool secrets and sync state are already
 /// gone when this is thrown; the app decides what to do with its own data.
 class DeviceRemovedException extends KodsyncException {
   const DeviceRemovedException()
@@ -36,8 +37,9 @@ class OwnerTransferFirstException extends KodsyncException {
     : super('Transfer ownership before leaving: other devices remain.');
 }
 
-/// A member found no address of the new device that
-/// answers: the two are not on one network, or the new device offered none.
+/// No address of the new device answers a member, or a new device whose offer
+/// uses no server has no address to listen on: the two are not on one
+/// network, or the new device offered none.
 class DeviceUnreachableException extends KodsyncException {
   const DeviceUnreachableException()
     : super(
@@ -124,8 +126,11 @@ class RecordTooLargeException extends KodsyncException {
 }
 
 /// A seal, auth tag, epoch chain or record id did not check out.
+/// Data that did not check out. [code] is `rolled_back` when a route showed
+/// less of this device's own feed than it already wrote, and `blob_missing`
+/// when a file's chunk is gone; null for every other refusal.
 class IntegrityException extends KodsyncException {
-  const IntegrityException(super.message);
+  const IntegrityException(super.message, {super.code});
 }
 
 /// A pool with peers holds a file on other devices alone, and no member that

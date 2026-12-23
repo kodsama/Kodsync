@@ -283,8 +283,15 @@ async fn a_session_signature_for_another_app_is_refused() {
     let pool = h.create_pool("notes").await;
     let challenge = h.challenge().await;
     // The owner's key signs a challenge for the same pool under another app.
-    let other_app =
-        challenge_message("session", "tasks", &challenge, &pool.id, &pool.owner.id).unwrap();
+    let other_app = challenge_message(
+        "session",
+        "tasks",
+        &challenge,
+        &pool.id,
+        &pool.owner.id,
+        None,
+    )
+    .unwrap();
     let mut body = h.session_body(&pool.id, &pool.owner, &challenge);
     body["signature"] = json!(b64u(&pool.owner.key.sign(&other_app)));
     h.post("/v1/sessions", None, body)
@@ -383,8 +390,15 @@ async fn a_signature_needs_both_halves() {
     let h = Harness::new().await;
     let pool = h.create_pool("notes").await;
     let challenge = h.challenge().await;
-    let message =
-        challenge_message("session", &pool.app, &challenge, &pool.id, &pool.owner.id).unwrap();
+    let message = challenge_message(
+        "session",
+        &pool.app,
+        &challenge,
+        &pool.id,
+        &pool.owner.id,
+        None,
+    )
+    .unwrap();
     // A key whose halves do not come from one device.
     let mut sig = pool.owner.key.sign(&message);
     let other = signing_key().sign(&message);
@@ -532,4 +546,53 @@ async fn a_server_at_its_pool_cap_refuses_a_new_pool() {
         .await;
     refused.expect_error(503, "server_busy");
     assert!(refused.headers.contains_key("retry-after"));
+}
+
+/// A sign-in signed for `origin`, sent with `host` as the Host header.
+async fn sign_in_for(h: &Harness, origin: &str, host: &str) -> Reply {
+    let pool = h.create_pool("notes").await;
+    let challenge = h.challenge().await;
+    let message = challenge_message(
+        "session",
+        &pool.app,
+        &challenge,
+        &pool.id,
+        &pool.owner.id,
+        Some(origin),
+    )
+    .unwrap();
+    let mut body = h.session_body(&pool.id, &pool.owner, &challenge);
+    body["signature"] = json!(b64u(&pool.owner.key.sign(&message)));
+    h.send(
+        Method::POST,
+        "/v1/sessions",
+        None,
+        &[("host", host)],
+        Some(body),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_sign_in_bound_to_this_servers_origin_passes() {
+    let h = Harness::new().await;
+    sign_in_for(&h, "https://sync.example.com", "Sync.Example.com")
+        .await
+        .expect(200);
+}
+
+#[tokio::test]
+async fn a_sign_in_bound_to_another_server_is_refused() {
+    let h = Harness::new().await;
+    sign_in_for(&h, "https://relay.example.net", "sync.example.com")
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+#[tokio::test]
+async fn a_sign_in_bound_to_a_plain_http_origin_is_refused() {
+    let h = Harness::new().await;
+    sign_in_for(&h, "http://sync.example.com", "sync.example.com")
+        .await
+        .expect_error(401, "signature_invalid");
 }

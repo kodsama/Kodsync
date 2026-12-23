@@ -213,14 +213,14 @@ void main() {
       );
     });
 
-    test('allows http servers on loopback only', () {
+    test('refuses a plain http server, loopback included', () {
       expect(
-        parseQrText(
+        () => parseQrText(
           'kodsync:offer?v=3&app=notes&s=$_secretText'
           '&server=http%3A%2F%2F127.0.0.1%3A8080',
           expectedApp: 'notes',
-        ).server,
-        Uri.parse('http://127.0.0.1:8080'),
+        ),
+        throwsA(isA<InvalidCodeException>()),
       );
     });
   });

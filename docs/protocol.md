@@ -12,7 +12,7 @@ Three version numbers exist. They move independently.
 | --- | --- | --- | --- |
 | API | URL path `/v1/` | 1 | an HTTP route or JSON field breaks. Additive changes stay in v1. |
 | Protocol | `pool.protocol`, every envelope's first byte, `kProtocolVersion` | 2 | anything a device must understand to read another device's bytes: keys, envelopes, offers, wraps. |
-| Library | `kodsync` semver, `client` and `library` strings | 1.3.0 | every release. A library supports a closed range of protocols. |
+| Library | `kodsync` semver, `client` and `library` strings | 1.4.0 | every release. A library supports a closed range of protocols. |
 
 A pool reaches its devices through routes: a Kodsync server, shared folders and peers. The route
 model is in [modes.md](modes.md). The server route is a blind file store; its API is in
@@ -57,7 +57,7 @@ Every secret rests on CNSA 2.0 algorithms (NSA's Commercial National Security Al
 | Key wrap | AES-256 key wrap (RFC 3394) |
 | Key derivation | HKDF-SHA-512 (RFC 5869) |
 | MACs and record names | HMAC-SHA-512; record names truncated to 16 bytes |
-| Hashes | SHA-512. SHA-384 only for the QR key fingerprint, which TLS pins. SHA-256 only inside the BIP39 checksum, which is not a security function. |
+| Hashes | SHA-512 for the protocol. SHA-384 for the QR key fingerprint, which TLS pins. Outside the protocol: SHA-256 inside the BIP39 checksum, which is not a security function, and for the pinned OpenSSL download the build hook checks; SHA-384 for the subresource hashes of the server's Swagger page. |
 | Words | BIP39 English list, 24 words for 32 bytes of entropy |
 | Transport | TLS 1.3, see [Transport](#transport) |
 | Containers | CMS, see [CMS profiles](#cms-profiles) |
@@ -184,8 +184,9 @@ Padding applies to everything sealed with a plaintext chosen by the writer. `fra
 u32(len(data)) || data || zeros` up to a bucket. For `normal` sensitivity the bucket is Padmé over
 `max(length, 64)`: at most about 12% overhead, and the length leaks O(log log n) bits. For `high`
 it is the next power of two, with a 4096-byte floor. A size therefore reveals only its bucket, a
-coarse length class; the exact length stays hidden within it. Records, hellos, welcomes and
-backups use the same framing.
+coarse length class; the exact length stays hidden within it. Hellos, welcomes and backups use
+this framing. A record pads the same way without the `u32` prefix: its fields carry their own
+lengths, so it is `plain || zeros`, with the bucket taken over the unpadded length.
 
 Labels and contexts are frozen for protocol 2. Changing one makes existing data unreadable. The
 HKDF labels are `naming`, `keyword`, `record`, `blob-chunk`, `epoch-auth`, `wrap`,
@@ -256,8 +257,9 @@ W       = derive(sign seed, "kit-wrap", L = 64)
 - Recovery: words, then `E`, then `kitId` and `kitKek`, then the package, then the kit keys, then
   the kit-signed recovery calls described under Membership chain. A wrong word or a package of
   another kit fails to open (`WrongRecoveryWordsException`).
-- The server holds the kit's two public keys and the package. The kit is "recipient `recovery`" in
-  every wrap.
+- The server holds the kit's two public keys and the package. The kit made at pool creation is
+  recipient `recovery` in every wrap; a kit made later is `recovery-<tag>`, the tag the first 16
+  bytes of the SHA-512 of its sign key in base64url, so the wraps of both kits can sit side by side.
 
 Any member can make a new kit. `newRecoveryKit` writes a new package in a kit entry and the old
 `kitId` stops answering at once.
@@ -282,7 +284,8 @@ naming  = the pool's naming key, 64 bytes, derived from the first epoch key; it 
           the keyword, and it is the same in every wrap of a pool
 ```
 
-`recipient` is the device id, or the literal `recovery`. The outer layer adds 188 to 200 bytes to
+`recipient` is the device id, or the kit's name: `recovery`, or `recovery-<tag>` for a later kit.
+The outer layer adds 188 to 200 bytes to
 the inner one.
 
 The chain is what keeps stored keys safe if every public-key algorithm falls. Device wraps exist
@@ -333,7 +336,9 @@ On the wire the entry is `b64u(P1)` with no prefix.
 - `seq` is 0 for the genesis entry and counts up by one. The hash of an entry is SHA-512 of its
   bytes as received, never of a re-encoding.
 - `actor` is a device id, or the literal `recovery` for entries signed by the recovery kit.
-- An entry is about 5 KB (the P1 overhead plus the body), and the server refuses one over 20 KiB.
+- An entry is about 5 KB for a body with no keys, about 9 KB for one carrying a device's keys (an
+  add or a rekey), and about 14 KB for the genesis, with the kit's keys and package. That is the P1
+  overhead plus the body. The server refuses one over 20 KiB.
 - The signed message binds the app and pool id, so an entry cannot be moved to another pool.
 
 Types, with the payload each carries (`lp` fields, integers big-endian):
@@ -348,7 +353,7 @@ Types, with the payload each carries (`lp` fields, integers big-endian):
 | owner | 6 | `lp(deviceId)`: the new owner | the owner |
 | recover-start | 7 | `lp(deviceId) lp(signPub) lp(boxPub)` | `recovery` |
 | recover-cancel | 8 | `lp(deviceId)` | any active member |
-| recover-complete | 9 | `lp(deviceId) lp(attester) lp(attestSig)`. | `recovery` |
+| recover-complete | 9 | `lp(deviceId)`, then `lp(attester) lp(attestSig)` only when a member countersigns | `recovery` |
 | rekey | 10 | `lp(signPub) lp(boxPub) u64(fromSeq) lp(newSignature)` | the device, with its old key on the entry |
 | upgrade | 11 | `u32(protocol)`: the protocol the pool moves to | the owner; refused by every build of this release |
 | delete | 12 | empty: the entry itself deletes the pool | the owner; nothing extends a deleted chain |
@@ -381,15 +386,18 @@ actor's right to make the change. A server route checks less:
 - It applies a chain entry from that segment only when the entry parses, its signature verifies
   under its actor's current key (the kit's key for `recovery`), and the actor holds the authority
   its type needs (below). It then does this for each type:
-  - `add`: records the device as invited. The device becomes active when it signs in.
+  - `add`: records the device as invited. The device becomes active when it signs in. A device id
+    the pool removed is never invited again, even after its device row is gone.
   - `recover-start`: keeps the recovering device's keys until the matching complete.
   - `recover-complete`: admits the recovering device, if its start was kept.
   - `remove`: marks the device removed, ends its sessions, and keeps the signed entry as the
     device's removal proof.
   - `rekey`: replaces the device's stored keys.
-  - `owner`: names the new owner.
-  - `kit`: replaces the pool's kit package and recovery keys. A kit id that another pool holds is
-    refused (`409 kit_exists`).
+  - `owner`: names the new owner, unless an `owner` entry with a higher chain seq already applied.
+  - `kit`: replaces the pool's kit package and recovery keys, unless a `kit` entry with a higher
+    chain seq already applied. A kit id that another pool holds is refused (`409 kit_exists`).
+    Signed entries stay valid and snapshots carry old ones again, so the seq keeps an old `owner`
+    or `kit` entry from undoing a later one.
 
 The server applies no other chain rule. A genesis entry on `POST /v1/feed-pools` must parse as a
 genesis entry (`400 chain_invalid`).
@@ -399,9 +407,10 @@ then whoever an applied `owner` entry names. For an entry in a stored segment:
 
 - The actor must be a device the server has not removed. Only `recover-start` and
   `recover-complete` come from the kit, which signs as `recovery`; the kit signs no other type.
-- `owner`, `kit` and `remove` of another device apply only from the owner. `owner` must name a
-  device that is not removed.
-- A device may remove itself. Any member's `add` applies. A `rekey` changes the actor's own keys
+- `owner`, `kit` and `remove` of another device apply only from the owner. `owner` must name
+  another device that is not removed.
+- A device may remove itself. The owner may remove itself only when no other device is left: it
+  transfers ownership first. Any member's `add` applies. A `rekey` changes the actor's own keys
   only.
 - `rotate`, `recover-cancel`, `upgrade` and `delete` change nothing on the server.
 
@@ -419,14 +428,17 @@ Who may sign each type. Clients refuse any other signer:
 - `owner`: the owner, to another active device.
 - `upgrade`: parsed, then refused by chain rules while no protocol above this build's exists. A
   device never applies one, so a build that cannot follow a protocol refuses its entry.
-- `recover-start`: the recovery kit. No recovery is open, the kit is not spent, and the device is
-  not active. A recover-cancel or a recover-complete spends the kit until a kit entry replaces it,
+- `recover-start`: the recovery kit. No recovery is open, the kit is not spent, and the chain does
+  not know the device id: no member, removed device or earlier recovery used it. A recover-cancel or a recover-complete spends the kit until a kit entry replaces it,
   so words that recovered once do not recover again.
 - `recover-cancel`: an active member, naming the device of the open recovery. The recovery closes,
   the device is refused, and the kit is due for replacement.
-- `recover-complete`: the recovery kit, naming the device of the open recovery. Both countersign
-  fields are empty, except in a pool whose only route is peers. There an active member countersigns
-  (see Recovery kit and Peer sessions).
+- `recover-complete`: the recovery kit, naming the device of the open recovery. Without a
+  countersign the entry ends after the device id, and it completes only once a route's store clock
+  shows the wait passed and no active member wrote past the start. A countersign by an active member
+  is needed where no store clock can decide: a pool whose only route is peers, and a contested
+  recovery (a member wrote past the start) in any pool. A store route's wait still applies on top of
+  the countersign (see Recovery kit and Peer sessions).
 
 A recovery is one at a time per pool. Its device has no device row, session or wrap until its
 recover-complete is applied. The wait runs on the store clock of the route, never on the device's
@@ -449,7 +461,7 @@ the device id. Only a holder of a pool key can write one, so the server cannot a
 devices will trust. Body (JSON, UTF-8):
 
 ```json
-{"name": "Pixel Watch", "platform": "wear", "client": "notes/2.3.1", "library": "1.3.0", "protocols": [2, 2]}
+{"name": "Pixel Watch", "platform": "wear", "client": "notes/2.3.1", "library": "1.4.0", "protocols": [2, 2]}
 ```
 
 - The pool creator writes its own at creation. The approving member writes the new device's after
@@ -502,7 +514,7 @@ prefix (78 bytes) = u8(version = 2) || u8(flags) || u32(epoch) || u64(writer cha
 flags: bit 0 = body is raw DEFLATE (RFC 1951); bit 1 = tombstone; bit 2 = high sensitivity
 (sealed with power-of-two padding, kept on re-seal); other bits must be 0
 plain  = lp(collection) || lp(localId) || u64(modifiedMs) || lp(writerDeviceId)
-         || u16(schema) || u32(len(body)) || body, then framePadded
+         || u16(schema) || u32(len(body)) || body, then zeros up to the bucket (no u32 prefix)
 context = lp(app) || lp(poolId) || lp(recordId) || prefix
 data   = prefix || P3(derive(RK_epoch, "record", [context], 32), keyId = SHA-512(context)[0..32], plain)
                                                                 (overhead 78 + 188 to 200 bytes)
@@ -527,7 +539,7 @@ reader checks the head against its own chain (see `docs/security.md`, Fork detec
 - High sensitivity: bit 2 is set when the record was sealed as `high`. A re-seal reads it from the
   old envelope and keeps the power-of-two class, so a rotation does not lower the padding.
 - Tombstone: bit 1 set and an empty body. It is still sealed, so the server cannot fake a delete.
-- Padding: `plain` is framed and padded to its bucket (see Padding). A padded `plain` never
+- Padding: `plain` is padded with zeros to its bucket (see Padding), with no length prefix. A padded `plain` never
   exceeds 261866 bytes (the record limit less the 78-byte prefix and the 200-byte seal bound), so padding never makes a record too large to write. A row whose `plain` does not fit is not sent at all: the client
   reports it as oversized and syncs the rest. Readers ignore padding.
 - A record a reader cannot open or parse is skipped and counted, never stored, and the cursor
@@ -632,7 +644,8 @@ no typed code.
   the app sets `directJoin: false`). The digits are the same whatever the route. The first answer
   on any route fixes the route; the new device then withdraws the offer from the others.
 - The mailbox keeps an offer's files for 15 minutes after the hello. An offer is used once. A new
-  one is made every time the screen opens.
+  one is made every time the screen opens. A member refuses a hello stamped more than 5 minutes
+  ahead of its own clock: a device does not write one now.
 
 The server sees `offerId`, never the secret, so it cannot open the hello or the welcome. A 256-bit
 secret means a recorded welcome still needs the secret even if every public-key scheme breaks.
@@ -787,10 +800,18 @@ Every signed request uses a fresh server challenge, so no clock has to agree.
 
 ```
 POST /v1/challenges -> {"challenge": b64u(32 bytes), "expiresAt"}      (60 s, single use)
-message   = utf8("kodsync/2/" + purpose + "\n") || lp(app) || utf8(challenge + "\n" + poolId + "\n" + deviceId)
+message   = utf8("kodsync/2/" + purpose + "\n") || lp(app)
+            || utf8(challenge + "\n" + poolId + "\n" + deviceId + "\n" + origin)
 purpose   = "session" | "delete-pool"
+origin    = "https://" + host [+ ":" + port], host lower case, port only when the URL names one
 signature = b64u(P1(message)) by the device's key
 ```
+
+- `origin` binds the signature to the server the device dialed. A server that relays another
+  server's challenge gets a signature the real one refuses. The server takes `origin` equal to
+  `KODSYNC_PUBLIC_ORIGIN`, or to `https://` and the request's `Host`. An `http` origin is never
+  taken. Libraries before 1.4.0 sign the message without `"\n" + origin`; the server still takes
+  that form.
 
 - `session` is signed with the device's own key and sent to `POST /v1/sessions`. A device that
   creates a pool on a server gets its session from `POST /v1/feed-pools` instead.
@@ -829,13 +850,14 @@ Members read the wraps for the epochs they lack from `wraps/`, verify `auth`, an
 ## Old keys and re-sealing
 
 A rotation does not rewrite stored records. A device re-seals the records it can open under the
-current epoch. It keeps every epoch key it holds, so older records stay readable. A pool does not
-drop an epoch key on another device's word: 1.2 has no epoch acknowledgement or record floor.
+current epoch. It then drops the epoch keys below the newest rotation that every active member has
+seen, as their seen vectors in the feeds show (see [security.md](security.md#forward-secrecy)). It
+never drops a key on another device's word alone, and keeps every key a member may still need.
 
 ## Versioning rules
 
 - The pool has one protocol. Writers write it. A reader checks each record's version byte against it.
-- A library supports one protocol, `kProtocolVersion` (2 in 1.3.0), which `kodsync.dart` exports.
+- A library supports one protocol, `kProtocolVersion` (2 in 1.4.0), which `kodsync.dart` exports.
   Its minimum is the same 2, so no older protocol is read yet.
 - A device can join a pool only when the pool's protocol is inside its supported range. The member
   checks before it seals; the new device checks again before it wipes anything.
@@ -844,7 +866,8 @@ drop an epoch key on another device's word: 1.2 has no epoch acknowledgement or 
   announced it.
 - The server announces upgrades and retirements in `notices` (`GET /v1/meta`):
   `upgrade_available` when a newer protocol is recommended, `protocol_deprecated` with a `sunset`
-  date.
+  date. From the sunset day a file write to a pool on that protocol answers `426 protocol_retired`;
+  reads go on, so devices can still upgrade the pool.
 - Each device reports `client`, `library`, `protocolMin` and `protocolMax` on every session.
   The server keeps them and the versions the device joined with (`joinedProtocol`,
   `joinedLibrary`). Member records keep the same, sealed.
@@ -857,7 +880,7 @@ For an app's own export before it leaves a pool, or at any time.
 ```
 "KSBK" || u8(2) || u32(len(header)) || header || P3
 header = UTF-8 JSON, readable without a key:
-  {"format": 2, "protocol": 2, "library": "1.3.0", "app": "notes", "client": "notes/2.3.1",
+  {"format": 2, "protocol": 2, "library": "1.4.0", "app": "notes", "client": "notes/2.3.1",
    "schema": 7, "createdAtMs": 0, "pool": null | {"id", "keyword"}, "device": "<deviceId>"}
 plain   = framePadded(u8(flags: bit 0 = deflated) || body)
 context = every byte before the sealed part
@@ -891,8 +914,8 @@ file), and otherwise the platform's default names are used (`libssl.4.dylib` on 
 one pair of libraries: a second, different pair is refused.
 
 - Server and WebDAV connections verify the server's X.509 chain against `SyncConfig.trustAnchorsPem`,
-  or OpenSSL's default paths when none are given, and check the host name. Plain `http` is allowed
-  only to loopback hosts. The server itself speaks plain HTTP; `server/proxy` is the bundled TLS
+  or OpenSSL's default paths when none are given, and check the host name. Plain `http` is refused,
+  loopback included. The server itself speaks plain HTTP; `server/proxy` is the bundled TLS
   front end with this same profile (nginx with `ssl_protocols TLSv1.3`, `ssl_ecdh_curve MLKEM1024`,
   `SignatureAlgorithms mldsa87`, `Ciphersuites TLS_AES_256_GCM_SHA384`, tickets and early data off).
 - Peer connections are mutual TLS with self-signed certificates, see Peer sessions.
@@ -926,7 +949,9 @@ is the field-level reference. This section is the behaviour.
   for a hello or an answer, 1 KiB for a reveal and 64 KiB for a welcome.
 - Rate limits answer `429 rate_limited` with `Retry-After` in seconds. Limits key IPv6 clients by
   their /64 and run before the request body is parsed. Failed admin logins are limited per address.
-  Writes per device have a budget of their own. A deployment of several processes on one Postgres
+  Writes per device have a budget of their own. Offer file writes are 40 an hour per address (one
+  pairing writes four), offer reads and deletes 120 a minute, and relay connects 60 a minute per
+  site (IPv6 /48). A deployment of several processes on one Postgres
   database counts every limit across all of them; a single SQLite process counts in memory.
 - Source shares. Live challenges and offers are counted per source (IPv4 address or IPv6 /48), so
   one source cannot take every slot. Each cap answers `503 server_busy`.
@@ -984,6 +1009,7 @@ ledger, and the sync server never sees who bought what. Checked before the chall
 | 413 | `body_too_large` | A JSON body is over 1 MiB. |
 | 413 | `file_too_large` | A pool file is over 8 MiB, or an offer file is over its size. |
 | 426 | `protocol_unsupported` | The device's protocol range does not include the protocol the request needs. Update the app. |
+| 426 | `protocol_retired` | The pool's protocol passed its sunset: the file write is refused. Upgrade the pool. |
 | 429 | `rate_limited` | Retry after `Retry-After` seconds. |
 | 500 | `internal` | The server failed. It logs the cause and says nothing about it here. Retry later. |
 | 503 | `server_busy` | A cap is reached (live challenges, offers, pools, relay pairings, or request body bytes), or the server is at its concurrency limit. Retry after `Retry-After` seconds. |
@@ -1152,7 +1178,8 @@ Once a session is open, both sides exchange feed segments. Each message is a pay
    feed is never sent with a gap. The answer ends with `0x02 || u32be(count)`.
 3. Epoch wraps. Each side sends `0x03 || u32be(epoch) || blob` for each epoch above the other's
    epoch, where `blob` is the wrap the sender holds in its folder copy, under the path
-   `wrapPath(epoch, rotateAuthHash, recipient)`. The answer ends with `0x04 || u32be(count)`. The
+   `wrapPath(epoch, rotateAuthHash, recipient)`. The answer ends with `0x04 || u32be(count)`. An
+   answer carries at most 256 wraps; a receiver closes a session that sends more. The
    receiver stores the blobs under those paths and opens them with the same verifier as the folder,
    after the segments have settled the chain. A device that missed a rotation so learns the new key.
    The seen vector carries `epoch`, so the sender knows which wraps to send.
@@ -1181,7 +1208,7 @@ refused and reported, and it is never applied.
 | `PUT /v1/offers/{offerId}/reveal` | none | The raw sealed nonce, at most 1 KiB. Same rules as the answer. |
 | `PUT /v1/offers/{offerId}/welcome` | none | The raw sealed welcome, at most 64 KiB. Same rules as the answer. |
 | `GET /v1/offers/{offerId}/{name}` | none | `name` is `hello`, `answer`, `reveal` or `welcome`. Returns the file's bytes. `404 not_found` while the file is not written; `410 offer_gone` when the offer has ended. |
-| `DELETE /v1/offers/{offerId}` | owner token | Removes the offer and its files. `204`. A token that is not the hello's owner token answers `401 token_invalid`. |
+| `DELETE /v1/offers/{offerId}` | owner token | Removes the offer and its files. `204`, also for an offer already gone. A token that is not the hello's owner token answers `401 token_invalid`. Rate limited per address. |
 | `PUT /v1/rendezvous/{topic}` | none, peers on | Posts a sealed presence. `201 {"expiresAt", "observed", "observedPort"}`. The presence lives 120 seconds. See Rendezvous. |
 | `GET /v1/rendezvous/{topic}` | none, peers on | `200 {"presences"}`, the live presences under the topic. |
 | `GET /v1/relay/{token}?role=listen\|dial` | WebSocket, peers on | Relay pairing. See Relay. |
@@ -1193,12 +1220,21 @@ These routes answer `404 not_found` unless peers are on: the rendezvous and rela
 - Paths start with one of six roots: `feeds`, `wraps`, `recover`, `offers`, `clock` or `blobs`.
   A path is at most 512 bytes and six levels deep. Each name is `a-z`, `A-Z`, `0-9`, `-`, `_` or
   `.`, and is not `.` or `..`.
+- A write to a path that holds a file answers `409 file_exists` before any other check, so a device
+  that rekeyed can republish its old segments and see them held.
 - A feed segment, `feeds/<deviceId>/<seq>.seg`, is accepted only when it names this pool, its app,
   the device in the path and the seq in its name, and its signature verifies under that device's
   current key. Any member may relay a segment. The server checks the signature, not the relayer.
-- The chain entries inside an accepted segment are applied as in Enforcement.
+- A blob chunk, `blobs/<blobId>/<index>.chunk`, must be one P3 envelope of exactly 4 MiB content;
+  anything else is `400 invalid_request`.
+- A device deletes its own feed. Only the owner deletes another device's feed or the whole `feeds`
+  folder. Other paths take any member's delete.
+- Each file costs at least 1 KiB of the pool's byte quota, so empty files cannot fill the store.
+- The chain entries inside an accepted segment are applied as in Enforcement. Device ids in their
+  payloads must be 22 characters of canonical `b64u`, or the entry changes nothing.
 - A recovery writes two kit-signed entries as files: `recover/<hash>.start` and
-  `recover/<hash>.complete`. The server applies both when they are written.
+  `recover/<hash>.complete`. The server applies both when they are written. A member's countersign
+  of a start is `recover/<startHash>.attest.<deviceId>.<sigHash>`, a plain file to the server.
 - Other files take any member's write, subject only to the path rules, the write-once rule and the
   quota.
 
@@ -1229,7 +1265,7 @@ their own listener, which the public listener then never serves.
 | Recovery kit: its public keys, its kit id and its sealed package | Letting a device with the words fetch its kit keys. The server cannot open it. | Replaced by a new kit, or pool deletion |
 | Recovering devices: the keys from each recover-start | Admitting the device at recover-complete | The complete, or pool deletion |
 | Pool files: feed segments, wraps, recovery files, clock probes and blob chunks, as members wrote them | Sync | Deletion by the owner or the writer, or pool deletion |
-| Offer files: hello, answer, reveal, welcome, SHA-512 of the owner token, source bucket, expiry | Pairing | One day after expiry |
+| Offer files: hello, answer, reveal, welcome, SHA-512 of the owner token, source bucket, expiry | Pairing | Expiry, then the next sweep |
 | Challenges and session token hashes | Sign-in | Expiry |
 | Rendezvous presences: topic, sealed bytes, the source bucket of the address, expiry | Peer discovery | 120 seconds, then the next sweep |
 | Rate-limit counters: a key and a count, in memory on SQLite. On Postgres, a `rate_windows` row per key, the key an HMAC of the address | Floods | Restart (SQLite), or the next sweep (Postgres) |

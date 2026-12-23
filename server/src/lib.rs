@@ -16,6 +16,7 @@ pub mod json;
 pub mod maintenance;
 pub mod protocol;
 pub mod ratelimit;
+mod reader;
 pub mod relay;
 pub mod routes;
 pub mod security;

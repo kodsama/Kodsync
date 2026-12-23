@@ -4,7 +4,6 @@ import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/testing.dart' show MemorySecretStore;
 import 'package:kodsync/src/codec.dart';
 import 'package:kodsync/src/crypto.dart';
-import 'package:kodsync/src/feed_archive.dart';
 import 'package:kodsync/src/feed_epochs.dart';
 import 'package:kodsync/src/feed_state.dart';
 import 'package:kodsync/src/wrap.dart';

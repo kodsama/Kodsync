@@ -5,8 +5,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:http/http.dart' as http;
-import 'package:http/io_client.dart';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/cms.dart';
 import 'package:kodsync/src/codec.dart';
@@ -15,22 +13,27 @@ import 'package:test/test.dart';
 
 import '../support/scenarios.dart';
 
-/// Run with a server up:
-/// `KODSYNC_E2E_URL=http://127.0.0.1:8080 dart test -P e2e`
+/// Run with a server up behind TLS, as `tool/e2e.sh` does:
+/// `KODSYNC_E2E_URL=https://localhost:8443 dart test -P e2e`
 ///
-/// Behind TLS with a private CA (the proxy's own CA for `localhost`), also set
-/// `KODSYNC_E2E_CA` to the CA certificate's PEM file.
+/// Kodsync speaks https only. With a private certificate (the e2e TLS front's,
+/// or the proxy's own CA for `localhost`), also set `KODSYNC_E2E_CA` to its
+/// PEM file, and `KODSYNC_E2E_GATED_CA` for the gated server.
 void main() {
   final url = Platform.environment['KODSYNC_E2E_URL'];
-  final ca = Platform.environment['KODSYNC_E2E_CA'];
-  http.Client? client() => ca == null
-      ? null
-      : IOClient(
-          HttpClient(context: SecurityContext()..setTrustedCertificates(ca)),
-        );
+  List<String>? anchorsOf(String name) {
+    final path = Platform.environment[name];
+    return path == null ? null : [File(path).readAsStringSync()];
+  }
+
+  Env env(
+    String server, {
+    String ca = 'KODSYNC_E2E_CA',
+    bool realClock = false,
+  }) => Env(Uri.parse(server), null, realClock, null, anchorsOf(ca));
   group(
     'against a real server',
-    () => defineScenarios(() async => Env(Uri.parse(url!), client(), true)),
+    () => defineScenarios(() async => env(url!, realClock: true)),
     skip: url == null ? 'KODSYNC_E2E_URL is not set' : false,
   );
 
@@ -65,8 +68,8 @@ void main() {
     );
 
     test('a token minted outside the server opens creation once', () async {
-      final env = Env(Uri.parse(gated!));
-      final a = await TestDevice.create(env, 'A', app: 'photos');
+      final gatedEnv = env(gated!, ca: 'KODSYNC_E2E_GATED_CA');
+      final a = await TestDevice.create(gatedEnv, 'A', app: 'photos');
       await expectLater(a.sync.createPool(), refused);
       await expectLater(
         a.sync.createPool(
@@ -88,8 +91,8 @@ void main() {
     });
 
     test('an app without a configured key cannot create pools', () async {
-      final env = Env(Uri.parse(gated!));
-      final f = await TestDevice.create(env, 'F', app: 'notes');
+      final gatedEnv = env(gated!, ca: 'KODSYNC_E2E_GATED_CA');
+      final f = await TestDevice.create(gatedEnv, 'F', app: 'notes');
       await expectLater(
         f.sync.createPool(
           entitlement: (id, origin) => mint('notes', id, origin),

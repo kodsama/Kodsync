@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -37,7 +36,7 @@ const Duration kHttpStreamIdle = Duration(seconds: 60);
 
 /// HTTP/1.1 over the TLS profile. One connection per request, asking for
 /// `Connection: close`, so a punch socket is free again once the answer is
-/// read. Plain http is allowed only to loopback hosts.
+/// read. Only https: plain http is refused, loopback included.
 ///
 /// The body is read as the caller pulls it, so a live event stream delivers
 /// each event as it arrives. A caller must read or cancel the body, or the
@@ -101,9 +100,6 @@ final class ProfileHttpClient extends http.BaseClient {
       }
       final chunked = _isChunked(head);
       final length = chunked ? null : _declaredLength(head);
-      if (!chunked && length == null && conn is! TlsSession) {
-        throw const PeerException('response has no length over plain http');
-      }
       return http.StreamedResponse(
         _body(conn, live ? kHttpStreamIdle : timeout, length, chunked),
         head.status,
@@ -314,7 +310,7 @@ Future<String> readLine(
 }
 
 /// A connection to the origin of [uri]: TCP from [sourcePort] when given, then
-/// TLS for https. Plain http is allowed only to loopback hosts. The connection
+/// TLS. Only https: plain http is refused, loopback included. The connection
 /// has no total budget; the relay holds it open for as long as it runs.
 Future<PeerChannel> openProfileChannel(
   Uri uri, {
@@ -331,11 +327,10 @@ Future<PeerChannel> _dial(
   int? sourcePort,
   Duration timeout = kPeerTimeout,
 }) async {
-  final secure = uri.scheme == 'https';
-  if (!secure && !(uri.scheme == 'http' && _isLoopback(uri.host))) {
-    throw const TlsFailure('plain http is allowed only to loopback');
+  if (uri.scheme != 'https') {
+    throw const TlsFailure('only https is allowed');
   }
-  final port = uri.hasPort ? uri.port : (secure ? 443 : 80);
+  final port = uri.hasPort ? uri.port : 443;
   return sourcePort == null
       ? dialPeer(uri.host, port, timeout: timeout)
       : dialPeerFrom(uri.host, port, sourcePort, timeout: timeout);
@@ -347,7 +342,6 @@ Future<PeerChannel> _secure(
   List<String>? anchorsPem,
   required Duration timeout,
 }) async {
-  if (uri.scheme != 'https') return tcp;
   return TlsSession.connectChain(
     tcp,
     hostname: uri.host,
@@ -371,8 +365,3 @@ bool _bodiless(String method, HttpHead head) =>
     (head.status >= 100 && head.status < 200);
 
 bool _hasLineBreak(String s) => s.contains('\r') || s.contains('\n');
-
-bool _isLoopback(String host) {
-  if (host == 'localhost') return true;
-  return InternetAddress.tryParse(host)?.isLoopback ?? false;
-}

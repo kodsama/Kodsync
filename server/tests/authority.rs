@@ -405,3 +405,161 @@ async fn a_removed_member_is_refused_at_registration() {
         .await
         .expect_error(403, "device_not_member");
 }
+
+#[tokio::test]
+async fn an_older_kit_entry_replayed_later_does_not_bring_its_kit_back() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("app").await;
+    let old_kit = signing_key();
+    let new_kit = signing_key();
+    let kit = |key: &SignKey, seq| {
+        chain(
+            &pool,
+            &pool.owner,
+            seq,
+            Kind::Kit,
+            &kit_payload(key, &kit_id_for(&key.public()), &box_pub()),
+        )
+    };
+    h.write_segment(&pool, &pool.token, &pool.owner, 1, &[kit(&old_kit, 1)])
+        .await
+        .expect(201);
+    h.write_segment(&pool, &pool.token, &pool.owner, 2, &[kit(&new_kit, 2)])
+        .await
+        .expect(201);
+    // A snapshot carries the old entry again, as compaction does.
+    h.write_segment(&pool, &pool.token, &pool.owner, 3, &[kit(&old_kit, 1)])
+        .await
+        .expect(201);
+    kit_session_with(&h, &pool, &new_kit).await.expect(200);
+    kit_session_with(&h, &pool, &old_kit)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+#[tokio::test]
+async fn an_older_owner_entry_replayed_later_does_not_move_ownership_back() {
+    let h = Harness::new().await;
+    let (pool, bob, bob_token, _carol) = pool_with_members(&h).await;
+    let to_bob = chain(&pool, &pool.owner, 3, Kind::Owner, &remove_payload(&bob.id));
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        std::slice::from_ref(&to_bob),
+    )
+    .await
+    .expect(201);
+    let back = chain(&pool, &bob, 4, Kind::Owner, &remove_payload(&pool.owner.id));
+    h.write_segment(&pool, &bob_token, &bob, 0, &[back])
+        .await
+        .expect(201);
+    // The owner's first transfer, carried again: it must not hand the pool to Bob.
+    h.write_segment(&pool, &pool.token, &pool.owner, 3, &[to_bob])
+        .await
+        .expect(201);
+    h.delete_file(
+        &pool.id,
+        &bob_token,
+        &format!("feeds/{}/2.seg", pool.owner.id),
+    )
+    .await
+    .expect_error(403, "not_permitted");
+}
+
+#[tokio::test]
+async fn the_owner_cannot_remove_itself_while_members_remain() {
+    let h = Harness::new().await;
+    let (pool, _bob, _bob_token, _carol) = pool_with_members(&h).await;
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[chain(
+            &pool,
+            &pool.owner,
+            3,
+            Kind::Remove,
+            &remove_payload(&pool.owner.id),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &pool.owner).await.expect(200);
+}
+
+#[tokio::test]
+async fn a_removed_device_is_not_let_back_in_by_its_old_add_entry() {
+    let h = Harness::new().await;
+    let (pool, _bob, _bob_token, carol) = pool_with_members(&h).await;
+    let add = chain(&pool, &pool.owner, 2, Kind::Add, &device_payload(&carol));
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[chain(
+            &pool,
+            &pool.owner,
+            3,
+            Kind::Remove,
+            &remove_payload(&carol.id),
+        )],
+    )
+    .await
+    .expect(201);
+    // The device row goes after a while; the removal stays.
+    sqlx::query("DELETE FROM devices WHERE pool_id = $1 AND id = $2")
+        .bind(&pool.id)
+        .bind(&carol.id)
+        .execute(&h.state.db)
+        .await
+        .unwrap();
+    h.write_segment(&pool, &pool.token, &pool.owner, 3, &[add])
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &carol)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+#[tokio::test]
+async fn a_member_cannot_delete_every_feed_at_once() {
+    let h = Harness::new().await;
+    let (pool, _bob, bob_token, _carol) = pool_with_members(&h).await;
+    h.delete_file(&pool.id, &bob_token, "feeds")
+        .await
+        .expect_error(403, "not_permitted");
+    h.delete_file(&pool.id, &pool.token, "feeds")
+        .await
+        .expect(204);
+}
+
+#[tokio::test]
+async fn a_chain_entry_naming_a_malformed_device_id_admits_nothing() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("app").await;
+    let mut odd = Dev::new();
+    odd.id = "not-a-device-id".to_owned();
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        1,
+        &[chain(
+            &pool,
+            &pool.owner,
+            1,
+            Kind::Add,
+            &device_payload(&odd),
+        )],
+    )
+    .await
+    .expect(201);
+    let rows = h
+        .sql_i64("SELECT COUNT(*) FROM devices WHERE pool_id = $1", &pool.id)
+        .await;
+    assert_eq!(rows, 2, "only the owner and the kit");
+}

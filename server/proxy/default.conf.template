@@ -51,12 +51,12 @@ map $remote_addr $client_net {
     default                                                                          $remote_addr;
 }
 
-# Sign-ins and recovery are the paths a client spends the server's challenge
+# Sign-ins and kit reads are the paths a client spends the server's challenge
 # and recovery budgets on, so they share one request limit per address. Other
 # paths have an empty key and are not limited here.
 map $uri $signin_key {
     ~^/v1/(challenges|sessions)$          $client_net;
-    ~^/v1/pools/[^/]+/recover             $client_net;
+    ~^/v1/kits/                           $client_net;
     default                               "";
 }
 limit_req_zone $signin_key zone=signin:10m rate=5r/s;
@@ -112,9 +112,11 @@ server {
         send_timeout 620s;
     }
 
-    # A blob chunk is 4 MiB plus its envelope; the sync server refuses anything larger.
-    location ~ ^/v1/pools/[^/]+/blobs/[^/]+/chunks/ {
-        client_max_body_size 5m;
+    # A pool file is at most 8 MiB, the sync server's own cap: a feed segment, or a
+    # blob chunk of 4 MiB with its envelope. Every other route takes 1 MiB.
+    location ~ ^/v1/pools/[^/]+/files/ {
+        client_max_body_size 8m;
+        limit_req zone=public burst=100 nodelay;
         proxy_pass http://sync_api;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;

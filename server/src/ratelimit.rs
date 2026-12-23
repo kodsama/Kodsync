@@ -80,8 +80,9 @@ struct Shared {
     secret: Vec<u8>,
 }
 
-/// The bucket a client key is counted under. Keyed, so a copy of the rows
-/// reveals no address without the secret.
+/// The bucket a client key is counted under. Keyed, so the rows alone name no
+/// address. The secret lives in the same database (`server_secrets`): a full
+/// copy of it lets anyone test a guessed address against the rows.
 pub fn bucket_of(secret: &[u8], key: &str) -> String {
     let mut mac = <HmacSha512 as KeyInit>::new_from_slice(secret).expect("HMAC takes any key");
     mac.update(key.as_bytes());
@@ -355,6 +356,16 @@ impl Bucket for CreatePool {
     const BY_SITE: bool = true;
     fn limiter(limits: &Limits) -> &RateLimiter {
         &limits.create
+    }
+}
+
+/// Relay connects count per site, as the relay's own share of waiting
+/// listeners does.
+pub struct RelayConnect;
+impl Bucket for RelayConnect {
+    const BY_SITE: bool = true;
+    fn limiter(limits: &Limits) -> &RateLimiter {
+        &limits.relay_connect
     }
 }
 

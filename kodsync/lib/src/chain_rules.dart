@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'chain.dart';
 import 'cms.dart' show wireVerifies;
 import 'config.dart';
+import 'crypto.dart' show kKemPubBytes, kSignPubBytes;
 import 'members.dart' show isValidDeviceId;
 
 /// What a chain reader knows about the chain an entry would extend. The
@@ -69,6 +70,8 @@ Future<String?> refuseChainEntry({
   required ChainFacts? facts,
 }) async {
   final kind = entry.kind;
+  final badKey = _badKeySize(body);
+  if (badKey != null) return badKey;
   if (kind == ChainKind.genesis) {
     if (facts != null) return 'genesis after the chain began';
     if (entry.actor != body.deviceId) return 'genesis is signed by its creator';
@@ -233,3 +236,19 @@ Future<bool> _signedBy(
   ChainEntry entry,
   Uint8List signPub,
 ) => entry.verify(app: app, poolId: poolId, actorSignPub: signPub);
+
+/// A key of the wrong size would pass every check here and throw only in the
+/// rotation that seals to it, which then holds every member's writes.
+String? _badKeySize(ChainBody body) {
+  for (final key in [body.signPub, body.kitSignPub]) {
+    if (key != null && key.length != kSignPubBytes) {
+      return 'a signing key has the wrong size';
+    }
+  }
+  for (final key in [body.boxPub, body.kitBoxPub]) {
+    if (key != null && key.length != kKemPubBytes) {
+      return 'a sealing key has the wrong size';
+    }
+  }
+  return null;
+}

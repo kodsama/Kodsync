@@ -7,6 +7,7 @@ import 'package:kodsync/src/feed.dart';
 import 'package:kodsync/src/feed_archive.dart';
 import 'package:kodsync/src/folder_store.dart';
 import 'package:kodsync/src/config.dart';
+import 'package:kodsync/src/feed_state.dart' show nextPosition;
 import 'package:kodsync/src/feed_writer.dart';
 import 'package:test/test.dart';
 
@@ -144,21 +145,19 @@ void main() {
       );
     });
 
-    test(
-      'repair leaves a confirmed segment the folder changed in place',
-      () async {
-        final archive = MemoryFeedArchive();
-        final folder = _Folder();
-        final writer = await _writer(archive, folder);
-        await writer.append(_entries(0));
-        final mine = folder.files[segmentPath(_dev, 0)]!;
-        final other = Uint8List.fromList(mine)..[mine.length - 1] ^= 1;
-        folder.files[segmentPath(_dev, 0)] = other;
+    test('repair restores a confirmed segment the folder changed to bytes this '
+        'device never signed', () async {
+      final archive = MemoryFeedArchive();
+      final folder = _Folder();
+      final writer = await _writer(archive, folder);
+      await writer.append(_entries(0));
+      final mine = folder.files[segmentPath(_dev, 0)]!;
+      folder.files[segmentPath(_dev, 0)] = Uint8List.fromList(mine)
+        ..[mine.length - 1] ^= 1;
 
-        await writer.repair();
-        expect(folder.files[segmentPath(_dev, 0)], other);
-      },
-    );
+      await writer.repair();
+      expect(folder.files[segmentPath(_dev, 0)], mine);
+    });
 
     test('a folder that already holds the same bytes is left alone', () async {
       final archive = MemoryFeedArchive();
@@ -274,25 +273,46 @@ void main() {
       },
     );
 
-    test(
-      'foreign bytes at the next segment path block later appends, not skip it',
-      () async {
-        final archive = MemoryFeedArchive();
-        final folder = _Folder();
-        final writer = await _writer(archive, folder);
-        await writer.append(_entries(0));
-        folder.files[segmentPath(_dev, 1)] = Uint8List.fromList([1, 2, 3]);
+    test('foreign bytes at the next segment path are replaced, so the feed goes on', () async {
+      final archive = MemoryFeedArchive();
+      final folder = _Folder();
+      final writer = await _writer(archive, folder);
+      await writer.append(_entries(0));
+      folder.files[segmentPath(_dev, 1)] = Uint8List.fromList([1, 2, 3]);
 
-        await expectLater(
-          writer.append(_entries(1)),
-          throwsA(isA<IntegrityException>()),
-        );
-        await expectLater(
-          writer.append(_entries(2)),
-          throwsA(isA<IntegrityException>()),
-        );
-        expect(folder.files.containsKey(segmentPath(_dev, 2)), isFalse);
-      },
-    );
+      final raw = await writer.append(_entries(1));
+      expect(folder.files[segmentPath(_dev, 1)], raw);
+      await writer.append(_entries(2));
+      expect(folder.files.containsKey(segmentPath(_dev, 2)), isTrue);
+    });
+
+    test('another segment this device signed at its next seq blocks later '
+        'appends, not skip it', () async {
+      final archive = MemoryFeedArchive();
+      final folder = _Folder();
+      final writer = await _writer(archive, folder);
+      await writer.append(_entries(0));
+      final next = await nextPosition(archive, _dev);
+      folder.files[segmentPath(_dev, 1)] = await buildSegment(
+        app: _app,
+        poolId: _pool,
+        deviceId: _dev,
+        seq: next.seq,
+        prev: next.prev,
+        entries: _entries(9),
+        signer: SignKey.fromSeed(Uint8List.fromList(List.filled(32, 5))),
+        random: Random(9),
+      );
+
+      await expectLater(
+        writer.append(_entries(1)),
+        throwsA(isA<IntegrityException>()),
+      );
+      await expectLater(
+        writer.append(_entries(2)),
+        throwsA(isA<IntegrityException>()),
+      );
+      expect(folder.files.containsKey(segmentPath(_dev, 2)), isFalse);
+    });
   });
 }

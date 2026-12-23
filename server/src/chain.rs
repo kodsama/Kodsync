@@ -11,6 +11,7 @@ use sqlx::AnyConnection;
 use crate::cms;
 use crate::error::ApiError;
 use crate::protocol::{CHAIN_ENTRY_MAX_BYTES, KIT_PACKAGE_BYTES, box_pub_ok};
+use crate::reader::Reader;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sign::SignKey;
 use crate::sign::SignPub;
@@ -76,14 +77,14 @@ impl Entry {
             return Err("the entry is larger than 20 KB");
         }
         let message = cms::content(raw).ok_or("the entry is not one CMS SignedData")?;
-        let mut m = Reader::new(message);
+        let mut m = Reader::new(message, "entry is too short");
         if m.take(CHAIN_LABEL.len())? != CHAIN_LABEL {
             return Err("the entry is not a chain entry");
         }
         m.lp()?;
         m.lp()?;
-        let body = message[m.pos..].to_vec();
-        let mut r = Reader::new(&body);
+        let body = m.rest().to_vec();
+        let mut r = Reader::new(&body, "entry is too short");
         if r.u8()? != CHAIN_VERSION {
             return Err("unknown entry version");
         }
@@ -226,12 +227,21 @@ fn wrap_commit(r: &mut Reader) -> Result<Vec<u8>, &'static str> {
     Ok(commit.to_vec())
 }
 
+/// A device id in a payload: 16 random bytes as 22 base64url characters, as
+/// everywhere else, so a payload cannot plant an id no route would accept.
+fn device_id(r: &mut Reader<'_>) -> Result<String, &'static str> {
+    let id = r.text()?;
+    crate::wire::check_id22("deviceId", &id)
+        .map_err(|_| "a device id is not 22 base64url characters")?;
+    Ok(id)
+}
+
 impl Payload {
     pub fn parse(kind: Kind, bytes: &[u8]) -> Result<Self, &'static str> {
-        let mut r = Reader::new(bytes);
+        let mut r = Reader::new(bytes, "entry is too short");
         let payload = match kind {
             Kind::Genesis => {
-                let device_id = r.text()?;
+                let device_id = device_id(&mut r)?;
                 let sign_pub = r.lp()?.to_vec();
                 let box_pub = r.lp()?.to_vec();
                 let kit_sign_pub = r.lp()?.to_vec();
@@ -250,12 +260,12 @@ impl Payload {
                 }
             }
             Kind::Add => Self::Add {
-                device_id: r.text()?,
+                device_id: device_id(&mut r)?,
                 sign_pub: r.lp()?.to_vec(),
                 box_pub: r.lp()?.to_vec(),
             },
             Kind::Remove => Self::Remove {
-                device_id: r.text()?,
+                device_id: device_id(&mut r)?,
             },
             Kind::Kit => {
                 let sign_pub = r.lp()?.to_vec();
@@ -271,15 +281,15 @@ impl Payload {
                 }
             }
             Kind::Owner => Self::Owner {
-                device_id: r.text()?,
+                device_id: device_id(&mut r)?,
             },
             Kind::RecoverStart => Self::RecoverStart {
-                device_id: r.text()?,
+                device_id: device_id(&mut r)?,
                 sign_pub: r.lp()?.to_vec(),
                 box_pub: r.lp()?.to_vec(),
             },
             Kind::RecoverComplete => Self::RecoverComplete {
-                device_id: r.text()?,
+                device_id: device_id(&mut r)?,
             },
             Kind::Rekey => Self::Rekey {
                 sign_pub: r.lp()?.to_vec(),
@@ -350,47 +360,6 @@ pub fn genesis(app: &str, pool_id: &str, raw: &[u8]) -> Result<(Entry, Payload),
     Ok((entry, payload))
 }
 
-struct Reader<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Reader<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
-    }
-
-    fn take(&mut self, n: usize) -> Result<&'a [u8], &'static str> {
-        let end = self.pos.checked_add(n).ok_or("length overflow")?;
-        let out = self.bytes.get(self.pos..end).ok_or("entry is too short")?;
-        self.pos = end;
-        Ok(out)
-    }
-
-    fn u8(&mut self) -> Result<u8, &'static str> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn u64(&mut self) -> Result<u64, &'static str> {
-        let b: [u8; 8] = self.take(8)?.try_into().map_err(|_| "u64")?;
-        Ok(u64::from_be_bytes(b))
-    }
-
-    fn lp(&mut self) -> Result<&'a [u8], &'static str> {
-        let b: [u8; 2] = self.take(2)?.try_into().map_err(|_| "u16")?;
-        self.take(usize::from(u16::from_be_bytes(b)))
-    }
-
-    /// A length-prefixed device id: UTF-8.
-    fn text(&mut self) -> Result<String, &'static str> {
-        String::from_utf8(self.lp()?.to_vec()).map_err(|_| "text is not UTF-8")
-    }
-
-    fn done(&self) -> bool {
-        self.pos == self.bytes.len()
-    }
-}
-
 pub fn invalid_entry(message: &'static str) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, "chain_invalid", message)
 }
@@ -434,6 +403,8 @@ pub async fn device_removed(
 
 #[cfg(test)]
 mod tests {
+    /// A device id of the form every payload needs.
+    const DEV: &str = "AAAAAAAAAAAAAAAAAAAAAA";
     use super::*;
 
     /// An entry body with no signature: version, seq, prev, kind, actor, payload.
@@ -453,7 +424,7 @@ mod tests {
 
     #[test]
     fn an_entry_must_be_one_chain_entry_of_the_right_shape() {
-        let good = body(1, [1; HASH_BYTES], Kind::Remove as u8, "dev", &[]);
+        let good = body(1, [1; HASH_BYTES], Kind::Remove as u8, DEV, &[]);
         assert!(Entry::parse(&sealed(&good)).is_ok());
         assert_eq!(
             Entry::parse(&vec![0; CHAIN_ENTRY_MAX_BYTES + 1]).err(),
@@ -472,23 +443,23 @@ mod tests {
         let mut trailing = good.clone();
         trailing.push(0);
         assert!(Entry::parse(&sealed(&trailing)).is_err());
-        let unknown_kind = body(1, [1; HASH_BYTES], 200, "dev", &[]);
+        let unknown_kind = body(1, [1; HASH_BYTES], 200, DEV, &[]);
         assert!(Entry::parse(&sealed(&unknown_kind)).is_err());
     }
 
     #[test]
     fn only_the_genesis_has_sequence_zero_and_no_predecessor() {
-        let genesis_at_one = body(1, [0; HASH_BYTES], Kind::Genesis as u8, "dev", &[]);
+        let genesis_at_one = body(1, [0; HASH_BYTES], Kind::Genesis as u8, DEV, &[]);
         assert_eq!(
             Entry::parse(&sealed(&genesis_at_one)).err(),
             Some("only the genesis entry has sequence 0")
         );
-        let zero_not_genesis = body(0, [0; HASH_BYTES], Kind::Add as u8, "dev", &[]);
+        let zero_not_genesis = body(0, [0; HASH_BYTES], Kind::Add as u8, DEV, &[]);
         assert_eq!(
             Entry::parse(&sealed(&zero_not_genesis)).err(),
             Some("only the genesis entry has sequence 0")
         );
-        let genesis_with_prev = body(0, [1; HASH_BYTES], Kind::Genesis as u8, "dev", &[]);
+        let genesis_with_prev = body(0, [1; HASH_BYTES], Kind::Genesis as u8, DEV, &[]);
         assert_eq!(
             Entry::parse(&sealed(&genesis_with_prev)).err(),
             Some("genesis has a predecessor")
@@ -525,7 +496,7 @@ mod tests {
             Some("kit wrap commitment")
         );
         let mut remove = Vec::new();
-        push_lp(&mut remove, b"dev").unwrap();
+        push_lp(&mut remove, DEV.as_bytes()).unwrap();
         remove.push(0);
         assert_eq!(
             Payload::parse(Kind::Remove, &remove).err(),
@@ -570,13 +541,13 @@ mod tests {
                 &body(0, [0; HASH_BYTES], Kind::Genesis as u8, actor, payload),
             )
         };
-        let good = entry_of(&payload("dev", &kit_box, &kit_box), "dev");
+        let good = entry_of(&payload(DEV, &kit_box, &kit_box), DEV);
         assert!(genesis("app", "P", &good).is_ok());
         assert_eq!(
             genesis(
                 "app",
                 "P",
-                &entry_of(&payload("dev", &[2u8; 4], &kit_box), "dev")
+                &entry_of(&payload(DEV, &[2u8; 4], &kit_box), DEV)
             )
             .err()
             .map(|e| e.code),
@@ -587,23 +558,20 @@ mod tests {
             genesis(
                 "app",
                 "P",
-                &entry_of(&payload("dev", &kit_box, &[2u8; 4]), "dev")
+                &entry_of(&payload(DEV, &kit_box, &[2u8; 4]), DEV)
             )
             .err()
             .map(|e| e.code),
             Some("chain_invalid"),
             "a short kit box key"
         );
-        let mismatched = entry_of(&payload("dev", &kit_box, &kit_box), "someone-else");
+        let mismatched = entry_of(&payload(DEV, &kit_box, &kit_box), "someone-else");
         assert_eq!(
             genesis("app", "P", &mismatched).err().map(|e| e.code),
             Some("signature_invalid"),
             "an actor other than the named device"
         );
-        let add = sealed_as(
-            &owner,
-            &body(1, [1; HASH_BYTES], Kind::Add as u8, "dev", &[]),
-        );
+        let add = sealed_as(&owner, &body(1, [1; HASH_BYTES], Kind::Add as u8, DEV, &[]));
         assert_eq!(
             genesis("app", "P", &add).err().map(|e| e.code),
             Some("chain_invalid"),

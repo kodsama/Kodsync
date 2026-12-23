@@ -120,7 +120,7 @@ fn sign_ins_and_recovery_are_rate_limited_at_the_proxy() {
     let template = rendered("false");
     assert!(template.contains("limit_req_zone $signin_key zone=signin"));
     assert!(template.contains("~^/v1/(challenges|sessions)$"));
-    assert!(template.contains("~^/v1/pools/[^/]+/recover"));
+    assert!(template.contains("~^/v1/kits/"));
     assert!(template.contains("limit_req zone=signin burst=30 nodelay;"));
 }
 
@@ -227,7 +227,10 @@ fn every_proxied_location_streams_request_bodies() {
         .into_iter()
         .filter(|(_, body)| body.contains("proxy_pass"))
         .collect();
-    assert!(proxied.len() >= 4, "public, chunk, admin and health routes");
+    assert!(
+        proxied.len() >= 4,
+        "public, pool file, admin and health routes"
+    );
     for (header, body) in proxied {
         assert!(
             body.contains("proxy_request_buffering off;"),
@@ -236,19 +239,57 @@ fn every_proxied_location_streams_request_bodies() {
     }
 }
 
-/// Only the blob chunk route takes a 4 MiB body; every other route takes 1 MiB.
+/// nginx's `client_max_body_size` in bytes, from its `k` or `m` form.
+fn body_limit(block: &str) -> usize {
+    let value = block
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("client_max_body_size "))
+        .expect("a body limit")
+        .trim_end_matches(';');
+    let (n, unit) = value.split_at(value.len() - 1);
+    let n: usize = n.parse().expect("a number");
+    match unit {
+        "k" => n * 1024,
+        "m" => n * 1024 * 1024,
+        _ => panic!("unit {unit}"),
+    }
+}
+
+/// The pool file route takes the largest file the server stores, and only it
+/// does; every other route takes the largest JSON body.
 #[test]
-fn only_the_chunk_route_accepts_a_five_megabyte_body() {
+fn only_the_pool_file_route_takes_a_pool_files_body() {
     let t = read("proxy/default.conf.template");
     let server = &servers(&t)[0];
-    assert!(server.contains("client_max_body_size 1m;"));
-    assert_eq!(t.matches("client_max_body_size 5m;").count(), 1);
-    let chunk = locations(server)
+    assert_eq!(body_limit(server), kodsync::intake::JSON_LIMIT);
+    let routes = read("src/routes/mod.rs");
+    assert!(routes.contains("\"/v1/pools/{poolId}/files/{*path}\""));
+    let sized: Vec<_> = locations(server)
         .into_iter()
-        .find(|(h, _)| h.contains("chunks/"))
-        .expect("chunk location")
-        .1;
-    assert!(chunk.contains("client_max_body_size 5m;"));
+        .filter(|(_, body)| body.contains("client_max_body_size"))
+        .collect();
+    assert_eq!(sized.len(), 1, "one route with its own body limit");
+    let (header, body) = &sized[0];
+    assert!(
+        header.contains("location ~ ^/v1/pools/[^/]+/files/"),
+        "{header}"
+    );
+    assert_eq!(body_limit(body), kodsync::feed::SEGMENT_MAX_BYTES);
+}
+
+/// Every path the sign-in limit names is a route the server has.
+#[test]
+fn the_sign_in_limit_names_live_routes() {
+    let routes = read("src/routes/mod.rs");
+    for route in [
+        "\"/v1/challenges\"",
+        "\"/v1/sessions\"",
+        "\"/v1/kits/{kitId}\"",
+    ] {
+        assert!(routes.contains(route), "{route}");
+    }
+    let t = read("proxy/default.conf.template");
+    assert!(!t.contains("/recover"), "no route ends in /recover");
 }
 
 #[test]

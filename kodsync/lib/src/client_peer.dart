@@ -462,6 +462,7 @@ extension _PeerOffers on Kodsync {
     // The welcome is written last. The folder join reads it as the signal that
     // the snapshot is complete, so no join is decided on a partial pool.
     Uint8List? welcome;
+    final budget = _FileBudget(_deviceFolder?.limits ?? const FolderLimits());
     while (true) {
       // The first frame waits for the person to confirm the digits on the
       // member, which takes as long as it takes within the offer's window.
@@ -476,14 +477,9 @@ extension _PeerOffers on Kodsync {
         case _tagOfferWelcome:
           welcome = body;
         case _tagOfferFile:
-          final nameLen = ByteData.sublistView(body, 0, 2).getUint16(0);
-          final path = utf8.decode(body.sublist(2, 2 + nameLen));
-          if (!path.startsWith('feeds/')) {
-            throw const PeerException('offer file outside the feeds');
-          }
-          checkFolderPath(path);
-          if (await _putOnce(mailbox, path, body.sublist(2 + nameLen))) {
-            peer.written.add(path);
+          final file = _readFileFrame(body, const ['feeds'], budget);
+          if (await _putOnce(mailbox, file.path, file.content)) {
+            peer.written.add(file.path);
           }
         case _tagOfferEnd:
           if (welcome == null) throw const PeerException('no welcome');
@@ -611,15 +607,31 @@ extension _PeerOffers on Kodsync {
         await dialNew(await _postedOfferEndpoints(keys, server));
     if (dialed == null) throw const DeviceUnreachableException();
     final session = dialed.session;
+    final files = MemoryFolderStore();
     try {
       final hello = await session.receive();
-      await _putOnce(_requireFolder.store, helloPath(keys.offerId), hello);
+      await files.writeOnce(helloPath(keys.offerId), hello);
     } on Object {
       await session.close();
       rethrow;
     }
-    _peerSessions[keys.offerId] = (session: session, endpoint: dialed.endpoint);
+    await _dropPeerSession(keys.offerId);
+    _peerSessions[keys.offerId] = (
+      session: session,
+      endpoint: dialed.endpoint,
+      files: files,
+    );
     return _readFolderOffer(keys);
+  }
+
+  /// Member: where offer [offerId]'s files are, its peer session's own store
+  /// for an offer read from the new device, else the pool's routes.
+  FolderStore _offerFiles(String offerId) =>
+      _peerSessions[offerId]?.files ?? _requireFolder.store;
+
+  /// Member: closes the peer session of offer [offerId], if one is open.
+  Future<void> _dropPeerSession(String offerId) async {
+    await _peerSessions.remove(offerId)?.session.close();
   }
 
   /// The endpoints the new device posted under the offer topic. None when the
@@ -722,7 +734,7 @@ extension _PeerOffers on Kodsync {
       throw const PeerException('no reveal from the new device');
     }
     await _putOnce(
-      _requireFolder.store,
+      offer.files,
       revealPath(offerId),
       Uint8List.sublistView(reply, 1),
     );
@@ -739,7 +751,7 @@ extension _PeerOffers on Kodsync {
     final session = offer.session;
     final store = _requireFolder.store;
     try {
-      final welcome = await store.read(welcomePath(offerId));
+      final welcome = await offer.files.read(welcomePath(offerId));
       if (welcome == null) throw const PeerException('no welcome to send');
       await session.send(
         cat([
@@ -1451,8 +1463,7 @@ extension _PeerRecovery on Kodsync {
     List<String> roots,
     FolderLimits limits,
   ) async {
-    var files = 0;
-    var bytes = 0;
+    final budget = _FileBudget(limits);
     while (true) {
       final frame = await session.receive();
       if (frame.isEmpty) throw const PeerException('empty recovery frame');
@@ -1460,35 +1471,57 @@ extension _PeerRecovery on Kodsync {
       if (frame[0] != _tagOfferFile) {
         throw const PeerException('unknown recovery frame');
       }
-      final body = Uint8List.sublistView(frame, 1);
-      if (body.length < 2) {
-        throw const PeerException('recovery file frame is malformed');
-      }
-      final nameLen = ByteData.sublistView(body, 0, 2).getUint16(0);
-      if (2 + nameLen > body.length) {
-        throw const PeerException('recovery file frame is malformed');
-      }
-      final String path;
-      try {
-        path = utf8.decode(body.sublist(2, 2 + nameLen));
-      } on FormatException {
-        throw const PeerException('recovery file name is not UTF-8');
-      }
-      if (!roots.any((r) => path.startsWith('$r/'))) {
-        throw const PeerException('recovery file outside its roots');
-      }
-      checkFolderPath(path);
-      final content = body.sublist(2 + nameLen);
-      files++;
-      bytes += content.length;
-      if (files > limits.filesPerSync ||
-          bytes > limits.bytesPerSync ||
-          content.length > kMaxFileBytes) {
-        throw const PeerException('recovery files over their limits');
-      }
-      await _putOnce(store, path, content);
+      final file = _readFileFrame(
+        Uint8List.sublistView(frame, 1),
+        roots,
+        budget,
+      );
+      await _putOnce(store, file.path, file.content);
     }
   }
+}
+
+/// What a peer has sent so far in one transfer, against [limits].
+class _FileBudget {
+  _FileBudget(this.limits);
+
+  final FolderLimits limits;
+  int files = 0;
+  int bytes = 0;
+}
+
+/// The path and content of one file frame. The path must sit under one of
+/// [roots] and pass the folder rules, and the file must keep the transfer in
+/// [budget]: a peer that sends more is refused before it fills memory.
+({String path, Uint8List content}) _readFileFrame(
+  Uint8List body,
+  List<String> roots,
+  _FileBudget budget,
+) {
+  if (body.length < 2) throw const PeerException('file frame is malformed');
+  final nameLen = ByteData.sublistView(body, 0, 2).getUint16(0);
+  if (2 + nameLen > body.length) {
+    throw const PeerException('file frame is malformed');
+  }
+  final String path;
+  try {
+    path = utf8.decode(body.sublist(2, 2 + nameLen));
+  } on FormatException {
+    throw const PeerException('file name is not UTF-8');
+  }
+  if (!roots.any((r) => path.startsWith('$r/'))) {
+    throw const PeerException('file outside its roots');
+  }
+  checkFolderPath(path);
+  final content = body.sublist(2 + nameLen);
+  budget.files++;
+  budget.bytes += content.length;
+  if (budget.files > budget.limits.filesPerSync ||
+      budget.bytes > budget.limits.bytesPerSync ||
+      content.length > kMaxFileBytes) {
+    throw const PeerException('files over their limits');
+  }
+  return (path: path, content: content);
 }
 
 extension _PeerRecoveryPaths on Kodsync {

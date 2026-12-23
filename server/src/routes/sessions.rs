@@ -4,7 +4,7 @@
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::AnyConnection;
@@ -207,7 +207,7 @@ pub async fn create_feed_pool(
     // owner's chain admits becomes a member.
     let pool = fetch_pool(&mut tx, &body.pool_id).await?;
     for raw in &entries {
-        crate::routes::files::apply_entry(&mut tx, &pool, raw).await?;
+        crate::routes::files::apply_entry(&mut tx, &pool, raw, None).await?;
     }
     let member: Option<(Vec<u8>, Vec<u8>, String)> = sqlx::query_as(
         "SELECT sign_pub, box_pub, status FROM devices WHERE pool_id = $1 AND id = $2",
@@ -249,6 +249,7 @@ pub struct SessionBody {
 pub async fn create_session(
     State(state): State<AppState>,
     _gate: Admit<Sessions>,
+    headers: HeaderMap,
     Body(body): Body<SessionBody>,
 ) -> Result<Json<Value>, ApiError> {
     check_pool_id("poolId", &body.pool_id)?;
@@ -283,6 +284,7 @@ pub async fn create_session(
         &body.challenge,
         &body.pool_id,
         &body.device_id,
+        &crate::auth::origins(state.config.public_origin.as_deref(), &headers),
         &sign_pub,
         &body.signature,
     )?;

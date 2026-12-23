@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import 'api.dart';
+import 'config.dart';
 import 'crypto.dart';
 import 'feed_archive.dart';
 import 'folder_store.dart';
@@ -226,7 +227,7 @@ class IncomingWelcome {
     required this.replacesPoolKeyword,
     required this.compatibility,
     required this.digits,
-    this.folder,
+    this.open,
     this.routes = const [],
     this.standIns = const {},
   });
@@ -235,9 +236,12 @@ class IncomingWelcome {
   @internal
   final Welcome welcome;
 
-  /// The folder the pool lives in, as this device reaches it. Library internals; not part of the contract.
+  /// Opens the pool's folder as this device reaches it. Nothing is opened
+  /// before the person confirmed the digits: a welcome from someone who only
+  /// saw the QR code names routes this device must not contact. Library
+  /// internals; not part of the contract.
   @internal
-  final FolderMode? folder;
+  final Future<FolderMode> Function()? open;
 
   /// Where the pool's files live off the device, as the welcome lists them.
   final List<PoolRoute> routes;
@@ -733,11 +737,7 @@ sealed class PoolRoute {
       throw const FormatException('a route is not an object');
     }
     return switch (json['kind']) {
-      'server' => ServerPoolRoute(
-        json['origin'] is String
-            ? Uri.parse(json['origin']! as String)
-            : throw const FormatException('a server route needs its origin'),
-      ),
+      'server' => ServerPoolRoute(_serverOrigin(json['origin'])),
       'folder' => FolderPoolRoute(
         json['descriptor'] is Map<String, Object?>
             ? json['descriptor']! as Map<String, Object?>
@@ -747,6 +747,22 @@ sealed class PoolRoute {
       _ => throw const FormatException('unknown route kind'),
     };
   }
+}
+
+/// A route's server, held to what [SyncConfig.server] must be: a member's
+/// record or welcome cannot point the device at plain HTTP or a path.
+Uri _serverOrigin(Object? origin) {
+  if (origin is! String) {
+    throw const FormatException('a server route needs its origin');
+  }
+  final uri = Uri.tryParse(origin);
+  try {
+    if (uri == null) throw ArgumentError(origin);
+    checkServer(uri);
+  } on ArgumentError {
+    throw const FormatException('a server route names no valid server');
+  }
+  return uri;
 }
 
 final class ServerPoolRoute extends PoolRoute {

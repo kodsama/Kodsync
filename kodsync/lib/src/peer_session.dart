@@ -126,7 +126,9 @@ class PeerSession {
     final out = BytesBuilder(copy: false);
     while (true) {
       final body = await _readFramed(_channel, timeout);
-      if (body.isEmpty || body[0] > 1) {
+      // A chunk that carries nothing and ends nothing only keeps the session,
+      // and the device's queue with it, busy.
+      if (body.isEmpty || body[0] > 1 || (body[0] == 0 && body.length == 1)) {
         throw const PeerException('malformed chunk');
       }
       out.add(Uint8List.sublistView(body, 1));

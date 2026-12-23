@@ -16,7 +16,7 @@ listed below. None of them can forge data, keys or members.
 - The platform keeps the device's private keys and the pool's epoch keys in secure storage
   (Keychain, Android Keystore, Credential Manager, libsecret). A device whose storage is
   compromised gives up everything that device holds.
-- TLS 1.3 protects transport. The package refuses plain `http` except on loopback.
+- TLS 1.3 protects transport. The package refuses plain `http`, loopback included.
 - The device loads OpenSSL 3.5 or later: the bundled 4.1.1 unless the app supplies its own (the
   package refuses older versions).
 - The person compares what both screens show while adding a device.
@@ -174,8 +174,8 @@ holds none of these as proof of membership.
   guesser nothing to grind.
 - Each epoch key after the first carries an HMAC made with the previous epoch key and with the chain
   head of its rotate entry. A device accepts epoch `e > 1` only when its verified chain holds a
-  rotate entry for `e`, written by a member active at that point. The entry's `SHA-512(auth_e)` must
-  match the wrap's auth. A removed device holds the previous key but cannot write a rotate entry, so
+  rotate entry for `e`, written by a member active at that point. The entry's commitment,
+  `SHA-512(u32(e) || key || auth_e)`, must match the wrap's epoch, key and auth. A removed device holds the previous key but cannot write a rotate entry, so
   it cannot mint an epoch the chain does not carry. The kit's epoch-1 wrap carries an HMAC keyed from
   the kit, so recovery refuses a first key the route sealed to the kit itself.
 - A signing key changes only when the verified chain says so. A `signature_invalid` answer makes the
@@ -278,8 +278,8 @@ holds none of these as proof of membership.
   declares more than the route takes. It reads the rest as it arrives, within a per-site memory
   budget (IPv6: per /48), and stops one byte past the route's size cap. A client that has not sent a
   whole request head 10 seconds after connecting, or after its last response, is dropped. Failed admin
-  logins are limited to 10 a minute per address. The server refuses records whose envelope version or
-  flags it does not know.
+  logins are limited to 10 a minute per address. The server never opens a record; a device refuses
+  one whose envelope version or flags it does not know.
 - The sync container runs without Linux capabilities, with a 1 GiB memory limit and 256 processes,
   on base images pinned by digest.
 - The client never follows redirects, because the bearer token would follow them. It never follows a
@@ -289,10 +289,12 @@ holds none of these as proof of membership.
   recomputes the opaque id from the sealed collection and id. Deletes are sealed tombstones.
 - Sign-in is a signature over a single-use server challenge. Challenges last 60 seconds. Tokens are
   64 random bytes, last one hour, and are stored as SHA-512.
-- Activity is kept as days. IP addresses are never stored. On both backends the rate limiter keys its
-  buckets by HMAC-SHA512 of the address under a random secret in `server_secrets`. The `source`
-  columns of challenges, offers and presences hold those keys, so a database copy reveals no address
-  without that secret. The secret is as sensitive as the database, so keep backups private.
+- Activity is kept as days. IP addresses are never stored. On Postgres the rate limiter keys its
+  shared buckets by HMAC-SHA512 of the address under a random secret in `server_secrets`; on SQLite
+  each process counts in memory by the address itself and stores nothing. On both backends the
+  `source` columns of challenges, offers and presences hold the HMAC of the address's site. The secret
+  lives in the same database, so a full copy lets anyone test a guessed address against those rows:
+  keep backups private.
 - Offers on the server expire after 15 minutes and work once. The server holds no invite expiry.
 - A folder invite that never writes a segment is lapsed 15 minutes after the segment that carries its
   add entry was received, by the provider's file time. Readers leave a lapsed invite out of the
@@ -447,6 +449,31 @@ device reads, because every file is sealed or signed. The routes have these limi
 - **Peers route**: members dial each other directly, or through the relay. Nothing is written to a
   route, so a removed device's copy of a pool's data stays with it until the device forgets the pool.
 
+What a hostile writer of a route can no longer do, since 1.4.0:
+
+- **Plant a genesis.** A device pins the genesis entry it verified. Another genesis entry in a folder
+  is ignored, so it cannot empty the chain a device reads.
+- **Drop routes.** A route a device holds goes only when that route's own record is deleted. A live
+  record adds a route, and a delete of every route is ignored. A server route in a record or a
+  welcome must be `https` with no path, or it is not read.
+- **Speak for a member.** A device reads member records only from the device itself and from the
+  member whose add entry admitted it.
+- **Stop a feed with junk.** A device's own segment path holding bytes it never signed is overwritten
+  from its archive. A different segment the device did sign still stops the feed, as readers judge two
+  signed segments at one seq.
+- **Plant odd keys.** Chain entries whose keys have the wrong size are refused: sign keys are 2592
+  bytes and KEM keys 1568.
+
+Pairing acts on nothing a welcome names before the person confirms the digits: no route it names is
+opened or contacted, and no file moves into the device folder, until `acceptWelcome`. A member reading
+a direct offer keeps that offer's files with the session, never on the pool's routes. A new device's
+join snapshot is held to its device folder's `FolderLimits` (files and bytes per sync, 8 MiB per file).
+
+Sign-in is bound to the server: the signed message ends with the origin the device dialed
+(`https://host[:port]`). A server that relays another server's challenge gets a signature the real one
+refuses. The server takes its configured public origin, or `https://` and the request's Host; never
+an `http` origin.
+
 ## Limits
 
 - **Keyword**: 22 bits. A person recognises it. An attacker can make pools until one matches. It is not
@@ -500,8 +527,8 @@ device reads, because every file is sealed or signed. The routes have these limi
 - **Transport**: all transport is TLS 1.3 through OpenSSL 3.5 or later, with `MLKEM1024` as the only key
   exchange, `mldsa87` as the only signature and `TLS_AES_256_GCM_SHA384` as the only cipher. Session
   tickets, 0-RTT, renegotiation and compression are off. HTTPS checks the server's X.509 chain against
-  `SyncConfig.trustAnchorsPem` or the OpenSSL default paths, and checks the hostname. Plain `http` reaches
-  loopback hosts only. Peer sessions are mutual TLS: each device presents a self-signed ML-DSA-87
+  `SyncConfig.trustAnchorsPem` or the OpenSSL default paths, and checks the hostname. Plain `http` is
+  refused, loopback included. Peer sessions are mutual TLS: each device presents a self-signed ML-DSA-87
   certificate, and the other side pins the raw key. A dialer pins one member's key. A listener admits any
   active member's key. Kit recovery sessions present the kit key, which members pin to the chain's kit.
   The relay is a WebSocket over TLS (`wss`) that carries the peers' own end-to-end TLS, so the relay never
@@ -552,6 +579,7 @@ answered under Compliance.
 | SHA-3 and SHAKE | Inside ML-KEM-1024 and ML-DSA-87, as FIPS 203 and 204 define them | Part of those algorithms |
 | Random generator | OpenSSL's DRBG (`RAND_bytes`) in the client, `getrandom` on the server: seeds, nonces, secrets, tokens, ML-DSA and ML-KEM randomness | The client's DRBG is OpenSSL's, which a validated build supplies. Not validated by this code |
 | SHA-256, first byte | BIP39 word checksum (`codes.dart`) | Not a security function: it catches a mistyped word. Nothing is hidden or authenticated by it |
+| SHA-256 | The build hook's check of the pinned OpenSSL release file (`hook/build.dart`) | No: it pins the download the upstream project publishes a SHA-256 for |
 | SHA-1 | RFC 6455 `Sec-WebSocket-Accept` (`tls/websocket.dart` on the client, the `axum` and `tungstenite` libraries on the server) | Not a security function: the protocol fixes it. TLS and the peer pin carry the security |
 | SHA-512, first 8 bytes | The Postgres advisory lock key of a pool (`server/src/db.rs`) | Not a security function: no secret depends on it. It only picks a lock number, so a collision makes two writers wait |
 | TLS to Postgres | `rustls` with `aws-lc-rs`, when the database URL asks for it. `sqlx` also speaks SCRAM-SHA-256 or MD5 to the database | No: whatever both ends share |
@@ -587,7 +615,10 @@ Whether it links OpenSSL 3.5 or later is the operator's to confirm with `nginx -
 ## Rendezvous
 
 The rendezvous stores sealed presences under opaque topics. It learns that some devices are online at some
-addresses, and when. It learns no pool id, and it holds no signing key. The rendezvous runs only with
+addresses, and when, and the epoch number each presence carries in clear. It learns no pool id, and it holds
+no signing key. Recovery presences are the exception to the sealing: their key derives from the kit id, which
+the chain carries and the server stores with the kit package. The server, and anyone who reads the chain, can
+open them and learn the posting members' device ids and endpoints. The rendezvous runs only with
 `KODSYNC_PEERS=true`.
 
 ### Without the server
@@ -643,10 +674,12 @@ reveals its public address and port to the other member only. A member's key is 
 session that carries them.
 
 Endpoints come from other members, so a hostile member chooses where a device dials. The dial refuses
-unspecified, link-local and multicast addresses, IPv4-mapped forms included. Loopback and host names stay
-dialable, because pools on one machine use loopback. A name is not resolved before the dial. A hostile member
-can therefore make a device open a TCP connection to a local port and send a TLS ClientHello there. It learns
-nothing back: the session needs the pinned member key.
+unspecified, link-local and multicast addresses, IPv4-mapped forms included. A host name, and a numeric
+IPv4 form such as `0x7f.1` or `2130706433`, is resolved first: every address it resolves to must pass, and
+each is tried in order. Loopback stays dialable, because pools on one machine use it. A hostile member can
+therefore make a device open a TCP connection to a local port and send a TLS ClientHello there. It learns
+nothing back: the session needs the pinned member key. A peer that stops reading cannot hold a device: a write
+that does not flush within 20 seconds fails, and an empty chunk that is not the last is refused.
 
 ## Reporting
 

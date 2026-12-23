@@ -698,17 +698,23 @@ Future<({Uint8List ct, Uint8List secret})> encapsulate(
 
 /// The bytes a device or recovery key signs to answer a server challenge. The
 /// app is length-prefixed in it, as in chain entries, so a signature made for
-/// one app does not verify for another.
+/// one app does not verify for another. [origin], `https://host[:port]` of
+/// the server the device dialed, binds the signature to that server: one
+/// that relays another server's challenge gets a signature the other refuses.
+/// Null gives the 1.3.0 form, which servers still take from older clients.
 Uint8List challengeMessage({
   required String purpose,
   required String app,
   required String challenge,
   required String poolId,
   required String deviceId,
+  String? origin,
 }) => cat([
   versioned('$purpose\n'),
   lpStr(app),
-  utf8.encode('$challenge\n$poolId\n$deviceId'),
+  utf8.encode(
+    '$challenge\n$poolId\n$deviceId${origin == null ? '' : '\n$origin'}',
+  ),
 ]);
 
 void _ok(OpenSsl lib, int result, String call) {

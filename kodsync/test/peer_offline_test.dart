@@ -150,6 +150,50 @@ void main() {
     });
   });
 
+  test(
+    'a new device takes no more snapshot files than its folder allows',
+    () async {
+      final a = await TestDevice.create(env, 'A', deviceFolder: _peerFolder());
+      await a.sync.createPool(routes: const [PoolRoute.peers()]);
+      for (var i = 0; i < 3; i++) {
+        a.adapter.put('notes', 'n$i', 'v$i', modifiedMs: i + 1);
+        await a.sync.sync(a.adapter);
+      }
+      final dir = Directory.systemTemp.createTempSync('kodsync-offline-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final b = await TestDevice.create(
+        env,
+        'B',
+        deviceFolder: FolderMode(
+          store: DirectoryStore(dir.path),
+          archive: MemoryFeedArchive(),
+          limits: const FolderLimits(filesPerSync: 1),
+        ),
+        peerHosts: const ['127.0.0.1'],
+      );
+      final qr = Completer<String>();
+      final joined = b.sync.joinPool(
+        adapter: b.adapter,
+        showQr: qr.complete,
+        confirmDigits: (_) => true,
+      );
+      var stop = false;
+      final added = qr.future.then(
+        (text) => a.sync.addDevice(
+          text,
+          confirmDigits: (_) => true,
+          cancelled: () => stop,
+        ),
+      );
+      await expectLater(joined, throwsA(isA<PeerException>()));
+      stop = true;
+      await expectLater(added, throwsA(isA<PeerException>()));
+      expect(b.sync.pool, isNull);
+    },
+    // The member's snapshot send waits out the refused session.
+    timeout: const Timeout(Duration(seconds: 90)),
+  );
+
   group('two members with no server', () {
     late TestDevice a;
     late TestDevice b;

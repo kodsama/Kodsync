@@ -117,7 +117,7 @@ void main() {
     () async {
       final fake = await WebDavFake.start();
       addTearDown(fake.close);
-      final store = WebDavStore(fake.root);
+      final store = fake.store();
       addTearDown(store.close);
       expect(await store.writeOnce('feeds/dev/1.seg', Uint8List(1)), isTrue);
       fake.files.clear();

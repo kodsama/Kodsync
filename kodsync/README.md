@@ -44,8 +44,11 @@ final offer = await sync.openOffer(adapter: myAdapter); // offer.qrText
 final welcome = await sync.waitForWelcome(
   offer,
   onDigits: showDigits, // shown once a member answered; the person compares them with its screen
-); // then show welcome.keyword, and only once the person confirmed the digits match:
-await sync.acceptWelcome(welcome!, digits: confirmedDigits, adapter: myAdapter);
+); // null when the offer expired or was cancelled
+if (welcome != null) {
+  // Show welcome.keyword, and only once the person confirmed the digits match:
+  await sync.acceptWelcome(welcome, digits: confirmedDigits, adapter: myAdapter);
+}
 
 // Existing member: scan the QR, check the preview, answer, compare the digits,
 // and only then send the pool's keys.
@@ -69,7 +72,7 @@ final adapter = MemoryAdapter(); // or the app's own SyncAdapter
 final sync = Kodsync(
   config: SyncConfig(
     appId: 'notes',
-    server: Uri.parse('http://127.0.0.1:8080'), // loopback http is allowed
+    server: Uri.parse('https://sync.test'), // the fake ignores the host
     client: 'notes/test',
     platform: 'test',
     deviceName: 'Test device',
@@ -92,7 +95,7 @@ await sync.sync(adapter);
 
 ```
 dart test            # unit tests and the offline scenarios, no network
-KODSYNC_E2E_URL=http://127.0.0.1:8080 dart test -P e2e
+bash ../tool/e2e.sh  # the e2e preset against a real server behind a TLS front
 ```
 
 The offline scenarios run against `FakeServer` (`package:kodsync/testing.dart`), with the scenarios in `test/support/`. The same scenarios run unchanged against a real server in the `e2e` preset.

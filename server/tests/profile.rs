@@ -47,8 +47,14 @@ async fn a_signature_of_the_wrong_length_is_refused() {
 
 /// The raw suite 2 signature of the session challenge, by the owner.
 fn base64_signature(pool: &Pool, challenge: &str) -> Vec<u8> {
-    let message =
-        kodsync::auth::challenge_message("session", &pool.app, challenge, &pool.id, &pool.owner.id)
-            .unwrap();
+    let message = kodsync::auth::challenge_message(
+        "session",
+        &pool.app,
+        challenge,
+        &pool.id,
+        &pool.owner.id,
+        None,
+    )
+    .unwrap();
     pool.owner.key.sign(&message)
 }

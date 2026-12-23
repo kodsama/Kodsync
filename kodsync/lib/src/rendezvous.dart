@@ -188,8 +188,7 @@ Future<List<String>> openOfferEndpoints({
 }
 
 /// The label a presence is sealed under, with the epoch key it names as the
-/// key. A device removed by a rotation holds no later epoch key, so it cannot
-/// post again.
+/// key.
 const String _presenceLabel = 'peer-presence';
 
 /// Binds a presence to its app and pool, topic, epoch and posting device. A
@@ -212,6 +211,8 @@ Uint8List _presenceContext(
 /// A presence as a device posts it: the epoch number in clear, then the sealed
 /// endpoints and the chain seq the device has verified. The device id is not
 /// in clear. It is in the AAD, and a reader finds it among the active members.
+/// A device removed by a rotation holds no later epoch key, so it cannot post
+/// again.
 Future<Uint8List> sealPresence({
   required PoolKeys keys,
   required Uint8List topic,

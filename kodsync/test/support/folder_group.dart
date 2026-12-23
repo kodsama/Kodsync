@@ -7,7 +7,6 @@ import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/testing.dart' show MemoryAdapter, MemorySecretStore;
 import 'package:kodsync/src/envelope.dart';
 import 'package:kodsync/src/feed.dart';
-import 'package:kodsync/src/feed_archive.dart';
 
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 

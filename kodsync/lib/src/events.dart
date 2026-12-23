@@ -8,8 +8,7 @@ enum PoolChangeKind {
   /// the keys rotated).
   membership,
 
-  /// Changes may have been missed: the stream just started. Also each poll
-  /// tick that found nothing to name.
+  /// Changes may have been missed: the stream just started, once.
   resync,
 }
 

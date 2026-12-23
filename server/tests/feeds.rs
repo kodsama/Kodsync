@@ -132,17 +132,54 @@ async fn a_folder_delete_removes_everything_under_it() {
 
 #[tokio::test]
 async fn a_pool_over_its_byte_budget_refuses_the_write() {
-    let h = Harness::with_config(|c| c.pool_bytes = 100).await;
+    let h = Harness::with_config(|c| c.pool_bytes = 3000).await;
     let pool = h.create_pool("notes").await;
-    h.put_file(&pool.id, &pool.token, "blobs/a", vec![1; 60])
+    h.put_file(&pool.id, &pool.token, "blobs/a", vec![1; 1600])
         .await
         .expect(201);
-    h.put_file(&pool.id, &pool.token, "blobs/b", vec![2; 60])
+    h.put_file(&pool.id, &pool.token, "blobs/b", vec![2; 1600])
         .await
         .expect_error(507, "quota_exceeded");
     h.get_file(&pool.id, &pool.token, "blobs/b")
         .await
         .expect_error(404, "not_found");
+}
+
+#[tokio::test]
+async fn an_empty_file_still_costs_the_minimum_charge_until_deleted() {
+    let h = Harness::with_config(|c| c.pool_bytes = 2500).await;
+    let pool = h.create_pool("notes").await;
+    for name in ["blobs/a", "blobs/b"] {
+        h.put_file(&pool.id, &pool.token, name, Vec::new())
+            .await
+            .expect(201);
+    }
+    h.put_file(&pool.id, &pool.token, "blobs/c", Vec::new())
+        .await
+        .expect_error(507, "quota_exceeded");
+    h.delete_file(&pool.id, &pool.token, "blobs/a")
+        .await
+        .expect(204);
+    h.put_file(&pool.id, &pool.token, "blobs/c", Vec::new())
+        .await
+        .expect(201);
+}
+
+#[tokio::test]
+async fn a_blob_chunk_must_be_one_p3_envelope_of_full_size() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let chunk = envelope::p3(&[7; 32], &[8; 40], &vec![0; 4 * 1024 * 1024], &[1; 16]);
+    h.put_file(&pool.id, &pool.token, "blobs/b1/0.chunk", chunk)
+        .await
+        .expect(201);
+    let short = envelope::p3(&[7; 32], &[8; 40], &[0; 1024], &[1; 16]);
+    h.put_file(&pool.id, &pool.token, "blobs/b1/1.chunk", short)
+        .await
+        .expect_error(400, "invalid_request");
+    h.put_file(&pool.id, &pool.token, "blobs/b1/2.chunk", vec![0; 64])
+        .await
+        .expect_error(400, "invalid_request");
 }
 
 #[tokio::test]
@@ -348,7 +385,12 @@ async fn a_rekey_moves_the_device_to_its_new_keys() {
     h.sign_in(&pool.id, &bob)
         .await
         .expect_error(401, "signature_invalid");
-    h.sign_in(&pool.id, &rekeyed).await.expect(200);
+    let rekeyed_token = h.token(&pool.id, &rekeyed).await;
+    // A repair republishes the segment the old key signed: the path holds it,
+    // so the answer is the 409 a device expects, not a signature refusal.
+    h.write_segment(&pool, &rekeyed_token, &bob, 0, &[])
+        .await
+        .expect_error(409, "file_exists");
 }
 
 #[tokio::test]

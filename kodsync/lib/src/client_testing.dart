@@ -1,8 +1,9 @@
 part of 'client.dart';
 
-/// Peer and recovery steps that tests drive one at a time. They are not part
-/// of the app contract. Tests reach them through `src/client.dart`, and no
-/// export of `package:kodsync/kodsync.dart` shows them.
+/// Peer and recovery steps the library runs inside its public calls, kept
+/// apart so tests can drive them one at a time. They are not part of the app
+/// contract: tests reach them through `src/client.dart`, and no export of
+/// `package:kodsync/kodsync.dart` shows them.
 extension KodsyncPeerTesting on Kodsync {
   /// A peer session on [channel]. A dialer pins [expectPeer]'s device key from
   /// the chain. A listener accepts only an active member, which it names by its

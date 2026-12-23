@@ -109,7 +109,7 @@ flowchart TB
    needs none. For development:
 
    ```sh
-   tool/dev-server.sh     # http://127.0.0.1:8080, open pool creation, scratch database
+   tool/dev-server.sh     # https://localhost:8443, open pool creation, scratch database
    ```
 
    For a real deployment, `tool/serve.sh` starts the server behind the nginx TLS proxy, or load the
@@ -124,7 +124,7 @@ flowchart TB
        git:
          url: https://github.com/kodsama/Kodsync.git
          path: kodsync
-         ref: v1.3.0
+         ref: v1.4.0
    ```
 
    OpenSSL comes with it: a build hook bundles a prebuilt OpenSSL 4.1.1 for the target, checked
@@ -175,6 +175,9 @@ its own. The full inventory is in [security.md](docs/security.md#cryptographic-i
   and the new device accepts them only after the person confirms on it too, and only from the
   member that answered. Someone who relays or races the code produces other digits and receives
   nothing, and cannot slip a pool of their own onto the new device.
+- **HTTPS only, bound to the server.** The package refuses plain `http`, loopback included. A
+  sign-in signature names the server's origin, so a server that relays another's challenge gets
+  nothing it can use.
 - **Removal rotates keys.** Removing a device rotates the pool's epoch key, so it cannot read
   anything written afterwards. A removed device that asks a server gets the signed removal entry.
 - **Recovery** uses a printed kit of words. A recovery waits 72 hours on a route's clock. A member

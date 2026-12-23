@@ -38,13 +38,13 @@ All from the environment. A bad value stops the server at start.
 | `KODSYNC_DATABASE_URL` | unset | `postgres://...` or `sqlite://...`. Chooses the backend. Unset, the SQLite file of `KODSYNC_DATABASE` is used. A URL of another scheme refuses to start. |
 | `KODSYNC_DATABASE` | `./kodsync.db` | SQLite file, used when `KODSYNC_DATABASE_URL` is unset. Created on first start. The image sets `/data/kodsync.db`. |
 | `KODSYNC_DATABASE_URL_FILE` | unset | Path to a file holding the same URL as `KODSYNC_DATABASE_URL`, trimmed. Use it when the password must stay out of the environment; see Secrets. Setting both variables refuses to start. |
-| `KODSYNC_ADMIN_TOKEN_FILE` | unset | Path to a file holding the admin token, at least 32 characters after trimming. Unset turns the admin routes off (`404`). A short token refuses to start. |
+| `KODSYNC_ADMIN_TOKEN_FILE` | unset | Path to a file holding the admin token, at least 32 characters after trimming, with at least 16 different characters. Unset turns the admin routes off (`404`). A short or repetitive token refuses to start. |
 | `KODSYNC_TRUST_PROXY` | `false` | Read the client address from the last entry of the last `X-Forwarded-For` header, when that entry is an IP address; otherwise use the socket address. Only behind a proxy that sets it. On a public address the server logs a warning at start. |
 | `KODSYNC_API_DOCS` | `false` | Serve `/openapi.yaml` and `/docs`. Off by default; set `true` to enable. The docs page loads pinned Swagger UI from jsDelivr. |
 | `KODSYNC_RATE_LIMITS` | `on` | `off` turns every rate limiter into allow-all and logs a warning at start. On a non-loopback `KODSYNC_ADDR` it refuses to start. For end-to-end runs from one address. Any other value refuses to start. |
 | `KODSYNC_POOL_BYTES` | `268435456` | Sealed bytes one pool may hold. |
 | `KODSYNC_ENTITLEMENT_KEYS` | unset | `app=key,app=key`: public keys (base64url; raw ML-DSA-87, 2592 bytes) of app backends that sign entitlement tokens. Set, pool creation needs a token, see `docs/protocol.md`. Unset, creation needs `KODSYNC_OPEN_POOL_CREATION`. A malformed entry refuses to start. |
-| `KODSYNC_PUBLIC_ORIGIN` | unset | Canonical origin of this server, `https://host[:port]`, with no path, query, user or uppercase. Entitlement tokens must name it as `aud`. Required when `KODSYNC_ENTITLEMENT_KEYS` is set; startup fails otherwise. |
+| `KODSYNC_PUBLIC_ORIGIN` | unset | Canonical origin of this server, `https://host[:port]`, with no path, query, user or uppercase. `http://` refuses to start. Entitlement tokens must name it as `aud`, and sign-ins bound to it verify. Required when `KODSYNC_ENTITLEMENT_KEYS` is set; startup fails otherwise. |
 | `KODSYNC_OPEN_POOL_CREATION` | `false` | `true` lets anyone create pools while `KODSYNC_ENTITLEMENT_KEYS` is unset; on a non-loopback `KODSYNC_ADDR` it refuses to start without the keys. Otherwise pool creation answers `403 pool_creation_closed`. The server logs its pool creation mode at start. |
 | `KODSYNC_MAX_CHALLENGES` | `100000` | Live challenges at which `POST /v1/challenges` answers `503 server_busy`. |
 | `KODSYNC_MAX_OFFERS` | `20000` | Live offers at which a new offer answers `503 server_busy`. |
@@ -65,12 +65,14 @@ and `KODSYNC_ENTITLEMENT_KEYS` unset refuses to start, since anyone could then
 create pools. Set the keys or bind a loopback address.
 
 Everything else is a constant: a pool file at most 8 MiB, a feed segment at most
-8 MiB, a chain entry at most 20 KiB, 32 devices per pool, offers open for 15
-minutes, session tokens 3600 s, challenges 60 s. A JSON body over 1 MiB answers
+8 MiB, a chain entry at most 20 KiB, offers open for 15 minutes, session tokens
+3600 s, challenges 60 s. Each pool file costs at least 1 KiB of the pool's bytes, so
+empty files cannot fill the store with rows. A JSON body over 1 MiB answers
 `413 body_too_large`.
 
 Each device may make 2048 file writes a minute, across all its pools. A device past
-it answers `429 rate_limited`.
+it answers `429 rate_limited`. An address may write 40 offer files an hour (one
+pairing writes four) and make 60 relay connects a minute (per /48 for IPv6).
 
 Rate limits are per address, with IPv6 clients counted by their /64. The challenge
 and offer tables share their per-source cap by /48, so one site's /64s cannot take a
@@ -140,7 +142,8 @@ What the processes share, through the database:
   Writes to different pools run in parallel. SQLite has one write lock for all.
 - Rate limits: one counter per client key and limit, in the `rate_windows` table.
   The key is an HMAC-SHA512 of the address, under a random secret that every process
-  reads from `server_secrets`, so no row holds an address.
+  reads from `server_secrets`, so no row holds an address. The secret is in the same
+  database: a full copy of it lets anyone test a guessed address against the rows.
 - Maintenance: a sweep takes a session advisory lock. A process that finds the lock
   taken skips the round; the sweeps of the other processes do the work.
 - Schema: migrations run at start, under the migrator's own lock, so processes may

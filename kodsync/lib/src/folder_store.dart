@@ -119,8 +119,15 @@ class FolderLimitException extends KodsyncException {
 /// whole, such as an HTTP error from its provider. A sync then skips that
 /// route and goes on through the others; a refusal of one file or listing is
 /// a plain [KodsyncException] and refuses only that feed.
+///
+/// [code] and [cause] keep what the provider said: a server's `rate_limited`,
+/// `server_busy` or `quota_exceeded`, with its `SyncApiException` and so its
+/// `retryAfter` or `limit` details.
 class RouteUnavailableException extends KodsyncException {
-  const RouteUnavailableException(super.message);
+  const RouteUnavailableException(super.message, {super.code, this.cause});
+
+  /// The provider's own error, when it gave one.
+  final Object? cause;
 }
 
 /// Buffers [body], refusing before the first byte past [limit] is kept.

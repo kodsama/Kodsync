@@ -32,6 +32,7 @@ void main() {
   test('each field the server would refuse is refused at construction', () {
     refuses('appId', () => _config(appId: 'Bad App'));
     refuses('server', () => _config(server: 'http://sync.example.com'));
+    refuses('server', () => _config(server: 'http://127.0.0.1:8080'));
     refuses('platform', () => _config(platform: 'Android'));
     refuses('platform', () => _config(platform: ''));
     refuses('platform', () => _config(platform: 'a' * 33));

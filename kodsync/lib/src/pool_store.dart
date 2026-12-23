@@ -78,11 +78,12 @@ class PoolStore implements FolderStore {
   Future<T?> _on<T>(OpenRoute r, Future<T> Function(FolderStore s) call) async {
     try {
       return await call(r.store);
-    } on KodsyncException catch (e) {
+    } on RouteUnavailableException catch (e, st) {
+      return _down(r, e, st);
+    } on KodsyncException {
       // A refusal of one file or listing goes to the engine, which refuses
       // that feed alone, as with one folder.
-      if (e is! RouteUnavailableException) rethrow;
-      return _down(r, e, StackTrace.current);
+      rethrow;
     } on Object catch (e, st) {
       return _down(r, e, st);
     }
@@ -149,16 +150,17 @@ class PoolStore implements FolderStore {
     }
   }
 
-  /// A route's time first: the provider's clock is the one a recovery wait
-  /// trusts, never this device's. The replica's time only when no route has
-  /// the file.
+  /// A route's time: the provider's clock is the one a recovery wait trusts,
+  /// never this device's. A file no route holds has no time, even when the
+  /// replica has it, since the replica's time is whatever this device's clock
+  /// said. A pool with no route has only the replica.
   @override
   Future<int?> modifiedMs(String path) async {
     for (final r in _up.toList()) {
       final ms = await _on(r, (s) => s.modifiedMs(path));
       if (ms != null) return ms;
     }
-    return _local(path) ? replica.modifiedMs(path) : null;
+    return routes.isEmpty ? replica.modifiedMs(path) : null;
   }
 
   /// Throws the first route's failure when every route failed since its

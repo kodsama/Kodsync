@@ -51,7 +51,11 @@ class ServerStore implements FolderStore {
         throw RemovalClaim(removal is String ? unb64u(removal) : null);
       }
       if (const {400, 403, 409, 413}.contains(e.status)) rethrow;
-      throw RouteUnavailableException('the server refused: ${e.message}');
+      throw RouteUnavailableException(
+        'the server refused: ${e.message}',
+        code: e.code,
+        cause: e,
+      );
     } on KodsyncException {
       rethrow;
     } on Object catch (e) {
@@ -124,7 +128,11 @@ class ServerMailbox implements FolderStore {
     } on SyncApiException catch (e) {
       if (e.code == 'offer_gone') throw const OfferExpiredException();
       if (const {400, 409, 413}.contains(e.status)) rethrow;
-      throw RouteUnavailableException('the server refused: ${e.message}');
+      throw RouteUnavailableException(
+        'the server refused: ${e.message}',
+        code: e.code,
+        cause: e,
+      );
     } on KodsyncException {
       rethrow;
     } on Object catch (e) {

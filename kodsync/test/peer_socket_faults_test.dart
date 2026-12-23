@@ -14,6 +14,7 @@ import 'package:test/test.dart';
 
 import 'tls/support/peer_support.dart';
 import 'tls/support/tls_support.dart';
+import 'support/tls_front.dart';
 
 /// A channel that serves fixed bytes to every read and records its close.
 class _Scripted implements PeerChannel {
@@ -64,7 +65,7 @@ void main() {
       silent.listen((_) {});
       await expectLater(
         dialRelay(
-          Uri.parse('http://127.0.0.1:${silent.port}'),
+          Uri.parse('https://127.0.0.1:${silent.port}'),
           Uint8List(32),
           timeout: const Duration(milliseconds: 200),
         ),
@@ -75,6 +76,8 @@ void main() {
     test('a relay path carries the token and the dial role', () async {
       final http = await HttpServer.bind('127.0.0.1', 0);
       addTearDown(() => http.close(force: true));
+      final front = await TlsFront.start(http.port);
+      addTearDown(front.close);
       final target = Completer<String>();
       http.listen((request) {
         target.complete(request.uri.toString());
@@ -83,8 +86,9 @@ void main() {
       });
       final token = Uint8List(32);
       await dialRelay(
-        Uri.parse('http://127.0.0.1:${http.port}'),
+        front.url,
         token,
+        anchorsPem: front.anchors,
       ).then<void>((_) {}, onError: (Object _) {});
       expect(await target.future, '/v1/relay/${b64u(token)}?role=dial');
     });
@@ -112,9 +116,13 @@ void main() {
       final tcp = await ServerSocket.bind('127.0.0.1', 0);
       addTearDown(tcp.close);
       tcp.listen((_) {});
+      final front = await TlsFront.start(tcp.port);
+      addTearDown(front.close);
       await expectLater(
-        ProfileHttpClient(timeout: const Duration(milliseconds: 200))
-            .get(Uri.parse('http://127.0.0.1:${tcp.port}/v1/rendezvous/x')),
+        ProfileHttpClient(
+          timeout: const Duration(seconds: 1),
+          anchorsPem: front.anchors,
+        ).get(front.url.resolve('/v1/rendezvous/x')),
         throwsA(
           isA<PeerException>().having(
             (e) => e.message,
@@ -154,11 +162,14 @@ void main() {
           ),
         );
       });
+      final front = await TlsFront.start(tcp.port);
+      addTearDown(front.close);
       await expectLater(
         ProfileHttpClient(
           maxBodyBytes: kMaxRendezvousBytes,
           timeout: const Duration(seconds: 5),
-        ).get(Uri.parse('http://127.0.0.1:${tcp.port}/v1/rendezvous/x')),
+          anchorsPem: front.anchors,
+        ).get(front.url.resolve('/v1/rendezvous/x')),
         throwsA(
           isA<PeerException>().having(
             (e) => e.message,
@@ -251,6 +262,22 @@ void main() {
       },
     );
 
+    test('an empty chunk that does not end the message is refused', () async {
+      // One frame of one byte: a flag of 0 and nothing after it.
+      final channel = _Scripted([0, 0, 0, 1, 0]);
+      final session = PeerSession(channel, peerKey: Uint8List(0));
+      await expectLater(
+        session.receive(),
+        throwsA(
+          isA<PeerException>().having(
+            (e) => e.message,
+            'message',
+            'malformed chunk',
+          ),
+        ),
+      );
+    });
+
     test('a message whose chunk flag is unknown is refused', () async {
       // One frame of two bytes: a flag of 2, then a byte.
       final channel = _Scripted([0, 0, 0, 2, 2, 9]);
@@ -317,6 +344,10 @@ void main() {
         '169.254.169.254',
         '::ffff:169.254.169.254',
         '224.0.0.1',
+        // IPv4 forms the address parser does not read, which the resolver does.
+        '0xa9.0xfe.0xa9.0xfe',
+        '2852039166',
+        '3758096385',
       ]) {
         await expectLater(
           dialPeer(host, listener.port),

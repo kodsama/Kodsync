@@ -1,13 +1,21 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:kodsync/src/webdav_store.dart';
+import 'package:kodsync/src/tls/https_client.dart';
+
+import 'tls_front.dart';
+
 /// A small WebDAV server on loopback for tests: the methods [WebDavStore]
 /// uses, with the status codes RFC 4918 gives them. It honours
 /// `If-None-Match: *` on PUT and can require an Authorization header.
 class WebDavFake {
-  WebDavFake._(this._server, this.root);
+  WebDavFake._(this._server, this._front, this.root);
 
   final HttpServer _server;
+
+  /// The store reaches the fake over https only, as it does any server.
+  final TlsFront _front;
 
   /// The collection URL tests point a store at.
   final Uri root;
@@ -35,15 +43,23 @@ class WebDavFake {
 
   static Future<WebDavFake> start() async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final fake = WebDavFake._(
-      server,
-      Uri.parse('http://127.0.0.1:${server.port}/dav/'),
-    );
+    final front = await TlsFront.start(server.port);
+    final fake = WebDavFake._(server, front, front.url.resolve('/dav/'));
     server.listen(fake._handle);
     return fake;
   }
 
-  Future<void> close() => _server.close(force: true);
+  /// A store on [root] that trusts the fake's certificate.
+  WebDavStore store({Map<String, String> headers = const {}}) => WebDavStore(
+    root,
+    headers: headers,
+    client: ProfileHttpClient(anchorsPem: _front.anchors),
+  );
+
+  Future<void> close() async {
+    await _front.close();
+    await _server.close(force: true);
+  }
 
   /// The server-side key for [path] relative to the collection root.
   String _key(Uri uri) {

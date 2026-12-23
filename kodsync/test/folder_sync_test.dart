@@ -8,7 +8,6 @@ import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/testing.dart' show MemoryAdapter, MemorySecretStore;
 import 'package:kodsync/src/chain.dart';
 import 'package:kodsync/src/feed.dart';
-import 'package:kodsync/src/feed_archive.dart';
 import 'package:test/test.dart';
 
 import 'support/folder_group.dart';
@@ -227,6 +226,27 @@ Future<_Pair> _paired({
 }
 
 void main() {
+  test('a row too big to sync is reported and stays dirty, and the rest of '
+      'the batch syncs', () async {
+    final g = await folderGroup(2);
+    final noise = Random(7);
+    final big = base64Encode(
+      List<int>.generate(400 * 1024, (_) => noise.nextInt(256)),
+    );
+    g.ownerAdapter
+      ..put('notes', 'big', big, modifiedMs: 1)
+      ..put('notes', 'small', 'fits', modifiedMs: 2);
+    final report = await g.owner.sync(g.ownerAdapter);
+    expect(report.oversized, [(collection: 'notes', id: 'big')]);
+    expect(report.pushed, 1);
+    final again = await g.owner.sync(g.ownerAdapter);
+    expect(again.oversized, hasLength(1), reason: 'still dirty');
+
+    await g.devices[1].sync(g.adapters[1]);
+    expect(g.adapters[1].text('notes', 'small'), 'fits');
+    expect(g.adapters[1].text('notes', 'big'), isNull);
+  });
+
   group('syncing a folder pool', () {
     test(
       'a crash after the segment append does not conflict with its own version',
@@ -324,27 +344,30 @@ void main() {
   });
 
   group('rollback after a restart', () {
-    test('an overwritten segment is reported and the other feeds keep '
-        'syncing', () async {
+    test('an overwritten segment is reported, its writer puts it back, and '
+        'the feeds keep syncing', () async {
       final s = await _paired();
       final bDev = s.b.device.id;
       s.adB.put('notes', 'n1', 'first', modifiedMs: 1000);
       await s.b.sync(s.adB);
       await s.a.sync(s.adA);
       expect(s.adA.text('notes', 'n1'), 'first');
+      final original = s.folder.files['feeds/$bDev/1.seg'];
 
       // What a removed device or the provider can do: replace one segment.
       s.folder.files['feeds/$bDev/1.seg'] = Uint8List.fromList(
         List.filled(64, 7),
       );
-
-      s.adB.put('notes', 'n2', 'second', modifiedMs: 2000);
-      await s.b.sync(s.adB);
       final report = await s.a.sync(s.adA);
-      expect(s.adA.text('notes', 'n2'), 'second');
       expect(report.changedSegments, {
         bDev: [1],
       });
+
+      s.adB.put('notes', 'n2', 'second', modifiedMs: 2000);
+      await s.b.sync(s.adB);
+      expect(s.folder.files['feeds/$bDev/1.seg'], original);
+      await s.a.sync(s.adA);
+      expect(s.adA.text('notes', 'n2'), 'second');
     });
 
     test('a restarted device rewrites its own newest segment that a folder '

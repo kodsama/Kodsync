@@ -22,6 +22,7 @@ void main() {
   /// answer on A to whether A's digits match the ones B shows.
   Future<({PoolMembership? joined, bool? added, String qr})> pair({
     required bool Function(String member, String joiner) confirm,
+    bool Function(String keyword)? confirmReplace,
   }) async {
     String? qr;
     Future<bool>? added;
@@ -48,8 +49,11 @@ void main() {
           onB = d;
           return true;
         },
+        confirmReplace: confirmReplace,
         cancelled: () => done,
       );
+      // A declined join never arrives, so A's wait ends with it.
+      if (joined == null) done = true;
       return (joined: joined, added: await added, qr: qr!);
     } catch (_) {
       // A's wait for the join never ends once B has given up.
@@ -144,5 +148,50 @@ void main() {
       a.sync.addDevice(qr, confirmDigits: (_) => true),
       throwsA(isA<OfferExpiredException>()),
     );
+  });
+
+  group('a device already in a pool', () {
+    setUp(() async {
+      await b.sync.createPool();
+      b.adapter.put('notes', 'mine', 'kept', modifiedMs: 1);
+    });
+
+    test(
+      'is refused before any offer opens when the app asks nothing',
+      () async {
+        await expectLater(
+          b.sync.joinPool(
+            adapter: b.adapter,
+            showQr: (_) => fail('no offer may open'),
+            confirmDigits: (_) => true,
+          ),
+          throwsA(isA<AlreadyInPoolException>()),
+        );
+      },
+    );
+
+    test('keeps its pool and rows when the person says no', () async {
+      final old = b.sync.pool!.poolId;
+      String? asked;
+      final r = await pair(
+        confirm: (m, j) => m == j,
+        confirmReplace: (keyword) {
+          asked = keyword;
+          return false;
+        },
+      );
+      expect(r.joined, isNull);
+      expect(asked, isNotNull);
+      expect(b.sync.pool!.poolId, old);
+      expect(b.adapter.text('notes', 'mine'), 'kept');
+    });
+
+    test('joins when the person agrees', () async {
+      final r = await pair(
+        confirm: (m, j) => m == j,
+        confirmReplace: (_) => true,
+      );
+      expect(r.joined!.poolId, a.sync.pool!.poolId);
+    });
   });
 }

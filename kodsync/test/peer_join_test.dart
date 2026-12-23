@@ -170,25 +170,21 @@ void main() {
       );
     });
 
-    test(
-      'a cancel after the snapshot arrived removes the files it wrote',
-      () async {
-        final storeB = _store();
-        final b = await _peer(env, 'B', store: storeB);
-        final offer = await b.sync.openOffer(adapter: b.adapter);
-        final approval = await a.sync.approveOffer(
-          await a.sync.readOffer(offer.qrText),
-        );
-        final (welcome, _) = await admitOffer(a.sync, approval, b.sync, offer);
-        expect(welcome, isNotNull);
-        final feeds = poolPath(a.sync.pool!.poolId, 'feeds');
-        expect(await storeB.list(feeds), isNotEmpty);
-        await b.sync.cancelOffer(offer);
-        for (final dev in await storeB.list(feeds)) {
-          expect(await storeB.list('$feeds/$dev'), isEmpty);
-        }
-      },
-    );
+    test('the snapshot reaches the device folder only once the welcome is '
+        'accepted, so a cancel leaves none of it', () async {
+      final storeB = _store();
+      final b = await _peer(env, 'B', store: storeB);
+      final offer = await b.sync.openOffer(adapter: b.adapter);
+      final approval = await a.sync.approveOffer(
+        await a.sync.readOffer(offer.qrText),
+      );
+      final (welcome, _) = await admitOffer(a.sync, approval, b.sync, offer);
+      expect(welcome, isNotNull);
+      final feeds = poolPath(a.sync.pool!.poolId, 'feeds');
+      expect(await storeB.list(feeds), isEmpty);
+      await b.sync.cancelOffer(offer);
+      expect(await storeB.list(feeds), isEmpty);
+    });
 
     test('a peer offer no member reaches stops listening at its end', () async {
       // A clock that moves far ahead on every read puts the offer's end in

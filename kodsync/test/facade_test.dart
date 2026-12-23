@@ -64,7 +64,7 @@ void main() {
     expect(report.pushed, 0);
   });
 
-  test('http is refused for non-loopback servers, allowed for loopback', () {
+  test('only https servers are accepted, loopback included', () {
     Kodsync make(String url) => Kodsync(
       config: SyncConfig(
         appId: 'notes',
@@ -79,9 +79,15 @@ void main() {
     expect(() => SyncApi(Uri.parse('http://10.0.0.5')), throwsArgumentError);
     expect(() => SyncApi(Uri.parse('ftp://localhost')), throwsArgumentError);
     expect(make('https://sync.example.com').close, returnsNormally);
-    expect(make('http://localhost:8080').close, returnsNormally);
-    expect(make('http://127.0.0.1:8080').close, returnsNormally);
-    expect(make('http://[::1]:8080').close, returnsNormally);
+    expect(make('https://127.0.0.1:8443').close, returnsNormally);
+    for (final url in [
+      'http://localhost:8080',
+      'http://127.0.0.1:8080',
+      'http://[::1]:8080',
+    ]) {
+      expect(() => make(url), throwsArgumentError, reason: url);
+      expect(() => SyncApi(Uri.parse(url)), throwsArgumentError, reason: url);
+    }
   });
 
   test('an invalid app id is refused', () {

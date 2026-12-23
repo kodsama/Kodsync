@@ -12,6 +12,7 @@ import 'package:test/test.dart';
 import 'tls/support/peer_support.dart';
 import 'tls/support/tls_support.dart';
 import 'support/net.dart';
+import 'support/tls_front.dart';
 
 void main() {
   setUpAll(() {
@@ -21,6 +22,8 @@ void main() {
   test('a presence posted from a source port is answered with that port as observed', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
+    final front = await TlsFront.start(server.port);
+    addTearDown(front.close);
     server.listen((request) async {
       await request.drain<void>();
       final from = request.connectionInfo!;
@@ -28,7 +31,7 @@ void main() {
         jsonEncode({
           'expiresAt': 1,
           'observed': from.remoteAddress.address,
-          'observedPort': from.remotePort,
+          'observedPort': front.sourcePortOf(from.remotePort),
         }),
       );
       request.response
@@ -40,8 +43,8 @@ void main() {
     });
     final source = await freePort();
     final api = SyncApi(
-      Uri.parse('http://127.0.0.1:${server.port}'),
-      client: ProfileHttpClient(sourcePort: source),
+      front.url,
+      client: ProfileHttpClient(sourcePort: source, anchorsPem: front.anchors),
     );
     final topic = Uint8List.fromList(List<int>.filled(32, 7));
 

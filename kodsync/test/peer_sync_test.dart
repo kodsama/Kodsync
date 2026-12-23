@@ -4,7 +4,6 @@ import 'dart:typed_data';
 
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
-import 'package:kodsync/src/feed_archive.dart';
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 

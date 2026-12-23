@@ -93,6 +93,7 @@ Future<(PoolMembership?, bool)> _join(_Device member, _Device joiner) async {
     adapter: joiner.adapter,
     showQr: qr.complete,
     confirmDigits: (_) => true,
+    confirmReplace: (_) => true,
   );
   final added = member.sync.addDevice(
     await qr.future,

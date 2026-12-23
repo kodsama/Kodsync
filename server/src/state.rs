@@ -28,6 +28,8 @@ pub struct Limits {
     /// hourly budget spent for a whole day of pools.
     pub create_day: RateLimiter,
     pub sessions: RateLimiter,
+    /// Offer writes per address. One pairing writes four files, and a home
+    /// behind one NAT pairs several devices in an evening.
     pub offer_put: RateLimiter,
     pub offer_get: RateLimiter,
     /// Kit package reads per address. Recovery reads them before it has a device.
@@ -36,6 +38,8 @@ pub struct Limits {
     /// stops a source from filling its share of presences faster than they expire.
     pub rendezvous_put: RateLimiter,
     pub rendezvous_get: RateLimiter,
+    /// Relay connects per site, listen and dial alike.
+    pub relay_connect: RateLimiter,
     /// Charged only by refused admin tokens, so a correct token is never limited.
     pub admin_failures: RateLimiter,
     /// Writes per device, keyed by pool and device, for the files a pool takes.
@@ -62,11 +66,12 @@ impl Limits {
             create: limiter("create", 10, HOUR),
             create_day: limiter("create_day", 20, DAY),
             sessions: limiter("sessions", 30, MINUTE),
-            offer_put: limiter("offer_put", 5, HOUR),
+            offer_put: limiter("offer_put", 40, HOUR),
             offer_get: limiter("offer_get", 120, MINUTE),
             kit_get: limiter("kit_get", 120, MINUTE),
             rendezvous_put: limiter("rendezvous_put", 30, MINUTE),
             rendezvous_get: limiter("rendezvous_get", 60, MINUTE),
+            relay_connect: limiter("relay_connect", 60, MINUTE),
             admin_failures: limiter("admin_failures", 10, MINUTE),
             device_writes: limiter("device_writes", 2048, MINUTE),
             bearer_failures: limiter("bearer_failures", 300, MINUTE),

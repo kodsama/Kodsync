@@ -15,11 +15,6 @@ import 'package:test/test.dart';
 
 import 'support/hex.dart';
 
-Uint8List hexBytes(String text) => Uint8List.fromList([
-  for (var i = 0; i < text.length; i += 2)
-    int.parse(text.substring(i, i + 2), radix: 16),
-]);
-
 Uint8List fill(int n, int v) => Uint8List.fromList(List.filled(n, v));
 
 Uint8List bytes(int n, [int start = 0]) =>
@@ -188,6 +183,32 @@ void main() {
         equals(utf8.encode('kodsync/2/session\n\x00\x05notesCH\nPOOL\nDEV')),
       );
     });
+
+    test(
+      'names the server, so a relayed challenge signs for the wrong one',
+      () {
+        Uint8List message(String origin) => challengeMessage(
+          purpose: 'session',
+          app: 'notes',
+          challenge: 'CH',
+          poolId: 'POOL',
+          deviceId: 'DEV',
+          origin: origin,
+        );
+        expect(
+          message('https://sync.example.com'),
+          equals(
+            utf8.encode(
+              'kodsync/2/session\n\x00\x05notesCH\nPOOL\nDEV\nhttps://sync.example.com',
+            ),
+          ),
+        );
+        expect(
+          message('https://a.example'),
+          isNot(equals(message('https://b.example'))),
+        );
+      },
+    );
   });
 
   group('wraps', () {

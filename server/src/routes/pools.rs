@@ -3,7 +3,7 @@
 //! are the feed's, see `routes::files`; the server keeps only what those need.
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 use sqlx::AnyConnection;
 use sqlx::FromRow;
@@ -124,11 +124,13 @@ pub async fn delete(
     State(state): State<AppState>,
     auth: Auth,
     Path(pool_id): Path<String>,
+    headers: HeaderMap,
     Body(proof): Body<Proof>,
 ) -> Result<StatusCode, ApiError> {
     auth.for_pool(&pool_id)?;
+    let origins = crate::auth::origins(state.config.public_origin.as_deref(), &headers);
     let verified = auth
-        .check_confirm(&state.db, "delete-pool", &auth.device_id, &proof)
+        .check_confirm(&state.db, "delete-pool", &auth.device_id, &origins, &proof)
         .await?;
     let mut tx = begin_write(&state, Scope::Pool(&pool_id)).await?;
     auth.recheck(&mut tx).await?;

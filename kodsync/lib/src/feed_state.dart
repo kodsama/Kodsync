@@ -40,6 +40,7 @@ class FeedMember {
     required this.signPub,
     required this.boxPub,
     this.addSeq,
+    this.addedBy,
   });
 
   final String id;
@@ -51,6 +52,11 @@ class FeedMember {
   /// genesis device.
   final int? addSeq;
 
+  /// The member whose add entry admitted this device, which also wrote its
+  /// first member record. Null for a device that came in on its own: the
+  /// genesis device and a recovered one.
+  final String? addedBy;
+
   /// The first feed seq the current [signPub] signs. Segments below it are
   /// not its to sign.
   int signFromSeq = 0;
@@ -60,7 +66,13 @@ class FeedMember {
   List<KeyEra> formerSignEras = [];
 
   FeedMember copy() =>
-      FeedMember(id: id, signPub: signPub, boxPub: boxPub, addSeq: addSeq)
+      FeedMember(
+          id: id,
+          signPub: signPub,
+          boxPub: boxPub,
+          addSeq: addSeq,
+          addedBy: addedBy,
+        )
         ..active = active
         ..signFromSeq = signFromSeq
         ..formerSignEras = List.of(formerSignEras);
@@ -109,7 +121,8 @@ class ChainView {
   /// Every device the chain ever admitted. Removed devices have `active` false.
   final Map<String, FeedMember> members;
 
-  /// The protocol the owner's upgrade entries moved the pool to.
+  /// The pool's protocol. Upgrade entries are refused while this build speaks
+  /// one protocol, so it stays at genesis's.
   final int protocol;
 
   /// True when a verified delete entry is in the folder. The pool is gone.
@@ -567,6 +580,7 @@ Future<_ChainState?> _apply(
         signPub: body.signPub!,
         boxPub: body.boxPub!,
         addSeq: e.seq,
+        addedBy: e.actor,
       );
     case ChainKind.remove:
       final id = body.deviceId!;
@@ -592,6 +606,10 @@ Future<_ChainState?> _apply(
       next.kitBoxPub = body.boxPub;
       next.kitWrapCommit = body.kitWrapCommit;
       next.kitSpent = false;
+      // A recovery the previous kit started must not complete under this one,
+      // and while it stays open no new recovery can start.
+      next.pending = null;
+      next.pendingStart = null;
     case ChainKind.rotate:
       // Each rotation names the next epoch and commits to its auth tag. The
       // wraps for it sit beside the feeds, bound to that tag.
@@ -805,6 +823,7 @@ Future<FeedView> readFeeds({
   Map<String, List<int>> changedSegments = const {},
   Iterable<FolderRefusal> listingRefusals = const [],
   required SignatureCache signatures,
+  Uint8List? genesis,
 }) async {
   final verdicts = signatures;
   var rejected = 0;
@@ -831,10 +850,13 @@ Future<FeedView> readFeeds({
     }
   }
   final chainRaw = [
-    ...loose,
-    for (final s in parsed)
-      for (final e in s.entries)
-        if (e.kind == FeedKind.chain) e.bytes,
+    for (final raw in [
+      ...loose,
+      for (final s in parsed)
+        for (final e in s.entries)
+          if (e.kind == FeedKind.chain) e.bytes,
+    ])
+      if (await _fromGenesis(raw, genesis)) raw,
   ];
   // Whether a member wrote past a start depends on who is active, which the
   // chain decides. So the chain is built once with every completion the clock
@@ -1429,4 +1451,18 @@ mergeFeedRecords({
     );
   }
   return (records: out, unreadable: unreadable, routes: routes);
+}
+
+/// False for a genesis entry other than [genesis], the one this device already
+/// verified. Anyone who can write a feed file can sign a genesis of their own,
+/// and two genesis entries have no winner, so the chain would read as empty.
+Future<bool> _fromGenesis(Uint8List raw, Uint8List? genesis) async {
+  if (genesis == null) return true;
+  final ChainEntry entry;
+  try {
+    entry = ChainEntry.parse(raw);
+  } on FormatException {
+    return true;
+  }
+  return entry.kind != ChainKind.genesis || _same(await entry.hash(), genesis);
 }

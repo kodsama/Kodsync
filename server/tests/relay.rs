@@ -442,3 +442,23 @@ async fn a_listener_nobody_dials_is_closed_when_the_wait_ends() {
         .unwrap();
     assert_eq!(status_of(err), 404);
 }
+
+#[tokio::test]
+async fn a_site_past_its_relay_connect_budget_is_refused_before_the_upgrade() {
+    let h = Harness::with_config(|c| c.peers = true).await;
+    let addr = serve(&h).await;
+    // Dials with no listener end at once and hold no socket, so only the
+    // connect budget stops them.
+    for _ in 0..60 {
+        let err = connect(addr, &token(), "dial", "198.51.100.77")
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(status_of(err), 404);
+    }
+    let err = connect(addr, &token(), "dial", "198.51.100.77")
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(status_of(err), 429);
+}

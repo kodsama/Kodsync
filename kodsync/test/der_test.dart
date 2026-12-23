@@ -6,11 +6,6 @@ import 'package:test/test.dart';
 
 import 'support/hex.dart';
 
-Uint8List hexBytes(String text) => Uint8List.fromList([
-  for (var i = 0; i < text.length; i += 2)
-    int.parse(text.substring(i, i + 2), radix: 16),
-]);
-
 /// A TLV nested [depth] SEQUENCEs deep, around a NULL-like INTEGER.
 Uint8List nested(int depth) {
   var v = derInt(1);
