@@ -6,10 +6,21 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 
 ## Unreleased
 
-Fixes from a second audit of the package.
+Fixes from a second audit of the package and a security audit of the package, the server and
+the release pipeline.
 
 ### Breaking
 
+- Join layout v2: the answer names the member's signing key and the welcome is signed by it. A
+  1.4 member's answer or welcome is refused, so both devices run this version to join.
+- Server: `POST /v1/feed-pools` needs a `challenge` and a `signature` (purpose `create-pool`) by
+  the registering device's key. Sign-ins name only the configured origin; the origin-less form of
+  1.3.0 is refused, so libraries before 1.4.0 cannot sign in.
+- Server: a public `KODSYNC_ADDR` needs `KODSYNC_PUBLIC_ORIGIN`, and a non-loopback
+  `KODSYNC_ADMIN_ADDR` needs `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND=true`; otherwise it refuses to start.
+  The compose file requires `KODSYNC_PUBLIC_ORIGIN`.
+- A TLS pin or certificate mismatch and a peer protocol violation reach the caller as errors
+  instead of taking the route down. `PeerUnreachableException` names an unreachable peer.
 - `Kodsync.close()` returns a `Future` and stops the peer server, offer reposts and `changes()`
   polls, as documented. Await it.
 - `acceptWelcome` on a welcome already used throws `StateError`. After a join landed and a later
@@ -28,6 +39,36 @@ Fixes from a second audit of the package.
 
 ### Security
 
+- A device that deletes its own feed files can no longer drop a chain entry the pool took, such as
+  the owner's removal of that device: rekey backing counts archived and refused segments, and a
+  stored entry missing from the folder is read from the archive.
+- An entry carried in its actor's own feed is tried before entries from other carriers, so forged
+  entries naming an actor cannot keep that actor's real entry out of the chain.
+- Admission and re-welcome take membership from the adopted chain and refuse a read the device
+  did not adopt, so a route that hides a removal cannot get the removed device welcomed.
+- A welcome is signed by the member that answered, and `acceptWelcome` checks that key against the
+  chain: someone who saw the QR cannot plant a welcome of their own.
+- A recovery without a countersign completes only 72 h after its start, on the route's clock; an
+  early completion no longer ends the contest window. The server enforces the same wait.
+- The server tracks the kit: one open recovery per pool, a spent kit starts none, a cancel spends it,
+  and a new kit clears both. After a recovery the server makes the recovered device the owner, as
+  the chain does.
+- Server registration proves possession of the device key, sign-ins are bound to the configured
+  origin only, and the bundled proxy answers `421` for an unknown Host.
+- Server: per-device byte budget on shared paths (half the pool quota, `507
+  device_quota_exceeded`), per-device read budget (`429`), recovery files at most 20 KB, a cap on
+  open connections (`KODSYNC_MAX_CONNECTIONS`, default 1024).
+- A device's former keys cannot be reused by a new device. The owner re-seals a record only when
+  its sealed writer is the device whose feed carries it.
+- Inbound peer connections count per IPv6 /64, and relayed connections share one bucket.
+- On Windows the OpenSSL libraries are never loaded by bare name from the working directory.
+- Releases are signed in a `release` environment, only for tags on main, with the key checked
+  against a fingerprint published in `SECURITY.md`. A release holds only the files its signed
+  manifest lists, plus a build provenance attestation. OpenSSL for signing is built in a job that
+  holds no key.
+- The OpenSSL caches live in the user cache and refuse symbolic links. The sync container has no
+  route out. `.env` files are ignored. New fuzz targets cover request bodies, auth headers and
+  relay frames.
 - A recovery kit entry no longer outranks a member's entry at the same seq. Such a fork has no
   winner until the owner writes at that seq, so the recovery words cannot rewrite entries the
   pool already built on, such as a removal.
@@ -59,6 +100,9 @@ Fixes from a second audit of the package.
 
 ### Fixed
 
+- The server lists each folder once, and lists and deletes by path prefix instead of a full scan.
+- A countersigned recovery completion is no longer refused whole by the server.
+- A malformed owner token answers `401`, as documented. The proxy keeps idle connections 10 s.
 - A pulled change no longer overwrites a row with an unpushed local edit: `hasPendingChange` is
   checked again before `applyRemote`.
 - Retrying `acceptWelcome` no longer leaves the pool it just joined.
