@@ -425,7 +425,9 @@ write nothing after a fork stays hidden until a member writes.
 
 A read is bounded (`docs/modes.md`, Authority): per seq it holds 32 candidates from other carriers and
 checks at most 4 failed and 4 verified signatures per actor, and each entry's signature is checked once.
-Entries in an actor's own segment go first, once that segment's signature verifies. A folder that plants
+Entries in an actor's own segment go first, once that segment's signature verifies. A feed's segments are
+checked in seq order and the first forgery ends that feed, so planted segments cost one check per feed. A
+read makes at most 2048 such segment checks; past that no own segment is taken. A folder that plants
 entries can stall the chain that way, and can pass over an honest entry that only other feeds carry, but
 it cannot make the read check without bound or pick an unverified entry.
 
@@ -543,8 +545,8 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
   at most two of them, so a LAN host that opens sockets and sends nothing cannot take every slot and
   starve the members' dials. A source that completes its handshake is not counted again. An IPv6
   source counts by its /64, since a host holds a whole prefix, and an IPv4-mapped address counts as
-  its IPv4 address. A relayed connection has no source address of its own, so all relayed
-  connections share one bucket with the same cap of two.
+  its IPv4 address. A relayed connection has no source address of its own, and a relayed dialer
+  cannot be told apart before its handshake, so all relayed connections share one cap of four.
 - **Device budget on a server route**: the files any member writes (`wraps/`, `offers/`, `clock/`,
   `recover/`, `blobs/`) count against the device that wrote them. A device may hold half the pool's
   byte limit (`KODSYNC_POOL_BYTES`) on those paths; a write past it answers `507 device_quota_exceeded`.

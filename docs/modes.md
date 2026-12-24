@@ -115,7 +115,9 @@ A reader builds the chain from the entries it can verify, whichever segment carr
   A read is bounded. It holds at most 32 candidates for a seq from carriers other than the actor's
   own segment. An entry in its actor's own segment is held without that cap, since a folder can
   plant forged segments under any device's name. The own-segment entries are tried first, and only
-  when that segment's signature verifies under the actor's key at the state the read has reached. An
+  when that segment's signature verifies under the actor's key at the state the read has reached. A
+  feed's segments are checked in seq order, and the first forgery in a feed ends its checks; a read
+  makes at most 2048 segment checks, and past that no own segment is taken. An
   actor gets 4 entries whose signature fails and 4 whose signature verifies, per seq, counted
   separately. A failed signature is charged only when it fails, and a verified entry is never charged
   against the failed budget. An entry whose actor holds no key is refused without a check. Signature
