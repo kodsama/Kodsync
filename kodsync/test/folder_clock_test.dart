@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:kodsync/src/chain.dart';
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/directory_store.dart';
 import 'package:kodsync/src/folder_clock.dart';
@@ -83,7 +84,133 @@ void main() {
           .setLastModified(DateTime.now().subtract(const Duration(hours: 2)));
       await store.writeOnce('recover/junk.complete', Uint8List.fromList([1]));
       await store.writeOnce('feeds/other/0.seg', Uint8List.fromList([1]));
-      expect(await folderWritesAfterStart(store)(hash, 'dev'), isTrue);
+      final completeHash = await sha512(Uint8List.fromList([7]));
+      expect(
+        await folderWritesAfterStart(store)(hash, 'dev', completeHash),
+        isTrue,
+      );
+    });
+
+    test('a planted completion file cannot end the contest early', () async {
+      // The chain accepts only the completion the kit signed, so the end of
+      // the contest is that file's time. A planted file dated before a member
+      // wrote must not hide the write.
+      final tmp = Directory.systemTemp.createTempSync('kodsync-clock-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final root = '${tmp.path}/kodsync-notes-pool';
+      final store = DirectoryStore(root);
+      await publishRecoverStart(store, _entry);
+      final hash = await sha512(_entry);
+      final completion = await buildChainEntry(
+        app: 'notes',
+        poolId: 'K7M2XD4RTPV9QW3H',
+        seq: 9,
+        prev: Uint8List(64),
+        kind: ChainKind.recoverComplete,
+        actor: kKitActor,
+        payload: ChainPayload.recoverComplete(
+          deviceId: 'dev',
+          attester: '',
+          attestSig: null,
+        ),
+        signer: SignKey.fromSeed(Uint8List(32)),
+        random: Random(5),
+      );
+      final completeHash = await sha512(completion);
+      await store.writeOnce(recoverCompletePath(completeHash), completion);
+      // Signed by a key other than the kit's, so the chain never accepts it.
+      final planted = await buildChainEntry(
+        app: 'notes',
+        poolId: 'K7M2XD4RTPV9QW3H',
+        seq: 9,
+        prev: Uint8List(64),
+        kind: ChainKind.recoverComplete,
+        actor: kKitActor,
+        payload: ChainPayload.recoverComplete(
+          deviceId: 'dev',
+          attester: '',
+          attestSig: null,
+        ),
+        signer: SignKey.fromSeed(Uint8List.fromList(List.filled(32, 2))),
+        random: Random(6),
+      );
+      final plantedHash = await sha512(planted);
+      await store.writeOnce(recoverCompletePath(plantedHash), planted);
+      await store.writeOnce('feeds/member/0.seg', Uint8List.fromList([1]));
+      final now = DateTime.now();
+      await File('$root/${recoverStartPath(hash)}')
+          .setLastModified(now.subtract(const Duration(hours: 5)));
+      await File('$root/feeds/member/0.seg')
+          .setLastModified(now.subtract(const Duration(hours: 3)));
+      await File('$root/${recoverCompletePath(plantedHash)}')
+          .setLastModified(now.subtract(const Duration(hours: 4)));
+      await File('$root/${recoverCompletePath(completeHash)}')
+          .setLastModified(now.subtract(const Duration(hours: 1)));
+      expect(
+        await folderWritesAfterStart(store)(hash, 'dev', completeHash),
+        isTrue,
+      );
+    });
+
+    test(
+      'the recovering device\'s own writes do not contest its recovery',
+      () async {
+        final tmp = Directory.systemTemp.createTempSync('kodsync-clock-');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        final root = '${tmp.path}/kodsync-notes-pool';
+        final store = DirectoryStore(root);
+        await publishRecoverStart(store, _entry);
+        final hash = await sha512(_entry);
+        final completion = Uint8List.fromList(List.filled(40, 7));
+        final completeHash = await sha512(completion);
+        await store.writeOnce(recoverCompletePath(completeHash), completion);
+        await store.writeOnce('feeds/dev/0.seg', Uint8List.fromList([1]));
+        final now = DateTime.now();
+        await File('$root/${recoverStartPath(hash)}')
+            .setLastModified(now.subtract(const Duration(hours: 5)));
+        await File('$root/feeds/dev/0.seg')
+            .setLastModified(now.subtract(const Duration(hours: 3)));
+        await File('$root/${recoverCompletePath(completeHash)}')
+            .setLastModified(now.subtract(const Duration(hours: 1)));
+        expect(
+          await folderWritesAfterStart(store)(hash, 'dev', completeHash),
+          isFalse,
+        );
+      },
+    );
+
+    test('a member segment re-stored after the start is found', () async {
+      // Repair writes an old segment back, so the provider's times do not rise
+      // with seq. The write after the start is the oldest segment's.
+      final tmp = Directory.systemTemp.createTempSync('kodsync-clock-');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final root = '${tmp.path}/kodsync-notes-pool';
+      final store = DirectoryStore(root);
+      await publishRecoverStart(store, _entry);
+      final hash = await sha512(_entry);
+      final completion = Uint8List.fromList(List.filled(40, 8));
+      final completeHash = await sha512(completion);
+      await store.writeOnce(recoverCompletePath(completeHash), completion);
+      await store.writeOnce('feeds/member/notes.txt', Uint8List.fromList([1]));
+      final now = DateTime.now();
+      for (var seq = 0; seq < 4; seq++) {
+        await store.writeOnce(
+          'feeds/member/$seq.seg',
+          Uint8List.fromList([seq]),
+        );
+        await File('$root/feeds/member/$seq.seg')
+            .setLastModified(now.subtract(Duration(hours: 10 - seq)));
+      }
+      await File('$root/${recoverStartPath(hash)}')
+          .setLastModified(now.subtract(const Duration(hours: 8)));
+      await File('$root/feeds/member/0.seg')
+          .setLastModified(now.subtract(const Duration(hours: 1)));
+      await File('$root/${recoverCompletePath(completeHash)}')
+          .setLastModified(now);
+      expect(
+        await folderWritesAfterStart(store)(hash, 'dev', completeHash),
+        isTrue,
+      );
     });
   });
 }

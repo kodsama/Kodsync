@@ -239,11 +239,13 @@ holds none of these as proof of membership.
   carry. It can still withhold entries. A device that has not yet synced cannot tell a withheld
   entry from one that never existed. Forks are covered under Fork detection.
 - Forks in the membership chain are settled by who signed. A removal beats the entries of the device
-  it removes. The owner beats members, and the kit beats members. Membership changes between
-  ordinary members stop the chain, except two members' rotates (the smaller hash wins) and adds of
-  different devices by different members (all applied). See the fork rules in [modes.md](modes.md).
+  it removes. The owner beats other entries. Two members' rotates tie-break by hash, and adds of
+  different devices by different members all apply. Every other fork has no winner: a recovery
+  kit's entry against a member's stalls the chain until the owner writes at that seq. The kit does
+  not outrank a member, so a recovery cannot undo an owner's removal, and a member does not outrank
+  the kit, so a removed device cannot undo a recovery. See the fork rules in [modes.md](modes.md).
   A removed device cannot keep an entry by signing many candidates. Every fork is reported with all
-  its entries.
+  its entries that verified.
 - Deleting a pool needs a fresh signature by the device key, on top of the session token. A leaked
   token cannot destroy a pool. A removal is a chain entry, which the removing device signs.
 - An offer has an owner token (64 random bytes), which only the new device holds. The server keeps
@@ -326,7 +328,10 @@ from completing the recovery alone. Each clock is trusted as follows:
 
 A recovery completes on a route's clock only when no other device's segment was stored after the start
 and before the completion, by that route's clock. Otherwise a member was there to countersign or veto,
-and the clock alone does not complete it. A start the route does not hold counts as contested.
+and the clock alone does not complete it. A start the route does not hold counts as contested. The
+completion's end is the stored time of the recover-complete entry the chain accepted, found by its hash.
+Any other recover file is ignored, so a planted file cannot end the window early. Every segment of every
+other device counts, not only the newest, since a re-stored segment can carry an old time.
 
 A peer pool has no clock. Its recovery completes only with a member's countersign, and the chain
 refuses a complete without one.
@@ -386,6 +391,10 @@ rules in [modes.md](modes.md).
 
 Measured bound: a fork shows once a member reads an entry from the other branch. A pool whose members
 write nothing after a fork stays hidden until a member writes.
+
+A read is bounded (`docs/modes.md`, Authority): per seq it holds 32 candidates and tries 4 entries per
+actor, and each entry's signature is checked once. A folder that plants entries can stall the chain
+that way, but it cannot make the read check without bound or pick an unverified entry.
 
 ## Withholding
 

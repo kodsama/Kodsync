@@ -766,6 +766,203 @@ void main() {
     });
   });
 
+  group('the recovery kit against members', () {
+    Future<Uint8List> at(
+      int seq,
+      Uint8List prev,
+      ChainKind kind,
+      String actor,
+      Uint8List payload,
+      SignKey signer,
+    ) => buildChainEntry(
+      app: _app,
+      poolId: _pool,
+      seq: seq,
+      prev: prev,
+      kind: kind,
+      actor: actor,
+      payload: payload,
+      signer: signer,
+      random: _rand,
+    );
+
+    test('a late recover-start at a seq a member wrote orphans nothing: the '
+        'fork has no winner, and a shorter read cannot replace the chain that '
+        'holds the write and the removal', () async {
+      final frank = await _Person.make('frank');
+      final h = await log.head();
+      final memberWrite = await at(
+        h.nextSeq,
+        h.nextPrev,
+        ChainKind.add,
+        bob.id,
+        ChainPayload.add(
+          deviceId: erin.id,
+          signPub: erin.signPub,
+          boxPub: erin.boxPub,
+        ),
+        bob.sign,
+      );
+      final removal = await at(
+        h.nextSeq + 1,
+        await sha512(memberWrite),
+        ChainKind.remove,
+        alice.id,
+        ChainPayload.remove(deviceId: dave.id),
+        alice.sign,
+      );
+      final lateStart = await at(
+        h.nextSeq,
+        h.nextPrev,
+        ChainKind.recoverStart,
+        kKitActor,
+        ChainPayload.recoverStart(
+          deviceId: frank.id,
+          signPub: frank.signPub,
+          boxPub: frank.boxPub,
+        ),
+        kit.sign,
+      );
+      final forked = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [...log.raws, memberWrite, removal, lateStart],
+      );
+      expect(forked.forks.single.seq, h.nextSeq);
+      expect(forked.forks.single.winner, isNull);
+      expect(forked.head!.seq, h.nextSeq - 1);
+
+      final held = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [...log.raws, memberWrite, removal],
+      );
+      expect(held.head!.seq, h.nextSeq + 1);
+      expect(held.isActive(dave.id), isFalse);
+      expect(held.head!.seq, greaterThan(forked.head!.seq));
+    });
+
+    test('a recover-start and a member write at the head have no winner, and '
+        'the owner\'s entry at that seq decides', () async {
+      final frank = await _Person.make('frank');
+      final h = await log.head();
+      final memberWrite = await at(
+        h.nextSeq,
+        h.nextPrev,
+        ChainKind.add,
+        bob.id,
+        ChainPayload.add(
+          deviceId: erin.id,
+          signPub: erin.signPub,
+          boxPub: erin.boxPub,
+        ),
+        bob.sign,
+      );
+      final kitStart = await at(
+        h.nextSeq,
+        h.nextPrev,
+        ChainKind.recoverStart,
+        kKitActor,
+        ChainPayload.recoverStart(
+          deviceId: frank.id,
+          signPub: frank.signPub,
+          boxPub: frank.boxPub,
+        ),
+        kit.sign,
+      );
+      final stalled = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [...log.raws, memberWrite, kitStart],
+      );
+      expect(stalled.forks.single.winner, isNull);
+      expect(stalled.head!.seq, h.nextSeq - 1);
+
+      final ownerWrite = await at(
+        h.nextSeq,
+        h.nextPrev,
+        ChainKind.add,
+        alice.id,
+        ChainPayload.add(
+          deviceId: frank.id,
+          signPub: frank.signPub,
+          boxPub: frank.boxPub,
+        ),
+        alice.sign,
+      );
+      final decided = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [...log.raws, memberWrite, kitStart, ownerWrite],
+      );
+      expect(decided.forks.single.winner, equals(ownerWrite));
+      expect(decided.head!.hash, await sha512(ownerWrite));
+      expect(decided.isActive(erin.id), isFalse);
+      expect(decided.isActive(frank.id), isTrue);
+    });
+  });
+
+  group('device ids the kit and an open recovery hold', () {
+    test('the recovery kit\'s own device id is not a device, in an add or a '
+        'recovery', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.add,
+          alice.id,
+          ChainPayload.add(
+            deviceId: kKitDevice,
+            signPub: erin.signPub,
+            boxPub: erin.boxPub,
+          ),
+          alice.sign,
+        ),
+        'add of the kit device id',
+      );
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.recoverStart,
+          kKitActor,
+          ChainPayload.recoverStart(
+            deviceId: kKitDevice,
+            signPub: erin.signPub,
+            boxPub: erin.boxPub,
+          ),
+          kit.sign,
+        ),
+        'recovery for the kit device id',
+      );
+    });
+
+    test('an add of the device whose recovery is open is refused', () async {
+      await log.add(
+        ChainKind.recoverStart,
+        kKitActor,
+        ChainPayload.recoverStart(
+          deviceId: erin.id,
+          signPub: erin.signPub,
+          boxPub: erin.boxPub,
+        ),
+        kit.sign,
+      );
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.add,
+          alice.id,
+          ChainPayload.add(
+            deviceId: erin.id,
+            signPub: erin.signPub,
+            boxPub: erin.boxPub,
+          ),
+          alice.sign,
+        ),
+        'add of the device being recovered',
+      );
+    });
+  });
+
   group('inviteLapsed', () {
     const window = Duration(minutes: 15);
     const added = 1000000;

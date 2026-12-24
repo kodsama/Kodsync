@@ -369,7 +369,9 @@ Types, with the payload each carries (`lp` fields, integers big-endian):
   The new key signs its position, so the signature cannot move to another entry. `fromSeq` is the
   first feed segment the new key signs. Feed segments from the
   superseded key at or after `fromSeq` are refused (`docs/modes.md`). The old key
-  signs the whole entry, including that signature.
+  signs the whole entry, including that signature. The device's segment that carries the rekey
+  must sit at a seq of at least `fromSeq - 1`, so `fromSeq` is at most one past it; a rekey no
+  accepted segment carries is not applied.
 - A rotate's commitment is `SHA-512(u32(epoch) || PK_epoch || auth_epoch)`, binding the epoch key and its auth. See [Wraps](#wraps-an-epoch-key-sealed-to-one-recipient).
   Its `prev` is the `chainHead` that tag binds to.
 - A recover-complete's countersign is a P1 by an active member over
@@ -761,7 +763,7 @@ blob    = P3(derive(secret, "welcome", [context], 32), keyId = SHA-512(context)[
 ### Collecting the welcome
 
 The welcome names the add entry (`chain.seq`, `chain.hash`), which is the chain head unless the
-add commuted with another add at its seq (modes.md, fork rule 5), and carries each epoch key with
+add commuted with another add at its seq (modes.md, fork rule 4), and carries each epoch key with
 its `auth`. The joiner reads the chain from genesis to that head, checks the hash, checks that the
 inviter was active there and that the add admitted its own keys, then checks each epoch against
 the chain's rotate entries.

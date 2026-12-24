@@ -2,8 +2,9 @@ import 'dart:typed_data';
 
 import 'chain.dart';
 import 'cms.dart' show wireVerifies;
+import 'codec.dart' show b64u;
 import 'config.dart';
-import 'crypto.dart' show kKemPubBytes, kSignPubBytes;
+import 'crypto.dart' show kKemPubBytes, kSignPubBytes, sha512;
 import 'members.dart' show isValidDeviceId;
 
 /// What a chain reader knows about the chain an entry would extend: the feed
@@ -57,6 +58,72 @@ abstract interface class ChainFacts {
   Uint8List? memberSignPub(String deviceId);
 }
 
+/// One device as a chain reader holds it, for the membership queries of
+/// [ChainMembership].
+abstract interface class ChainMemberRecord {
+  bool get active;
+  Uint8List get signPub;
+}
+
+/// The membership queries of [ChainFacts], written once over the devices a
+/// reader holds. The map keeps every device ever admitted, removed ones too.
+mixin ChainMembership implements ChainFacts {
+  Map<String, ChainMemberRecord> get devices;
+
+  @override
+  Iterable<String> get activeDeviceIds => [
+    for (final e in devices.entries)
+      if (e.value.active) e.key,
+  ];
+
+  @override
+  bool isActive(String deviceId) => devices[deviceId]?.active ?? false;
+
+  @override
+  bool isKnown(String deviceId) => devices.containsKey(deviceId);
+
+  @override
+  bool hasCaseVariant(String deviceId) {
+    final folded = deviceId.toLowerCase();
+    return devices.keys.any((id) => id.toLowerCase() == folded);
+  }
+
+  @override
+  Uint8List? memberSignPub(String deviceId) =>
+      isActive(deviceId) ? devices[deviceId]!.signPub : null;
+}
+
+/// The signature verdicts of one read's chain entries. A verdict depends on the
+/// entry and on the key that signed it, so each such pair is checked once,
+/// however many candidates or passes the read takes. [verifications] counts the
+/// checks made, which bounds the work a hostile folder can force on one read.
+class ChainVerdicts {
+  final Map<String, bool> _known = {};
+  int _verifications = 0;
+
+  /// Signature checks made so far in this read.
+  int get verifications => _verifications;
+
+  Future<bool> verifies({
+    required String app,
+    required String poolId,
+    required ChainEntry entry,
+    required Uint8List signPub,
+  }) async {
+    final key = '${b64u(await entry.hash())}.${b64u(await sha512(signPub))}';
+    final known = _known[key];
+    if (known != null) return known;
+    _verifications++;
+    final verdict = await entry.verify(
+      app: app,
+      poolId: poolId,
+      actorSignPub: signPub,
+    );
+    _known[key] = verdict;
+    return verdict;
+  }
+}
+
 /// Why [entry] may not extend the chain [facts] describes, or null when it may.
 /// [facts] is null before genesis. The caller has parsed [body] from [entry]
 /// and checked the entry's seq and prev. It applies the entry to its own state
@@ -68,42 +135,68 @@ Future<String?> refuseChainEntry({
   required ChainEntry entry,
   required ChainBody body,
   required ChainFacts? facts,
+  ChainVerdicts? verdicts,
 }) async {
-  final kind = entry.kind;
+  final checks = verdicts ?? ChainVerdicts();
   final badKey = _badKeySize(body);
   if (badKey != null) return badKey;
-  if (kind == ChainKind.genesis) {
+  if (entry.kind == ChainKind.genesis) {
     if (facts != null) return 'genesis after the chain began';
     if (entry.actor != body.deviceId) return 'genesis is signed by its creator';
-    return await _signedBy(app, poolId, entry, body.signPub!)
+    return await _signedBy(app, poolId, entry, body.signPub!, checks)
         ? null
         : 'chain entry signature does not verify';
   }
   if (facts == null) return 'the chain has no genesis yet';
   if (facts.deleted) return 'the pool is deleted';
+  final actorRefusal = _refuseActor(entry, facts);
+  if (actorRefusal != null) return actorRefusal;
+  final signer = entry.actor == kKitActor
+      ? facts.kitSignPub
+      : facts.memberSignPub(entry.actor);
+  if (signer == null) return 'the actor is not an active member';
+  if (!await _signedBy(app, poolId, entry, signer, checks)) {
+    return 'chain entry signature does not verify';
+  }
+  return _refuseRule(
+    app: app,
+    poolId: poolId,
+    entry: entry,
+    body: body,
+    facts: facts,
+  );
+}
 
-  // Only the kit starts and completes recoveries; members sign every other kind.
+/// Only the kit starts and completes recoveries; members sign every other kind.
+String? _refuseActor(ChainEntry entry, ChainFacts facts) {
   final kitActs = entry.actor == kKitActor;
   final isKitKind =
-      kind == ChainKind.recoverStart || kind == ChainKind.recoverComplete;
+      entry.kind == ChainKind.recoverStart ||
+      entry.kind == ChainKind.recoverComplete;
   if (isKitKind && !kitActs) {
     return 'only the recovery kit starts or completes recovery';
   }
   if (kitActs && !isKitKind) return 'the actor is not an active member';
-  final signer = kitActs ? facts.kitSignPub : facts.memberSignPub(entry.actor);
-  if (signer == null) return 'the actor is not an active member';
-  if (!await _signedBy(app, poolId, entry, signer)) {
-    return 'chain entry signature does not verify';
-  }
+  return null;
+}
 
-  switch (kind) {
+/// The rule for [entry]'s kind, once its actor and signature are settled.
+Future<String?> _refuseRule({
+  required String app,
+  required String poolId,
+  required ChainEntry entry,
+  required ChainBody body,
+  required ChainFacts facts,
+}) async {
+  switch (entry.kind) {
     case ChainKind.genesis:
       return null;
     case ChainKind.add:
       final id = body.deviceId!;
-      if (id == kKitActor) return 'the recovery kit is not a device';
-      if (!isValidDeviceId(id)) return 'not a device id';
+      final idRefusal = _refuseNewDevice(id);
+      if (idRefusal != null) return idRefusal;
       if (facts.isKnown(id)) return 'the device is already a member';
+      if (facts.pendingDevice == id) return 'a recovery of the device is open';
       if (facts.hasCaseVariant(id)) {
         return 'the device id collides with a member id';
       }
@@ -179,7 +272,8 @@ Future<String?> refuseChainEntry({
       return null;
     case ChainKind.recoverStart:
       final id = body.deviceId!;
-      if (!isValidDeviceId(id)) return 'not a device id';
+      final idRefusal = _refuseNewDevice(id);
+      if (idRefusal != null) return idRefusal;
       if (facts.pendingDevice != null) return 'a recovery is already open';
       if (facts.kitSpent) {
         return 'the kit is spent: replace it before recovering';
@@ -197,6 +291,14 @@ Future<String?> refuseChainEntry({
       }
       return null;
   }
+}
+
+/// Why [id] may not be a device the chain admits, or null. The kit's own
+/// device id is valid in form, so it is refused by name.
+String? _refuseNewDevice(String id) {
+  if (id == kKitDevice) return 'the recovery kit is not a device';
+  if (!isValidDeviceId(id)) return 'not a device id';
+  return null;
 }
 
 /// The rotation state after an entry of [kind] by [actor]. A remove or rekey
@@ -235,7 +337,9 @@ Future<bool> _signedBy(
   String poolId,
   ChainEntry entry,
   Uint8List signPub,
-) => entry.verify(app: app, poolId: poolId, actorSignPub: signPub);
+  ChainVerdicts verdicts,
+) =>
+    verdicts.verifies(app: app, poolId: poolId, entry: entry, signPub: signPub);
 
 /// A key of the wrong size would pass every check here and throw only in the
 /// rotation that seals to it, which then holds every member's writes.

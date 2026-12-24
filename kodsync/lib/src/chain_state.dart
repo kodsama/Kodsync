@@ -8,15 +8,17 @@ import 'feed_state.dart';
 /// One device as the verified chain names it. An inactive device keeps its
 /// last keys: a stale entry it signed still has to be refused by status, not
 /// by a missing key.
-class ChainDevice {
+class ChainDevice implements ChainMemberRecord {
   const ChainDevice({
     required this.signPub,
     required this.boxPub,
     required this.active,
   });
 
+  @override
   final Uint8List signPub;
   final Uint8List boxPub;
+  @override
   final bool active;
 }
 
@@ -34,10 +36,11 @@ class EpochBinding {
   final Uint8List chainHead;
 }
 
-/// The shortest wait a recovery may complete after its recover-start, read
-/// from a store route's clock or kept by the member who countersigns. Clients
-/// enforce it themselves, so a store with a shorter wait cannot complete a
-/// recovery early.
+/// The shortest wait a recovery may complete after its recover-start. A store
+/// route's clock is read against it (`folderRecoveryClock`), and members
+/// countersign only after it. The chain holds no time, so the wait is enforced
+/// on the route's clock: a route that controls its own file times can still
+/// shorten it (`docs/security.md`, "Recovery clocks").
 const Duration kRecoveryMinWait = Duration(hours: 72);
 
 /// A kit older than this is flagged in `PoolStatus.recoveryKitOld`. The kit is
@@ -65,7 +68,7 @@ class PendingRecovery {
 /// [evaluateChain] is the one place chain rules are applied, and this keeps
 /// what its view made of the entries. Membership, owner, kit keys and epoch
 /// bindings are read from here. Immutable.
-class ChainState implements ChainFacts {
+class ChainState with ChainMembership implements ChainFacts {
   ChainState._({
     required this.app,
     required this.poolId,
@@ -175,6 +178,7 @@ class ChainState implements ChainFacts {
       ? ChainHead(-1, ChainHead.zeroHash)
       : ChainHead(hashes.length - 1, hashes.last);
 
+  @override
   final Map<String, ChainDevice> devices;
   @override
   final String owner;
@@ -233,26 +237,6 @@ class ChainState implements ChainFacts {
 
   @override
   String? get pendingDevice => pending?.deviceId;
-
-  @override
-  bool isActive(String deviceId) => devices[deviceId]?.active ?? false;
-
-  @override
-  bool isKnown(String deviceId) => devices.containsKey(deviceId);
-
-  @override
-  bool hasCaseVariant(String deviceId) {
-    final folded = deviceId.toLowerCase();
-    return devices.keys.any((id) => id.toLowerCase() == folded);
-  }
-
-  @override
-  Uint8List? memberSignPub(String deviceId) =>
-      isActive(deviceId) ? devices[deviceId]!.signPub : null;
-
-  @override
-  Iterable<String> get activeDeviceIds =>
-      devices.entries.where((e) => e.value.active).map((e) => e.key);
 
   /// The verified state without its entries: the head this device holds and
   /// what the entries made of it. It is stored locally so a restart resumes

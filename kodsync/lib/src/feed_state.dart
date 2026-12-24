@@ -34,7 +34,7 @@ enum FeedRefusal {
 }
 
 /// One device as the chain describes it.
-class FeedMember {
+class FeedMember implements ChainMemberRecord {
   FeedMember({
     required this.id,
     required this.signPub,
@@ -44,8 +44,10 @@ class FeedMember {
   });
 
   final String id;
+  @override
   Uint8List signPub;
   Uint8List boxPub;
+  @override
   bool active = true;
 
   /// The chain seq of the add entry that admitted this device. Null for the
@@ -189,26 +191,33 @@ class ChainView {
 
   bool isActive(String deviceId) => members[deviceId]?.active ?? false;
 
-  static final ChainView empty = ChainView(
-    members: const {},
-    owner: null,
-    removedBy: const {},
-    head: null,
-    kitSignPub: null,
-    kitId: null,
-    kitPackage: null,
-    kitBoxPub: null,
-    kitWrapCommit: null,
+  /// The view of a read that verified no genesis. It is empty, but it still
+  /// lists the forks and refusals the read found: two genesis entries compete
+  /// with no winner, and the folder must show that.
+  ChainView.none({required this.forks, required this.refusedEntries})
+    : members = const {},
+      owner = null,
+      removedBy = const {},
+      head = null,
+      kitSignPub = null,
+      kitId = null,
+      kitPackage = null,
+      kitBoxPub = null,
+      kitWrapCommit = null,
+      epoch = 1,
+      rotations = const {},
+      rotationDue = false,
+      rotationDueBy = null,
+      pendingRecovery = null,
+      pendingRecoveryStart = null,
+      entryHashes = const {},
+      protocol = kProtocolMin,
+      deleted = false,
+      kitSpent = false;
+
+  static final ChainView empty = ChainView.none(
     forks: const [],
     refusedEntries: const [],
-    epoch: 1,
-    rotations: const {},
-    rotationDue: false,
-    rotationDueBy: null,
-    pendingRecovery: null,
-    pendingRecoveryStart: null,
-    entryHashes: const {},
-    protocol: kProtocolMin,
   );
 }
 
@@ -226,7 +235,7 @@ class ChainFork {
   final Uint8List? winner;
 }
 
-class _ChainState implements ChainFacts {
+class _ChainState with ChainMembership implements ChainFacts {
   _ChainState({
     required this.members,
     required this.owner,
@@ -276,24 +285,7 @@ class _ChainState implements ChainFacts {
   String? get pendingDevice => pending?.id;
 
   @override
-  Iterable<String> get activeDeviceIds =>
-      members.values.where((m) => m.active).map((m) => m.id);
-
-  @override
-  bool isActive(String deviceId) => members[deviceId]?.active ?? false;
-
-  @override
-  bool isKnown(String deviceId) => members.containsKey(deviceId);
-
-  @override
-  bool hasCaseVariant(String deviceId) {
-    final folded = deviceId.toLowerCase();
-    return members.keys.any((id) => id.toLowerCase() == folded);
-  }
-
-  @override
-  Uint8List? memberSignPub(String deviceId) =>
-      isActive(deviceId) ? members[deviceId]!.signPub : null;
+  Map<String, ChainMemberRecord> get devices => members;
 
   /// Applies [rotationDueAfter] for entry [e].
   void rotationAfter(ChainEntry e, {required bool othersActive}) {
@@ -345,6 +337,32 @@ class _Contender {
   final _ChainState after;
 }
 
+/// Candidates a read holds for one seq. A folder can plant more at a seq; the
+/// rest are not read, which can only stall the chain.
+const int kChainCandidatesPerSeq = 32;
+
+/// Entries one actor may put at one seq in a read. A member signs a few entries
+/// at one seq at most, so more are a flood and are not tried.
+const int kChainAttemptsPerActor = 4;
+
+/// The inputs of one chain evaluation: what it verifies against, the outside
+/// clocks, and the verdicts it shares with the other passes of the read.
+class _ChainReader {
+  const _ChainReader({
+    required this.app,
+    required this.poolId,
+    required this.verdicts,
+    this.recoveryElapsed,
+    this.recoveryContested,
+  });
+
+  final String app;
+  final String poolId;
+  final ChainVerdicts verdicts;
+  final RecoveryElapsed? recoveryElapsed;
+  final RecoveryContested? recoveryContested;
+}
+
 /// Builds the chain from every entry in [raw] that verifies and extends the
 /// chain. Entries are self-signed, so a segment's own signature does not
 /// matter here.
@@ -354,24 +372,27 @@ class _Contender {
 /// device can sign many entries and keep the one whose hash it likes. Only
 /// rotates by ordinary members tie-break by hash. When no entry wins, the
 /// chain stops at that head and the fork is recorded in [ChainView.forks].
+///
+/// A read holds at most [kChainCandidatesPerSeq] candidates per seq and tries
+/// at most [kChainAttemptsPerActor] entries per actor at each seq, so a folder
+/// that plants entries cannot force unbounded verification. Entries past those
+/// caps are never tried and never listed.
 Future<ChainView> evaluateChain({
   required String app,
   required String poolId,
   required Iterable<Uint8List> raw,
   RecoveryElapsed? recoveryElapsed,
-  Set<String> contestedStarts = const {},
+  RecoveryContested? recoveryContested,
+  ChainVerdicts? verdicts,
 }) async {
-  final candidates = <String, _Candidate>{};
-  for (final bytes in raw) {
-    final ChainEntry entry;
-    try {
-      entry = ChainEntry.parse(bytes);
-    } on FormatException {
-      continue;
-    }
-    final hash = await entry.hash();
-    candidates.putIfAbsent(b64u(hash), () => _Candidate(entry, hash));
-  }
+  final reader = _ChainReader(
+    app: app,
+    poolId: poolId,
+    verdicts: verdicts ?? ChainVerdicts(),
+    recoveryElapsed: recoveryElapsed,
+    recoveryContested: recoveryContested,
+  );
+  final bySeq = await _candidatesBySeq(raw);
   _ChainState? state;
   var headSeq = -1;
   var headHash = ChainHead.zeroHash;
@@ -380,18 +401,13 @@ Future<ChainView> evaluateChain({
   final hashes = <int, Uint8List>{};
   while (true) {
     final contenders = <_Contender>[];
-    for (final c in candidates.values) {
-      if (c.entry.seq != headSeq + 1 || !_same(c.entry.prev, headHash)) {
-        continue;
-      }
-      final after = await _apply(
-        state,
-        c.entry,
-        app,
-        poolId,
-        recoveryElapsed,
-        contestedStarts,
-      );
+    final attempts = <String, int>{};
+    for (final c in bySeq[headSeq + 1] ?? const <_Candidate>[]) {
+      if (!_same(c.entry.prev, headHash)) continue;
+      final tried = (attempts[c.entry.actor] ?? 0) + 1;
+      attempts[c.entry.actor] = tried;
+      if (tried > kChainAttemptsPerActor) continue;
+      final after = await _apply(state, c, reader);
       if (after != null) {
         contenders.add(_Contender(c, after));
       } else {
@@ -404,14 +420,7 @@ Future<ChainView> evaluateChain({
       chosen = contenders.single;
     } else {
       final winner =
-          await _commutedAdds(
-            contenders,
-            state,
-            app,
-            poolId,
-            recoveryElapsed,
-            contestedStarts,
-          ) ??
+          await _commutedAdds(contenders, state, reader) ??
           _forkWinner(contenders, state);
       forks.add(
         ChainFork(
@@ -429,7 +438,9 @@ Future<ChainView> evaluateChain({
     hashes[headSeq] = headHash;
   }
   final s = state;
-  if (s == null) return ChainView.empty;
+  if (s == null) {
+    return ChainView.none(forks: forks, refusedEntries: refusedEntries);
+  }
   return ChainView(
     members: s.members,
     owner: s.owner,
@@ -455,6 +466,28 @@ Future<ChainView> evaluateChain({
   );
 }
 
+/// The entries of [raw] that parse, by seq, each seq holding at most
+/// [kChainCandidatesPerSeq] distinct ones in the order the read saw them.
+Future<Map<int, List<_Candidate>>> _candidatesBySeq(
+  Iterable<Uint8List> raw,
+) async {
+  final seen = <String>{};
+  final bySeq = <int, List<_Candidate>>{};
+  for (final bytes in raw) {
+    final ChainEntry entry;
+    try {
+      entry = ChainEntry.parse(bytes);
+    } on FormatException {
+      continue;
+    }
+    final hash = await entry.hash();
+    if (!seen.add(b64u(hash))) continue;
+    final held = bySeq.putIfAbsent(entry.seq, () => []);
+    if (held.length < kChainCandidatesPerSeq) held.add(_Candidate(entry, hash));
+  }
+  return bySeq;
+}
+
 /// The head that adds by different members at one seq lead to, with every add
 /// applied, or null when they do not commute. Adds commute when each is an
 /// ordinary member's add, by a distinct actor, for a distinct device: each
@@ -465,10 +498,7 @@ Future<ChainView> evaluateChain({
 Future<_Contender?> _commutedAdds(
   List<_Contender> contenders,
   _ChainState? s,
-  String app,
-  String poolId,
-  RecoveryElapsed? recoveryElapsed,
-  Set<String> contestedStarts,
+  _ChainReader reader,
 ) async {
   if (s == null) return null;
   final actors = <String>{};
@@ -480,22 +510,13 @@ Future<_Contender?> _commutedAdds(
     }
     if (!actors.add(e.actor)) return null;
     final subject = ChainBody.parse(e.kind, e.payload).deviceId!;
-    if (!subjects.add(subject)) {
-      return null;
-    }
+    if (!subjects.add(subject)) return null;
   }
   final ordered = [...contenders]
     ..sort((a, b) => _compare(a.candidate.hash, b.candidate.hash));
   var after = ordered.first.after;
   for (final c in ordered.skip(1)) {
-    final next = await _apply(
-      after,
-      c.candidate.entry,
-      app,
-      poolId,
-      recoveryElapsed,
-      contestedStarts,
-    );
+    final next = await _apply(after, c.candidate, reader);
     if (next == null) return null;
     after = next;
   }
@@ -517,10 +538,12 @@ _Contender? _forkWinner(List<_Contender> contenders, _ChainState? s) {
 }
 
 /// Whether [a] wins over [b], in this order: an entry that removes the actor
-/// of the other wins; then the owner's entry; then the kit's entry; then, for
-/// two ordinary members, a rotate or a kit entry by hash. Any other ordinary
-/// pair has no winner, since a membership change must not depend on which
-/// hash is smaller.
+/// of the other wins; then the owner's entry; then, for two ordinary members'
+/// rotates, the smaller hash. Every other pair has no winner. A kit entry is
+/// not ranked against a member's: a recovery start that won would orphan every
+/// entry built on the member's, including a removal, and a member's entry that
+/// won would let a removed device undo a recovery. Such a fork stops the chain
+/// until the owner writes at that seq.
 bool? _beats(_Candidate a, _Candidate b, _ChainState s) {
   final ea = a.entry;
   final eb = b.entry;
@@ -530,12 +553,8 @@ bool? _beats(_Candidate a, _Candidate b, _ChainState s) {
   final bOwner = eb.actor == s.owner;
   if (aOwner != bOwner) return aOwner;
   if (aOwner) return null;
-  final aKit = ea.actor == kKitActor;
-  final bKit = eb.actor == kKitActor;
-  if (aKit != bKit) return aKit;
-  if (aKit) return null;
-  // Two members' rotates: the hash decides, so the chain never stalls. Kit
-  // entries are the owner's alone, so two of them never reach this point.
+  // Two members' rotates: the hash decides, so the chain never stalls. Only
+  // ordinary members rotate, so a kit entry is never one of the two.
   final bothRotate = ea.kind == ChainKind.rotate && eb.kind == ChainKind.rotate;
   if (!bothRotate) return null;
   return _compare(a.hash, b.hash) < 0;
@@ -544,16 +563,14 @@ bool? _beats(_Candidate a, _Candidate b, _ChainState s) {
 bool _removes(ChainEntry remove, String actor) =>
     ChainBody.parse(remove.kind, remove.payload).deviceId == actor;
 
-/// The state after [e], or null when [e] does not verify or breaks a rule.
+/// The state after [c], or null when it does not verify or breaks a rule.
 /// Only genesis applies to an empty state.
 Future<_ChainState?> _apply(
   _ChainState? s,
-  ChainEntry e,
-  String app,
-  String poolId,
-  RecoveryElapsed? recoveryElapsed,
-  Set<String> contestedStarts,
+  _Candidate c,
+  _ChainReader reader,
 ) async {
+  final e = c.entry;
   final ChainBody body;
   try {
     body = ChainBody.parse(e.kind, e.payload);
@@ -561,11 +578,12 @@ Future<_ChainState?> _apply(
     return null;
   }
   final refusal = await refuseChainEntry(
-    app: app,
-    poolId: poolId,
+    app: reader.app,
+    poolId: reader.poolId,
     entry: e,
     body: body,
     facts: s,
+    verdicts: reader.verdicts,
   );
   if (refusal != null) return null;
   if (e.kind == ChainKind.genesis) {
@@ -656,23 +674,15 @@ Future<_ChainState?> _apply(
         signPub: body.signPub!,
         boxPub: body.boxPub!,
       );
-      next.pendingStart = await e.hash();
+      next.pendingStart = c.hash;
     case ChainKind.recoverCancel:
       next.pending = null;
       next.pendingStart = null;
       next.kitSpent = true;
     case ChainKind.recoverComplete:
       final pending = next.pending!;
-      if (!await _recoveryWaited(
-        s,
-        pending.id,
-        next.pendingStart!,
-        body,
-        app,
-        poolId,
-        recoveryElapsed,
-        contestedStarts,
-      )) {
+      final start = next.pendingStart!;
+      if (!await _recoveryWaited(s, reader, pending, start, c, body)) {
         return null;
       }
       next.members[pending.id] = pending;
@@ -688,40 +698,44 @@ Future<_ChainState?> _apply(
   return next;
 }
 
-/// Whether the open recovery of [deviceId], started by the entry hashed
-/// [start], has waited long enough for the recover-complete [body]: on a
-/// store's clock, or on the countersign of an active member of [s].
+/// Whether the open recovery of [pending], started by the entry hashed [start],
+/// has waited long enough for the recover-complete [complete]: on a store's
+/// clock, or on the countersign of an active member of [s].
 Future<bool> _recoveryWaited(
   _ChainState s,
-  String deviceId,
+  _ChainReader reader,
+  FeedMember pending,
   Uint8List start,
+  _Candidate complete,
   ChainBody body,
-  String app,
-  String poolId,
-  RecoveryElapsed? recoveryElapsed,
-  Set<String> contestedStarts,
 ) async {
   final attester = body.attester!;
   if (attester.isEmpty) {
-    // Without a countersign, only an outside clock completes a start, and
-    // a pool with none (peers alone) has no such way. The store sets the
-    // file times, so its clock alone may complete a start only while no
-    // active member has written past it.
-    if (contestedStarts.contains(b64u(start))) return false;
-    return recoveryElapsed != null && await recoveryElapsed(start);
+    // Without a countersign, only an outside clock completes a start, and a
+    // pool with none (peers alone) has no such way. The store sets the file
+    // times, so its clock alone may complete a start only while no active
+    // member has written past it before this completion.
+    final contested = reader.recoveryContested;
+    if (contested != null &&
+        await contested(start, pending.id, complete.hash)) {
+      return false;
+    }
+    final elapsed = reader.recoveryElapsed;
+    return elapsed != null && await elapsed(start);
   }
   // A pool with a store route keeps the wait on its clock on top of the
   // countersign, which does not shorten it. Peers alone have no clock, so the
   // member's countersign, given only after its own wait, is the wait.
-  if (recoveryElapsed != null && !await recoveryElapsed(start)) return false;
+  final elapsed = reader.recoveryElapsed;
+  if (elapsed != null && !await elapsed(start)) return false;
   // The member must be active now, and it signs this recovery's start, not
   // another one.
   final member = s.members[attester];
   if (member == null || !member.active) return false;
   final message = await chainRecoverAttestMessage(
-    app: app,
-    poolId: poolId,
-    deviceId: deviceId,
+    app: reader.app,
+    poolId: reader.poolId,
+    deviceId: pending.id,
     startHash: start,
   );
   return wireVerifies(member.signPub, message, body.attestSig!);
@@ -822,6 +836,10 @@ class FeedView {
 /// because it sits in the folder: each segment is checked for its signer, its
 /// position in the device's feed and its cut, and the verified segments go to
 /// [archive].
+///
+/// The chain is evaluated once per pass. A pass repeats only when a rekey the
+/// chain took is backed by no accepted segment (see [_FeedRead.unbackedRekeys]),
+/// and then that rekey is left out of the next pass.
 Future<FeedView> readFeeds({
   required String app,
   required String poolId,
@@ -835,262 +853,452 @@ Future<FeedView> readFeeds({
   required SignatureCache signatures,
   Uint8List? genesis,
 }) async {
-  final verdicts = signatures;
-  var rejected = 0;
-  final refusals = <FolderRefusal>[...listingRefusals];
-  final parsed = <Segment>[];
-  for (final raw in segments) {
-    try {
-      final s = Segment.parse(raw);
-      if (s.app != app || s.poolId != poolId || !_entriesParse(s)) {
-        rejected++;
-        refusals.add(
-          FolderRefusal(
-            kind: FolderRefusalKind.malformed,
-            deviceId: s.deviceId,
-            seq: s.seq,
-          ),
-        );
-      } else {
-        parsed.add(s);
+  final read = _FeedRead(
+    app: app,
+    poolId: poolId,
+    archive: archive,
+    signatures: signatures,
+    recoveryElapsed: recoveryElapsed,
+    recoveryContested: recoveryContested,
+    changedSegments: changedSegments,
+    refusals: [...listingRefusals],
+  )..parse(segments);
+  final items = await read.chainItems(loose, genesis);
+  final excluded = <String, ({String actor, int seq})>{};
+  while (true) {
+    final live = [
+      for (final i in items)
+        if (!excluded.containsKey(i.key)) i,
+    ];
+    final chain = await read.evaluate(live);
+    final verified = await read.verify(chain);
+    final unbacked = await read.unbackedRekeys(live, chain, verified.accepted);
+    if (unbacked.isEmpty) {
+      return read.finish(chain, verified, excluded.values);
+    }
+    excluded.addAll(unbacked);
+  }
+}
+
+/// The checks one feed read makes, and the inputs they share.
+class _FeedRead {
+  _FeedRead({
+    required this.app,
+    required this.poolId,
+    required this.archive,
+    required this.signatures,
+    required this.recoveryElapsed,
+    required this.recoveryContested,
+    required this.changedSegments,
+    required this.refusals,
+  });
+
+  final String app;
+  final String poolId;
+  final FeedArchive archive;
+  final SignatureCache signatures;
+  final RecoveryElapsed? recoveryElapsed;
+  final RecoveryContested? recoveryContested;
+  final Map<String, List<int>> changedSegments;
+
+  /// Every chain entry signature this read checks, once each per signing key.
+  final ChainVerdicts verdicts = ChainVerdicts();
+
+  /// Segments that parse and belong to this pool, with well-formed entries.
+  final List<Segment> parsed = [];
+
+  /// Refusals already found: the listing's, then the parse's.
+  final List<FolderRefusal> refusals;
+
+  /// Segments that failed to parse or belong to another app or pool.
+  int parseRejected = 0;
+
+  void parse(Iterable<Uint8List> segments) {
+    for (final raw in segments) {
+      try {
+        final s = Segment.parse(raw);
+        if (s.app != app || s.poolId != poolId || !_entriesParse(s)) {
+          parseRejected++;
+          refusals.add(
+            FolderRefusal(
+              kind: FolderRefusalKind.malformed,
+              deviceId: s.deviceId,
+              seq: s.seq,
+            ),
+          );
+        } else {
+          parsed.add(s);
+        }
+      } on FormatException {
+        parseRejected++;
+        refusals.add(const FolderRefusal(kind: FolderRefusalKind.malformed));
       }
-    } on FormatException {
-      rejected++;
-      refusals.add(const FolderRefusal(kind: FolderRefusalKind.malformed));
     }
   }
-  final chainRaw = [
-    for (final raw in [
+
+  /// The chain entries this read may use: the loose recovery files, then every
+  /// chain entry of the parsed segments, whoever's segment carries it. A genesis
+  /// other than [genesis], the one this device already verified, is dropped.
+  Future<List<_ChainItem>> chainItems(
+    Iterable<Uint8List> loose,
+    Uint8List? genesis,
+  ) async {
+    final items = <_ChainItem>[];
+    final raws = [
       ...loose,
       for (final s in parsed)
         for (final e in s.entries)
           if (e.kind == FeedKind.chain) e.bytes,
-    ])
-      if (await _fromGenesis(raw, genesis)) raw,
-  ];
-  // Whether a member wrote past a start depends on who is active, which the
-  // chain decides. So the chain is built once with every completion the clock
-  // allows, to find the members, and again with the contested starts known.
-  final members = await evaluateChain(
+    ];
+    for (final raw in raws) {
+      if (!await _fromGenesis(raw, genesis)) continue;
+      items.add(_ChainItem(raw, b64u(await sha512(raw))));
+    }
+    return items;
+  }
+
+  /// The chain the [live] entries make. A folder read asks its store's clock
+  /// about each recovery completion as the chain applies it.
+  Future<ChainView> evaluate(List<_ChainItem> live) async => evaluateChain(
     app: app,
     poolId: poolId,
-    raw: chainRaw,
-    recoveryElapsed: (_) async => true,
-  );
-  final chain = await evaluateChain(
-    app: app,
-    poolId: poolId,
+    raw: [for (final i in live) i.raw],
     recoveryElapsed: recoveryElapsed,
-    // A store whose clock measures the wait also orders the writes on it, so
-    // [recoveryContested] says which starts a member wrote past. Without one,
-    // segments of different devices have no order, and any member segment
-    // contests a start no segment holds.
-    contestedStarts: recoveryContested == null
-        ? await _contestedStarts(chainRaw, parsed, members, verdicts)
-        : await _contestedByClock(chainRaw, recoveryContested),
-    raw: chainRaw,
+    recoveryContested: recoveryContested ?? await _segmentContest(live),
+    verdicts: verdicts,
   );
 
-  final refused = <String, FeedRefusal>{};
-  final byDevice = <String, Map<int, _Checked>>{};
-  for (final s in parsed) {
-    final member = chain.members[s.deviceId];
-    if (member == null) {
-      rejected++;
-      refusals.add(
-        FolderRefusal(
-          kind: FolderRefusalKind.forged,
-          deviceId: s.deviceId,
-          seq: s.seq,
-        ),
-      );
-      continue;
-    }
-    if (!await _signedByMember(s, member, verdicts)) {
-      rejected++;
-      refusals.add(
-        FolderRefusal(
-          kind: FolderRefusalKind.badSignature,
-          deviceId: s.deviceId,
-          seq: s.seq,
-        ),
-      );
-      continue;
-    }
-    final hash = await s.hash();
-    final feed = byDevice.putIfAbsent(s.deviceId, () => {});
-    final seen = feed[s.seq];
-    if (seen == null) {
-      feed[s.seq] = _Checked(s, hash);
-    } else if (!_same(seen.hash, hash)) {
-      refused[s.deviceId] = FeedRefusal.equivocation;
-      refusals.add(
-        FolderRefusal(
-          kind: FolderRefusalKind.equivocation,
-          deviceId: s.deviceId,
-          seq: s.seq,
-        ),
-      );
-    }
-  }
-  for (final e in changedSegments.entries) {
-    for (final seq in e.value) {
-      refusals.add(
-        FolderRefusal(
-          kind: FolderRefusalKind.changedSegment,
-          deviceId: e.key,
-          seq: seq,
-        ),
-      );
-    }
+  /// The contest of a read with no store clock: a start is contested when the
+  /// segments show a member wrote past it (see [_contestedStarts]). The members
+  /// pass runs only when the chain holds a recover-start to contest.
+  Future<RecoveryContested?> _segmentContest(List<_ChainItem> live) async {
+    final raws = [for (final i in live) i.raw];
+    if (!await _holdsStart(raws)) return null;
+    final members = await evaluateChain(
+      app: app,
+      poolId: poolId,
+      raw: raws,
+      recoveryElapsed: (_) async => true,
+      verdicts: verdicts,
+    );
+    final contested = await _contestedStarts(raws, parsed, members, signatures);
+    return (
+      Uint8List startHash,
+      String deviceId,
+      Uint8List completeHash,
+    ) async => contested.contains(b64u(startHash));
   }
 
-  // A member the archive has seen but the folder no longer holds is rolled
-  // back to nothing. Such a feed is never found in `byDevice`, so it is
-  // checked here.
-  for (final id in chain.members.keys) {
-    if (byDevice.containsKey(id) || refused.containsKey(id)) continue;
-    if (await archive.highestSeq(id) != null) {
-      refused[id] = FeedRefusal.rollback;
+  Future<bool> _holdsStart(List<Uint8List> raws) async {
+    for (final raw in raws) {
+      try {
+        if (ChainEntry.parse(raw).kind == ChainKind.recoverStart) return true;
+      } on FormatException {
+        continue;
+      }
     }
+    return false;
   }
 
-  final accepted = <String, Map<int, _Checked>>{};
-  for (final entry in byDevice.entries) {
-    final device = entry.key;
-    final feed = entry.value;
-    if (refused.containsKey(device)) continue;
-    final refusal = await _checkFeed(device, feed, archive);
-    if (refusal != null) {
-      refused[device] = refusal;
-      if (refusal != FeedRefusal.rollback) {
+  /// Judges every parsed segment against [chain]: its signer, its feed's shape
+  /// and the archive. Returns the feeds that are applied.
+  Future<_Verified> verify(ChainView chain) async {
+    final refusals = <FolderRefusal>[];
+    final refused = <String, FeedRefusal>{};
+    final byDevice = <String, Map<int, _Checked>>{};
+    var rejected = 0;
+    for (final s in parsed) {
+      final member = chain.members[s.deviceId];
+      if (member == null) {
+        rejected++;
         refusals.add(
           FolderRefusal(
-            kind: refusal == FeedRefusal.equivocation
-                ? FolderRefusalKind.equivocation
-                : FolderRefusalKind.broken,
-            deviceId: device,
+            kind: FolderRefusalKind.forged,
+            deviceId: s.deviceId,
+            seq: s.seq,
+          ),
+        );
+        continue;
+      }
+      if (!await _signedByMember(s, member, signatures)) {
+        rejected++;
+        refusals.add(
+          FolderRefusal(
+            kind: FolderRefusalKind.badSignature,
+            deviceId: s.deviceId,
+            seq: s.seq,
+          ),
+        );
+        continue;
+      }
+      final hash = await s.hash();
+      final feed = byDevice.putIfAbsent(s.deviceId, () => {});
+      final seen = feed[s.seq];
+      if (seen == null) {
+        feed[s.seq] = _Checked(s, hash);
+      } else if (!_same(seen.hash, hash)) {
+        refused[s.deviceId] = FeedRefusal.equivocation;
+        refusals.add(
+          FolderRefusal(
+            kind: FolderRefusalKind.equivocation,
+            deviceId: s.deviceId,
+            seq: s.seq,
           ),
         );
       }
-      continue;
     }
-    accepted[device] = feed;
-  }
-
-  // A cut counts only when the chain says the device was removed and the
-  // same actor that removed it signed the cut. A device's own cut is also
-  // its own removal, so the rule is the same for both.
-  final cuts = <String, int>{};
-  for (final feed in accepted.values) {
-    for (final c in feed.values) {
-      for (final e in c.segment.entries) {
-        if (e.kind != FeedKind.cut) continue;
-        final cut = RemovalCut.parse(e.bytes);
-        if (chain.removedBy[cut.deviceId] != c.segment.deviceId) continue;
-        final prior = cuts[cut.deviceId];
-        cuts[cut.deviceId] = prior == null || cut.seq < prior ? cut.seq : prior;
-      }
-    }
-  }
-
-  final byRecord = <String, Map<String, VersionNode>>{};
-  for (final entry in accepted.entries) {
-    final device = entry.key;
-    final active = chain.isActive(device);
-    final cut = cuts[device];
-    for (final c in entry.value.values) {
-      if (!active && (cut == null || c.segment.seq > cut)) continue;
-      for (final e in c.segment.entries) {
-        if (e.kind != FeedKind.record) continue;
-        final version = RecordVersion.parse(e.bytes);
-        final id = await version.id();
-        byRecord.putIfAbsent(version.recordId, () => {})[b64u(
-          id,
-        )] = VersionNode(
-          id: id,
-          version: version,
-          deviceId: device,
-          seq: c.segment.seq,
+    for (final e in changedSegments.entries) {
+      for (final seq in e.value) {
+        refusals.add(
+          FolderRefusal(
+            kind: FolderRefusalKind.changedSegment,
+            deviceId: e.key,
+            seq: seq,
+          ),
         );
       }
     }
-  }
 
-  for (final feed in accepted.values) {
-    for (final c in feed.values) {
-      await archive.store(c.segment.deviceId, c.segment.seq, c.segment.raw);
-    }
-  }
-
-  final heads = <String, List<VersionNode>>{};
-  for (final entry in byRecord.entries) {
-    final nodes = entry.value.values.toList();
-    final named = <String>{
-      for (final n in nodes)
-        for (final p in n.version.parents) b64u(p),
-    };
-    heads[entry.key] = [
-      for (final n in nodes)
-        if (!named.contains(b64u(n.id))) n,
-    ];
-  }
-  final seen = <String, int>{
-    for (final entry in accepted.entries)
-      entry.key: entry.value.keys.reduce(max),
-  };
-  // A vector is the member's own claim. A claim past the newest segment the
-  // folder holds names segments that do not exist, so it is ignored; the
-  // compactor then waits on that member instead of deleting unread history.
-  final seenBy = <String, Map<String, int>>{};
-  for (final entry in accepted.entries) {
-    final latest = entry.value.keys.toList()..sort((a, b) => b.compareTo(a));
-    for (final seq in latest) {
-      final vector = entry.value[seq]!.segment.entries.where(
-        (e) => e.kind == FeedKind.seen,
-      );
-      if (vector.isEmpty) continue;
-      final claimed = parseSeenVector(vector.single.bytes);
-      seenBy[entry.key] = {
-        for (final c in claimed.entries)
-          if (accepted[c.key] != null &&
-              c.value <= accepted[c.key]!.keys.reduce(max))
-            c.key: c.value,
-      };
-      break;
-    }
-  }
-  final chainAt = <int, ({String device, int seq})>{};
-  for (final feed in accepted.values) {
-    for (final c in feed.values) {
-      for (final e in c.segment.entries) {
-        if (e.kind != FeedKind.chain) continue;
-        final seq = ChainEntry.parse(e.bytes).seq;
-        chainAt[seq] = (device: c.segment.deviceId, seq: c.segment.seq);
+    // A member the archive has seen but the folder no longer holds is rolled
+    // back to nothing. Such a feed is never found in `byDevice`, so it is
+    // checked here.
+    for (final id in chain.members.keys) {
+      if (byDevice.containsKey(id) || refused.containsKey(id)) continue;
+      if (await archive.highestSeq(id) != null) {
+        refused[id] = FeedRefusal.rollback;
       }
     }
+
+    final accepted = <String, Map<int, _Checked>>{};
+    for (final entry in byDevice.entries) {
+      final device = entry.key;
+      final feed = entry.value;
+      if (refused.containsKey(device)) continue;
+      final refusal = await _checkFeed(device, feed, archive);
+      if (refusal != null) {
+        refused[device] = refusal;
+        if (refusal != FeedRefusal.rollback) {
+          refusals.add(
+            FolderRefusal(
+              kind: refusal == FeedRefusal.equivocation
+                  ? FolderRefusalKind.equivocation
+                  : FolderRefusalKind.broken,
+              deviceId: device,
+            ),
+          );
+        }
+        continue;
+      }
+      accepted[device] = feed;
+    }
+    return _Verified(
+      refused: refused,
+      refusals: refusals,
+      rejected: rejected,
+      accepted: accepted,
+    );
   }
-  return FeedView(
-    chain: chain,
-    refused: refused,
-    refusals: [
-      ...refusals,
-      for (final f in chain.forks)
-        FolderRefusal(kind: FolderRefusalKind.fork, seq: f.seq),
-      for (final r in chain.refusedEntries)
-        FolderRefusal(
-          kind: FolderRefusalKind.refusedChainEntry,
-          deviceId: r.actor,
-          seq: r.seq,
-        ),
-    ],
-    rejectedSegments: rejected,
-    heads: heads,
-    seen: seen,
-    seenBy: seenBy,
-    chainAt: chainAt,
-    changedSegments: changedSegments,
-  );
+
+  /// The rekeys [chain] took that no accepted segment backs. A rekey names the
+  /// first feed seq its new key signs, and the device carries it in its own
+  /// segment at a seq one below that at most, so a carrier at seq s backs a
+  /// rekey whose fromSeq is at most s + 1. A rekey no accepted segment carries
+  /// is unbacked: a folder that hides a feed cannot back its rekeys. Returns the
+  /// unbacked rekeys by key, with their actor and chain seq.
+  Future<Map<String, ({String actor, int seq})>> unbackedRekeys(
+    List<_ChainItem> live,
+    ChainView chain,
+    Map<String, Map<int, _Checked>> accepted,
+  ) async {
+    final reach = <String, int>{};
+    for (final feed in accepted.values) {
+      for (final c in feed.values) {
+        for (final e in c.segment.entries) {
+          // The segment's entries parsed when it was read (see _entriesParse).
+          if (e.kind != FeedKind.chain) continue;
+          final entry = ChainEntry.parse(e.bytes);
+          if (entry.kind != ChainKind.rekey) continue;
+          final key = b64u(await entry.hash());
+          reach[key] = max(reach[key] ?? -1, c.segment.seq + 1);
+        }
+      }
+    }
+    final unbacked = <String, ({String actor, int seq})>{};
+    for (final item in live) {
+      final ChainEntry entry;
+      try {
+        entry = ChainEntry.parse(item.raw);
+      } on FormatException {
+        continue;
+      }
+      // Only a rekey the chain took is judged; one it refused is not in it.
+      if (entry.kind != ChainKind.rekey ||
+          !chain.hasEntry(entry.seq, await entry.hash())) {
+        continue;
+      }
+      final fromSeq = ChainBody.parse(entry.kind, entry.payload).fromSeq!;
+      if ((reach[item.key] ?? -1) < fromSeq) {
+        unbacked[item.key] = (actor: entry.actor, seq: entry.seq);
+      }
+    }
+    return unbacked;
+  }
+
+  /// The view of a read whose checks are done: stores the applied segments in
+  /// the archive and derives what the feeds say. [rekeyRefusals] are the rekeys
+  /// left out for want of a backing segment.
+  Future<FeedView> finish(
+    ChainView chain,
+    _Verified v,
+    Iterable<({String actor, int seq})> rekeyRefusals,
+  ) async {
+    final accepted = v.accepted;
+    // A cut counts only when the chain says the device was removed and the
+    // same actor that removed it signed the cut. A device's own cut is also
+    // its own removal, so the rule is the same for both.
+    final cuts = <String, int>{};
+    for (final feed in accepted.values) {
+      for (final c in feed.values) {
+        for (final e in c.segment.entries) {
+          if (e.kind != FeedKind.cut) continue;
+          final cut = RemovalCut.parse(e.bytes);
+          if (chain.removedBy[cut.deviceId] != c.segment.deviceId) continue;
+          final prior = cuts[cut.deviceId];
+          cuts[cut.deviceId] = prior == null || cut.seq < prior
+              ? cut.seq
+              : prior;
+        }
+      }
+    }
+
+    final byRecord = <String, Map<String, VersionNode>>{};
+    for (final entry in accepted.entries) {
+      final device = entry.key;
+      final active = chain.isActive(device);
+      final cut = cuts[device];
+      for (final c in entry.value.values) {
+        if (!active && (cut == null || c.segment.seq > cut)) continue;
+        for (final e in c.segment.entries) {
+          if (e.kind != FeedKind.record) continue;
+          final version = RecordVersion.parse(e.bytes);
+          final id = await version.id();
+          byRecord.putIfAbsent(version.recordId, () => {})[b64u(
+            id,
+          )] = VersionNode(
+            id: id,
+            version: version,
+            deviceId: device,
+            seq: c.segment.seq,
+          );
+        }
+      }
+    }
+
+    for (final feed in accepted.values) {
+      for (final c in feed.values) {
+        await archive.store(c.segment.deviceId, c.segment.seq, c.segment.raw);
+      }
+    }
+
+    final heads = <String, List<VersionNode>>{};
+    for (final entry in byRecord.entries) {
+      final nodes = entry.value.values.toList();
+      final named = <String>{
+        for (final n in nodes)
+          for (final p in n.version.parents) b64u(p),
+      };
+      heads[entry.key] = [
+        for (final n in nodes)
+          if (!named.contains(b64u(n.id))) n,
+      ];
+    }
+    final seen = <String, int>{
+      for (final entry in accepted.entries)
+        entry.key: entry.value.keys.reduce(max),
+    };
+    // A vector is the member's own claim. A claim past the newest segment the
+    // folder holds names segments that do not exist, so it is ignored; the
+    // compactor then waits on that member instead of deleting unread history.
+    final seenBy = <String, Map<String, int>>{};
+    for (final entry in accepted.entries) {
+      final latest = entry.value.keys.toList()..sort((a, b) => b.compareTo(a));
+      for (final seq in latest) {
+        final vector = entry.value[seq]!.segment.entries.where(
+          (e) => e.kind == FeedKind.seen,
+        );
+        if (vector.isEmpty) continue;
+        final claimed = parseSeenVector(vector.single.bytes);
+        seenBy[entry.key] = {
+          for (final c in claimed.entries)
+            if (accepted[c.key] != null &&
+                c.value <= accepted[c.key]!.keys.reduce(max))
+              c.key: c.value,
+        };
+        break;
+      }
+    }
+    final chainAt = <int, ({String device, int seq})>{};
+    for (final feed in accepted.values) {
+      for (final c in feed.values) {
+        for (final e in c.segment.entries) {
+          if (e.kind != FeedKind.chain) continue;
+          final seq = ChainEntry.parse(e.bytes).seq;
+          chainAt[seq] = (device: c.segment.deviceId, seq: c.segment.seq);
+        }
+      }
+    }
+    return FeedView(
+      chain: chain,
+      refused: v.refused,
+      refusals: [
+        ...refusals,
+        ...v.refusals,
+        for (final r in rekeyRefusals)
+          FolderRefusal(
+            kind: FolderRefusalKind.refusedChainEntry,
+            deviceId: r.actor,
+            seq: r.seq,
+          ),
+        for (final f in chain.forks)
+          FolderRefusal(kind: FolderRefusalKind.fork, seq: f.seq),
+        for (final r in chain.refusedEntries)
+          FolderRefusal(
+            kind: FolderRefusalKind.refusedChainEntry,
+            deviceId: r.actor,
+            seq: r.seq,
+          ),
+      ],
+      rejectedSegments: parseRejected + v.rejected,
+      heads: heads,
+      seen: seen,
+      seenBy: seenBy,
+      chainAt: chainAt,
+      changedSegments: changedSegments,
+    );
+  }
+}
+
+/// A chain entry a read may use, with its key: the b64u of its SHA-512.
+class _ChainItem {
+  const _ChainItem(this.raw, this.key);
+
+  final Uint8List raw;
+  final String key;
+}
+
+/// The feeds one [_FeedRead.verify] applies, and what it refused on the way.
+class _Verified {
+  const _Verified({
+    required this.refused,
+    required this.refusals,
+    required this.rejected,
+    required this.accepted,
+  });
+
+  final Map<String, FeedRefusal> refused;
+  final List<FolderRefusal> refusals;
+  final int rejected;
+  final Map<String, Map<int, _Checked>> accepted;
 }
 
 /// The b64u hashes of the recover-start entries that an active member has
@@ -1148,34 +1356,14 @@ Future<Set<String>> _contestedStarts(
   return contested;
 }
 
-/// The b64u hashes of the recover-start entries [contested] says a member
-/// wrote past.
-Future<Set<String>> _contestedByClock(
-  List<Uint8List> chainRaw,
-  RecoveryContested contested,
-) async {
-  final out = <String>{};
-  for (final raw in chainRaw) {
-    final ChainEntry entry;
-    try {
-      entry = ChainEntry.parse(raw);
-    } on FormatException {
-      continue;
-    }
-    if (entry.kind != ChainKind.recoverStart) continue;
-    final hash = await entry.hash();
-    final device = ChainBody.parse(entry.kind, entry.payload).deviceId!;
-    if (await contested(hash, device)) out.add(b64u(hash));
-  }
-  return out;
-}
-
 /// Whether a member wrote past the recover-start entry with hash [startHash]
-/// before the recovery of [deviceId] completed, by the clock of the store the
-/// feeds are on.
+/// before the recover-complete entry with hash [completeHash] of [deviceId]
+/// was made, by the clock of the store the feeds are on. Asked only about a
+/// completion the chain applies, so the store's time read is the chain's.
 typedef RecoveryContested = Future<bool> Function(
   Uint8List startHash,
   String deviceId,
+  Uint8List completeHash,
 );
 
 /// Whether a recovery opened by the recover-start entry with hash [startHash]

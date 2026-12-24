@@ -83,29 +83,39 @@ A reader builds the chain from the entries it can verify, whichever segment carr
   head (a fork), the winner is picked from their actors and kinds, never from their hashes:
   1. An entry that removes the actor of the other entry wins.
   2. Otherwise the owner's entry wins over a member's.
-  3. Otherwise the kit's entry wins over a member's.
-  4. Otherwise, two ordinary members' rotates tie-break by the smaller SHA-512. A member's kit
-     entry is refused outright, so kit entries never fork.
-  5. Otherwise, adds by different members, each for a different new device, commute. Every one is
+  3. Otherwise, two ordinary members' rotates tie-break by the smaller SHA-512. A member's kit
+     entry (kind 5) is refused outright, so only the owner makes one.
+  4. Otherwise, adds by different members, each for a different new device, commute. Every one is
      applied, in ascending SHA-512 order, each on the state the others left: its actor must still
      be active and its device still new. The smallest hash is the head that the next entry names.
      Each device reads the same head from the same entries, so the order is not a choice anyone
      makes. An add that fails in that order is not admitted, and the fork stops as in the rule below.
 
-  Any other pair of ordinary entries has no winner, because a membership or ownership change must
-  not depend on hash order. Two adds by one member at one seq stay a fork, so a member cannot admit
-  two devices under one head.
+  Any other pair has no winner. Two adds by one member at one seq stay a fork, so a member cannot
+  admit two devices under one head. A recover-start or recover-complete of the kit against a
+  member's entry at the same seq has no winner either. The kit does not outrank a member: a kit
+  entry that won would orphan every entry built on the member's, including a removal, so a recovery
+  could undo an owner's removal for any device that had not read past that seq. A member does not
+  outrank the kit either: a member's entry that won would let a removed device undo a recovery and
+  its own removal. The cost is a stall: the chain stops at that seq until the owner writes there,
+  and the kit holder retries after that write.
 
-  Rule 4 is the only place a hash decides a fork, and it is grindable: the member picks its new key,
+  Rule 3 is the only place a hash decides a fork, and it is grindable: the member picks its new key,
   so it can retry until its entry hashes smaller. The tie-break therefore chooses which member's
   rotate the pool follows. It cannot change membership or ownership.
 
   The loser is ignored. When no entry wins and the adds do not commute, the chain stops at that head
-  until a member signs a decisive entry at the same seq; the owner's entry always decides. Every fork
-  is listed in `ChainView.forks` with all the competing entries and the winner, or none. A commuting
-  pair is listed too, with the head as its winner. An app must show them.
+  until an entry that wins at that seq is written: the owner's, or a removal of one entry's actor.
+  Every fork is listed in `ChainView.forks` with all the competing entries and the winner, or none.
+  A commuting pair is listed too, with the head as its winner. An app must show them. A fork among
+  the genesis entries of an unpinned read is listed the same way, with an empty view.
 
-  Hash order is not a defence against grinding, only a tie-break for rule 4. A removed device can
+  A read is bounded. It holds at most 32 candidates for a seq, and tries at most 4 entries from one
+  actor at a seq. Its signature checks run once per entry and signing key. An entry past those caps
+  is neither verified nor listed, so a folder that plants entries can stall the chain but cannot make
+  the read check without bound or pick an entry that does not verify.
+
+  Hash order is not a defence against grinding, only a tie-break for rule 3. A removed device can
   sign any number of entries at the removal's seq, and none of them beats the removal, since rule 1
   applies whatever their hashes are. Its only remaining choice is a rotate that lands before its
   removal, which the rule above allows.
@@ -134,6 +144,11 @@ covers seqs below `fromSeq`, the new key covers seqs from it. A segment counts o
 whose era covers its seq. A stolen superseded key that writes at or after the rekey point is
 refused, and so is a later rekey that moves `fromSeq` back. Segments carry no key field: the
 signature selects the era, so the format of a segment is unchanged.
+
+A rekey is backed by the segment that carries it: a segment of the device at seq `s` backs a rekey whose
+`fromSeq` is at most `s + 1`, which is where the device's own writer puts it. A rekey that no accepted
+segment carries is not in the chain, so a route that hides the feed cannot back a key, and a rekey that
+names a seq beyond its carrier is refused and reported as a refused chain entry.
 
 Removal cut. A removed device keeps writing its own segments until the other devices know it is
 gone, so its later segments must be ignored from a cut point. The cut is recorded in a removal cut
@@ -607,9 +622,11 @@ at the next seq, that carries what still matters:
 A snapshot holds at most 1024 entries. A device whose live state needs more refuses to compact and keeps
 its feed; splitting one snapshot over several is not built.
 
-After the snapshot, the device deletes its segments at or below the lowest seq that every other active
-member has verified in its feed, read from each member's latest seen entry. A member with no seen entry,
-or one that verified less, blocks every deletion. A member that has written no segment is skipped: it has
+When no member blocks it, the device writes the snapshot and deletes its segments at or below the lowest seq
+that every other active member has verified in its feed, read from each member's latest seen entry. The
+deletion never passes the newest seq this device's own feed verified in the read, and it removes what the
+folder still holds, so each run starts where the last one stopped. A member with no seen entry, or one
+that verified less, blocks every deletion, and then no snapshot is written either. A member that has written no segment is skipped: it has
 read nothing, and it reads the snapshot when its first segment arrives. Status lists such a member as
 silent (`PoolStatus.silentMembers`), so the owner can remove a device that will never write. A seen entry
 counts only for a device whose segments the route holds, and only up to that device's newest one: a claim
@@ -753,9 +770,10 @@ Large files: a file becomes sealed 4 MiB chunks plus a reference record, on ever
   route and no store route has no clock, so its recovery needs a member.
 - Concurrent membership changes with no owner or removal among them stop the chain at that seq, except rotates
   (the smaller hash wins) and adds of different devices by different members (all applied); see the fork rules
-  above. The owner's next entry at that seq resolves it: the owner's entry beats every member's entry at the same
-  seq, so the chain moves on and the members' entries are dropped. A member cannot resolve it, and a device that
-  is not the owner, and is offline, can leave such a fork open until the owner returns.
+  above. The owner's next entry at that seq resolves it: the owner's entry beats every other entry at the same
+  seq, so the chain moves on and the others are dropped. A member cannot resolve it, and a device that is not
+  the owner, and is offline, can leave such a fork open until the owner returns. A recovery start that races a
+  member's entry at the same seq stalls the chain the same way, until the owner writes at that seq.
 - Rollback is detected only against a device's own archive. A device that joins after a rollback sees the route's
   version, and so cannot tell a rollback from a quiet route.
 - A device that joins after compaction starts each feed at its first segment present. It cannot tell a compacted

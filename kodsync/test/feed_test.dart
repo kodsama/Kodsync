@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:kodsync/kodsync.dart' show FolderRefusalKind;
 import 'package:kodsync/src/adapter.dart';
 import 'package:kodsync/src/chain.dart';
+import 'package:kodsync/src/chain_rules.dart' show ChainVerdicts;
 import 'package:kodsync/src/codec.dart';
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/errors.dart';
@@ -1329,7 +1330,9 @@ void main() {
       expect(view.head!.hash, removeHash);
       expect(view.isActive(_bob), isFalse);
       expect(view.forks.single.winner, equals(removeBob));
-      expect(view.forks.single.entries, hasLength(grinds.length + 1));
+      // A read tries at most kChainAttemptsPerActor entries per actor at a seq,
+      // so only that many of Bob's grinds are listed beside the removal.
+      expect(view.forks.single.entries, hasLength(kChainAttemptsPerActor + 1));
     });
 
     test(
@@ -1425,6 +1428,243 @@ void main() {
         expect(view.members.containsKey('EVEAAAAAAAAAAAAAAAAAAA'), isFalse);
       },
     );
+  });
+
+  group('hostile reads', () {
+    test('two genesis entries with no pinned genesis are listed as a fork, '
+        'and the view is empty', () async {
+      Future<Uint8List> genesisBy(String id, SignKey signer) async {
+        final chain = _Chain();
+        return chain.add(
+          kind: ChainKind.genesis,
+          actor: id,
+          signer: signer,
+          payload: ChainPayload.genesis(
+            kitPackage: Uint8List(366),
+            kitWrapCommit: Uint8List(64),
+            deviceId: id,
+            signPub: signer.publicKey,
+            boxPub: Uint8List(kKemPubBytes),
+            kitSignPub: Uint8List(kSignPubBytes),
+            kitId: Uint8List(32),
+            kitBoxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+      }
+
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: const [],
+        loose: [
+          await genesisBy(_owner, w.owner),
+          await genesisBy(_carol, w.carol),
+        ],
+        archive: MemoryFeedArchive(),
+      );
+      expect(view.chain.head, isNull);
+      expect(view.chain.members, isEmpty);
+      expect(view.chain.forks.single.seq, 0);
+      expect(view.chain.forks.single.winner, isNull);
+      expect(
+        view.refusals.where((r) => r.kind == FolderRefusalKind.fork).single.seq,
+        0,
+      );
+    });
+
+    test('a folder that plants bad-signature entries at the head costs a '
+        'bounded number of checks, and the real entry still applies', () async {
+      final chain = _Chain();
+      final genesis = await chain.add(
+        kind: ChainKind.genesis,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.genesis(
+          kitPackage: Uint8List(366),
+          kitWrapCommit: Uint8List(64),
+          deviceId: _owner,
+          signPub: w.owner.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+          kitSignPub: Uint8List(kSignPubBytes),
+          kitId: Uint8List(32),
+          kitBoxPub: Uint8List(kKemPubBytes),
+        ),
+      );
+      final addBob = await chain.add(
+        kind: ChainKind.add,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.add(
+          deviceId: _bob,
+          signPub: w.bob.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+        ),
+      );
+      final addCarol = await chain.add(
+        kind: ChainKind.add,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.add(
+          deviceId: _carol,
+          signPub: w.carol.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+        ),
+      );
+      final head = chain.head;
+      final real = await buildChainEntry(
+        app: _app,
+        poolId: _pool,
+        seq: 3,
+        prev: head,
+        kind: ChainKind.add,
+        actor: _owner,
+        payload: ChainPayload.add(
+          deviceId: 'DAVEAAAAAAAAAAAAAAAAAA',
+          signPub: Uint8List(kSignPubBytes),
+          boxPub: Uint8List(kKemPubBytes),
+        ),
+        signer: w.owner,
+        random: _rnd,
+      );
+      final forger = _key(9);
+      final bogus = [
+        for (var i = 0; i < 500; i++)
+          await buildChainEntry(
+            app: _app,
+            poolId: _pool,
+            seq: 3,
+            prev: head,
+            kind: ChainKind.add,
+            actor: _bob,
+            payload: ChainPayload.add(
+              deviceId: 'bogus-$i',
+              signPub: Uint8List(kSignPubBytes),
+              boxPub: Uint8List(kKemPubBytes),
+            ),
+            signer: forger,
+            random: _rnd,
+          ),
+      ];
+      final verdicts = ChainVerdicts();
+      final view = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [genesis, addBob, addCarol, real, ...bogus],
+        verdicts: verdicts,
+      );
+      expect(view.head!.hash, await sha512(real));
+      // Three genesis-and-adds verify once each, the real entry once, and at
+      // most kChainAttemptsPerActor of Bob's 500 forgeries.
+      expect(
+        verdicts.verifications,
+        lessThanOrEqualTo(3 + 1 + kChainAttemptsPerActor),
+      );
+    });
+
+    group('a rekey must be backed by the segment that carries it', () {
+      // Owner segment 0 holds genesis and Bob's add. Bob's segment 0 carries
+      // his rekey, so the rekey's fromSeq may be at most 1.
+      Future<({Uint8List ownerSeg, Uint8List bobSeg, SignKey next})> rekeyed(
+        int fromSeq,
+      ) async {
+        final chain = _Chain();
+        final genesis = await chain.add(
+          kind: ChainKind.genesis,
+          actor: _owner,
+          signer: w.owner,
+          payload: ChainPayload.genesis(
+            kitPackage: Uint8List(366),
+            kitWrapCommit: Uint8List(64),
+            deviceId: _owner,
+            signPub: w.owner.publicKey,
+            boxPub: Uint8List(kKemPubBytes),
+            kitSignPub: Uint8List(kSignPubBytes),
+            kitId: Uint8List(32),
+            kitBoxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+        final addBob = await chain.add(
+          kind: ChainKind.add,
+          actor: _owner,
+          signer: w.owner,
+          payload: ChainPayload.add(
+            deviceId: _bob,
+            signPub: w.bob.publicKey,
+            boxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+        final next = _key(0x51);
+        final payload = await ChainPayload.rekey(
+          app: _app,
+          poolId: _pool,
+          seq: chain.seq,
+          prev: chain.head,
+          actor: _bob,
+          newSigner: next,
+          signPub: next.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+          fromSeq: fromSeq,
+          random: _rnd,
+        );
+        final rekey = await chain.add(
+          kind: ChainKind.rekey,
+          actor: _bob,
+          signer: w.bob,
+          payload: payload,
+        );
+        return (
+          ownerSeg: await _segment(
+            device: _owner,
+            signer: w.owner,
+            seq: 0,
+            prev: _zeros(64),
+            entries: [_chainEntry(genesis), _chainEntry(addBob)],
+          ),
+          bobSeg: await _segment(
+            device: _bob,
+            signer: w.bob,
+            seq: 0,
+            prev: _zeros(64),
+            entries: [_chainEntry(rekey)],
+          ),
+          next: next,
+        );
+      }
+
+      Future<FeedView> read(
+        ({Uint8List ownerSeg, Uint8List bobSeg, SignKey next}) r,
+      ) => readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [r.ownerSeg, r.bobSeg],
+        archive: MemoryFeedArchive(),
+      );
+
+      test('a new key that starts at the segment after its carrier is '
+          'applied', () async {
+        final r = await rekeyed(1);
+        final view = await read(r);
+        expect(view.chain.members[_bob]!.signPub, r.next.publicKey);
+      });
+
+      test('a new key that starts beyond its carrier is refused, and the '
+          'old key stays', () async {
+        final r = await rekeyed(1 << 40);
+        final view = await read(r);
+        expect(view.chain.members[_bob]!.signPub, w.bob.publicKey);
+        expect(
+          view.refusals.any(
+            (f) =>
+                f.kind == FolderRefusalKind.refusedChainEntry &&
+                f.deviceId == _bob &&
+                f.seq == 2,
+          ),
+          isTrue,
+        );
+      });
+    });
   });
 
   group('merge', () {
