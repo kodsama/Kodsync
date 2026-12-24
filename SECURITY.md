@@ -40,17 +40,23 @@ signature (FIPS 204). The release workflow checks the signature against the publ
 it publishes, and fails if the key does not match, so no unsigned release goes out.
 
 `RELEASE_SIGNING_KEY` is a secret of the `release` environment, not a repository secret. The
-environment requires a reviewer's approval before the signing job runs, and it accepts only
-`v*` tags. Only the signing job reads the secret. Before anything is built or signed, the
-workflow checks that the tagged commit is on `main`. It runs CI on the tag and publishes only
-when that run passes on the tagged commit.
+environment requires a reviewer's approval before the release job runs, and it accepts only
+`v*` tags. Only the Sign step of that job has the secret in its environment. No other step of
+the job, and no other job, has it. Before anything is built or signed, the workflow checks that
+the tagged commit is on `main`. It runs CI on the tag and publishes only when that run passes on
+the tagged commit.
 
-The OpenSSL that signs is built in its own job, and so are the image and SBOM. None of those
-jobs holds the key or the write token. The signing job checks the OpenSSL archive against the
-hash its build job reported, and checks the public key against the fingerprint below. Those
-checks catch a change made between the jobs, not a build job that was itself compromised.
-Each release also carries a build provenance attestation for the image archive, the SBOM and
-`SHA512SUMS`, which `gh attestation verify` checks.
+The image, the SBOM and the OpenSSL that signs are built in jobs that hold neither the key nor
+the write token. Those jobs run the tagged code's build steps and the third-party build tools.
+The OpenSSL is built from the source whose SHA-256 is pinned in `.github/actions/openssl`, on
+GitHub's runner image. The release job checks each file against `SHA512SUMS`, and the OpenSSL
+archive against the hash its build job reported. Those checks catch a change between the jobs.
+They do not show how the build was done: a compromised build job could report a matching hash.
+The signature shows that the key was used on `SHA512SUMS`. It does not show that the files came
+from the tagged code. The gate and CI on the tag are what tie the files to it. The public key is
+checked against the fingerprint below. Each release also carries a build provenance attestation
+for the image archive, the SBOM and `SHA512SUMS`, which `gh attestation verify` checks; it names
+the workflow run that built them.
 
 The maintainer makes the key pair once, with OpenSSL 3.5 or later. Check with
 `openssl version`. macOS's own `openssl` is too old; use Homebrew's `openssl@4`.

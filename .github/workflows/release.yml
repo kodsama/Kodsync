@@ -6,8 +6,10 @@ name: Release
 # RELEASE_SIGNING_KEY secret in the `release` environment; SECURITY.md, "Release
 # signing", says how to set it.
 # The gate job refuses a tag that is not on main, then runs CI on the tag, and the
-# release needs both to pass. Third-party build tools run in the build and openssl
-# jobs, which hold no secret, so neither the key nor the write token reaches them.
+# release needs both to pass. The build and openssl jobs hold no secret and no write
+# token, and they run the third-party build tools and the OpenSSL build. The release
+# job runs none of that code: it checks the files' hashes, unpacks the OpenSSL archive
+# and runs that OpenSSL only in the signing step, the one step that has the key.
 
 on:
   push:
@@ -119,8 +121,10 @@ jobs:
           retention-days: 1
 
   openssl:
-    # Builds the OpenSSL that signs, in a job that holds no secret. The release job
-    # gets the build as a file and checks its hash, so no build step runs where the key is.
+    # Builds the OpenSSL that signs, in a job that holds no secret, so the build's code
+    # never runs on the runner that holds the key. The hash in the output is computed here
+    # and read back by the release job, so the release job's check covers transit between
+    # the jobs only; it says nothing about how this job built the archive.
     needs: gate
     runs-on: ubuntu-latest
     permissions:
@@ -151,8 +155,8 @@ jobs:
 
   release:
     needs: [gate, build, openssl]
-    # Holds the signing key. Its secret is readable only here, after the reviewer approves,
-    # and only for a v* tag.
+    # Holds the signing key in one step's environment only, the Sign step. The secret is
+    # readable only here, after the reviewer approves, and only for a v* tag.
     environment: release
     runs-on: ubuntu-latest
     env:
@@ -173,12 +177,16 @@ jobs:
           name: release
           path: ${{ runner.temp }}/release
       - name: Check the build
+        # The copies here match the build job's SHA512SUMS. That is a transit check: the
+        # signature covers the list as the build job wrote it, not a rebuild of the files.
         run: (cd "$RUNNER_TEMP/release" && sha512sum --check --quiet SHA512SUMS)
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: openssl
           path: ${{ runner.temp }}/openssl
       - name: Unpack OpenSSL
+        # Runs no program from the archive. The key is not in this step's environment, and
+        # the first program from the archive runs in the Sign step.
         env:
           EXPECTED_SHA256: ${{ needs.openssl.outputs.sha256 }}
         run: |
@@ -188,7 +196,6 @@ jobs:
           printf '%s  %s\n' "$EXPECTED_SHA256" "$tarball" | sha256sum --check --quiet
           tar --extract --gzip --file "$tarball" --directory "$RUNNER_TEMP"
           prefix="$RUNNER_TEMP/openssl-4.1.1"
-          LD_LIBRARY_PATH="$prefix/lib" "$prefix/bin/openssl" version | grep --quiet '^OpenSSL 4\.1\.'
           echo "KODSYNC_OPENSSL_DIR=$prefix/lib" >> "$GITHUB_ENV"
           echo "OPENSSL_BIN=$prefix/bin/openssl" >> "$GITHUB_ENV"
       - name: Check the public key
@@ -200,7 +207,9 @@ jobs:
           git show origin/main:.github/release-signing.pub.pem > "$public_key"
           printf '%s  %s\n' "$RELEASE_KEY_SHA256" "$public_key" | sha256sum --check --quiet
       - name: Sign the checksums
-        # Runs before publishing, so a missing or wrong key stops the release.
+        # Runs before publishing, so a missing or wrong key stops the release. This is the only
+        # step whose environment holds the key. The OpenSSL it runs is the archive from the
+        # openssl job, trusted only as far as that job's build and the hash it reported.
         # The private key goes to openssl through a file descriptor, never to disk.
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -212,6 +221,7 @@ jobs:
             exit 1
           fi
           export LD_LIBRARY_PATH="$KODSYNC_OPENSSL_DIR"
+          "$OPENSSL_BIN" version | grep --quiet '^OpenSSL 4\.1\.'
           sums="$RUNNER_TEMP/release/SHA512SUMS"
           "$OPENSSL_BIN" pkeyutl -sign -inkey <(printf '%s\n' "$RELEASE_SIGNING_KEY") \
             -rawin -in "$sums" -out "$sums.sig"
