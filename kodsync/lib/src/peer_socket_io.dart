@@ -183,9 +183,9 @@ Future<PeerListener> listenPeer(String? host, int port) async {
     return PeerListener._(
       await ServerSocket.bind(InternetAddress.anyIPv6, port),
     );
-    // The IPv6 bind fails when IPv6 is off here or the port is taken. The IPv4
-    // bind then runs, and for a taken port it fails the same way. No test
-    // reaches this: test hosts have IPv6 and bind a free port.
+    // Unreachable: test hosts have IPv6 and bind a free port. The IPv6 bind
+    // fails when IPv6 is off here or the port is taken; the IPv4 bind then
+    // runs, and for a taken port it fails the same way.
     // coverage:ignore-start
   } on SocketException {
     return PeerListener._(
