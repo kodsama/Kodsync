@@ -202,7 +202,25 @@ void main() {
       // The session drops before the welcome arrives: the device is admitted
       // in the chain but holds no keys, and its own join gives up.
       await b.sync.cancelOffer(offer);
-      await a.sync.admitDevice(approval).then((_) {}, onError: (_) {});
+      Object? dropped;
+      try {
+        await a.sync.admitDevice(approval);
+      } on Object catch (e) {
+        dropped = e;
+      }
+      expect(dropped, isNotNull, reason: 'the welcome could not be sent');
+      // A retry cannot reach the device either, and says so rather than
+      // returning as if the welcome had gone out.
+      await expectLater(
+        a.sync.admitDevice(approval),
+        throwsA(
+          isA<KodsyncException>().having(
+            (e) => e.message,
+            'message',
+            contains('no longer connected'),
+          ),
+        ),
+      );
 
       await pairDevices(a, b);
       expect(b.sync.pool!.poolId, a.sync.pool!.poolId);

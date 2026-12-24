@@ -108,6 +108,8 @@ the release pipeline.
 - Retrying `acceptWelcome` no longer leaves the pool it just joined.
 - A device whose welcome was lost after its admission joins by offering again; it is welcomed at
   the chain head with no second admission.
+  Retrying `admitDevice` after its peer session dropped throws instead of returning as if the
+  welcome had gone out.
 - The joining device waits for its admission until the invite window ends, not about 8 seconds.
 - A failed `createPool` leaves no pool behind, so a retry works.
 - `leavePool` and `forgetPool` wipe before they forget; a failed wipe finishes on the next sync.

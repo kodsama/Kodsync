@@ -742,7 +742,15 @@ extension _PeerOffers on Kodsync {
   Future<void> _servePeerSnapshot(OfferPreview preview) async {
     final offerId = preview.keys.offerId;
     final offer = _peerSessions.remove(offerId);
-    if (offer == null) return;
+    if (offer == null) {
+      if (_droppedPeerOffers.contains(offerId)) {
+        throw const KodsyncException(
+          'The new device is no longer connected to this offer. Make a new '
+          'offer on it: it is welcomed again, with no second admission.',
+        );
+      }
+      return;
+    }
     final session = offer.session;
     final store = _requireFolder.store;
     try {
@@ -770,6 +778,9 @@ extension _PeerOffers on Kodsync {
       }
       await session.send(Uint8List.fromList([_tagOfferEnd]));
       await _rememberEndpoints(preview.deviceId, [offer.endpoint]);
+    } on Object {
+      _droppedPeerOffers.add(offerId);
+      rethrow;
     } finally {
       await session.close();
     }

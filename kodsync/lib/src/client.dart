@@ -383,6 +383,11 @@ class Kodsync {
   >
   _peerSessions = {};
 
+  /// Direct offers whose session dropped before the welcome was fully sent.
+  /// The new device is admitted but holds no keys, so a retry of admitDevice
+  /// says so instead of returning as if the welcome had gone out.
+  final Set<String> _droppedPeerOffers = {};
+
   /// Wipes the unconfirmed kit entropy and forgets it. Called once the kit is
   /// confirmed or the pool is left, so the words cannot be recovered from
   /// memory afterwards.
