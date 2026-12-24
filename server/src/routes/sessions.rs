@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use sqlx::AnyConnection;
 
 use crate::auth::{consume_challenge, issue_session, new_challenge, verify_signature};
-use crate::chain::{self, Payload};
+use crate::chain;
 use crate::db::{Scope, begin_write};
 use crate::error::ApiError;
 use crate::json::Body;
@@ -137,34 +137,22 @@ pub async fn create_feed_pool(
     }
     ensure_pool_free(&mut *state.db.acquire().await?, &body.pool_id).await?;
     let raw = crate::wire::decode_b64u("chain", &body.chain)?;
-    let (_, payload) = chain::genesis(&body.app, &body.pool_id, &raw)?;
-    let ((kit_id, kit_package), creator, kit_sign, kit_box) = match payload {
-        Payload::Genesis {
-            device_id,
-            sign_pub,
-            box_pub,
-            kit_sign_pub,
-            kit_box_pub,
-            kit_id,
-            kit_package,
-            ..
-        } => (
-            (kit_id, kit_package),
-            crate::wire::Device {
-                id: device_id,
-                sign_pub,
-                box_pub,
-                platform: String::new(),
-                client: String::new(),
-                library: String::new(),
-                protocol_min: protocol,
-                protocol_max: protocol,
-            },
-            kit_sign_pub,
-            kit_box_pub,
-        ),
-        _ => return Err(chain::payload_mismatch()),
+    let (_, genesis) = chain::genesis(&body.app, &body.pool_id, &raw)?;
+    let creator = crate::wire::Device {
+        id: genesis.device_id,
+        sign_pub: genesis.sign_pub,
+        box_pub: genesis.box_pub,
+        platform: String::new(),
+        client: String::new(),
+        library: String::new(),
+        protocol_min: protocol,
+        protocol_max: protocol,
     };
+    let ((kit_id, kit_package), kit_sign, kit_box) = (
+        (genesis.kit_id, genesis.kit_package),
+        genesis.kit_sign_pub,
+        genesis.kit_box_pub,
+    );
     let today = crate::day(now);
     let entries = body
         .entries

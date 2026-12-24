@@ -582,6 +582,14 @@ pub mod fixtures;
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_oid_arc_past_two_to_the_53rd_is_refused_and_the_arc_before_it_is_not() {
+        let seven = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f];
+        assert_eq!(check_primitive(TAG_OID, &seven), Some(()));
+        let eight = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f];
+        assert_eq!(check_primitive(TAG_OID, &eight), None);
+    }
+
     fn key(seed: u8) -> SignKey {
         SignKey::from_seed(&[seed; 32])
     }

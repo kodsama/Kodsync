@@ -41,6 +41,7 @@ test-support = []
 [dev-dependencies]
 kodsync-server = { path = ".", features = ["test-support"] }
 http-body-util = "0.1.5"
+libc = "0.2.191"
 ml-kem = "0.3.4"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["test-util"] }

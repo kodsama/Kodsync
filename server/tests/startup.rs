@@ -204,6 +204,26 @@ fn pool_creation_is_reported_closed_by_default() {
     assert!(log.contains("\"closed\""), "log: {log}");
 }
 
+#[test]
+fn open_pool_creation_is_reported_open() {
+    let dir = TempDir::new().expect("temp dir");
+    let running = serve(&dir, "127.0.0.1", &[("KODSYNC_OPEN_POOL_CREATION", "true")]);
+    let log = stop(running);
+
+    assert!(log.contains("\"open\""), "log: {log}");
+}
+
+/// A proxy header that a client may set is trusted only behind a proxy, so a
+/// public address with it on is warned about at start.
+#[test]
+fn a_trusted_proxy_on_a_public_address_is_warned_about() {
+    let dir = TempDir::new().expect("temp dir");
+    let running = serve(&dir, "0.0.0.0", &[("KODSYNC_TRUST_PROXY", "true")]);
+    let log = stop(running);
+
+    assert!(log.contains("trusted proxy"), "log: {log}");
+}
+
 /// `KODSYNC_ADMIN_ADDR` opens a listener of its own, and the log names it.
 #[test]
 fn an_admin_address_opens_its_own_listener() {

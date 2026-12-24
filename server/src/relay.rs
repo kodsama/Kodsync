@@ -229,3 +229,38 @@ where
     }
     let _ = to.close().await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_poisoned_by_a_panic_does_not_stop_pairing() {
+        let relay = Arc::new(Relay::new(1));
+        let poisoner = relay.clone();
+        let panicked = std::thread::spawn(move || {
+            let _held = poisoner.open.lock().unwrap();
+            panic!("a request panicked while it held the relay lock");
+        })
+        .join();
+        assert!(panicked.is_err());
+        let (_listening, _handoff, _slot) = relay.listen("token", "203.0.113.1").expect("listen");
+        assert!(relay.claim("token", "203.0.113.2").is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_frame_the_peer_refuses_ends_the_copy_before_the_next_frame_is_read() {
+        let mut from = futures_util::stream::iter(vec![
+            Ok::<Message, axum::Error>(Message::Binary(vec![1; 4].into())),
+            Ok(Message::Binary(vec![2; 4].into())),
+        ]);
+        let refusing = futures_util::sink::unfold((), |(), _: Message| async {
+            Err::<(), _>(std::io::Error::other("the peer closed"))
+        });
+        copy(&mut from, Box::pin(refusing), Arc::new(AtomicU64::new(0))).await;
+        match from.next().await {
+            Some(Ok(Message::Binary(bytes))) => assert_eq!(bytes.as_ref(), [2; 4]),
+            other => panic!("the second frame was read past a refused one: {other:?}"),
+        }
+    }
+}

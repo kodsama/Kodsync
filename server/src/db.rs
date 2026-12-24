@@ -57,9 +57,6 @@ pub enum Scope<'a> {
     /// Changes the presences posted under one rendezvous topic. The topic keys
     /// its own lock, as a pool does, so posts to different topics never wait.
     Topic(&'a str),
-    /// Changes an offer that a pool admits, and that pool's devices. Server
-    /// first, then the pool, the same order every writer takes them in.
-    ServerAndPool(&'a str),
     /// Changes rows that no other write's check depends on, such as deleting
     /// expired rows. Each statement stays atomic without a lock.
     Rows,
@@ -134,10 +131,6 @@ pub async fn begin_write(
             match scope {
                 Scope::Server => locks.push(SERVER_LOCK),
                 Scope::Pool(id) | Scope::Topic(id) => locks.push(pool_lock(id)),
-                Scope::ServerAndPool(id) => {
-                    locks.push(SERVER_LOCK);
-                    locks.push(pool_lock(id));
-                }
                 Scope::Rows => {}
             }
             for key in locks {

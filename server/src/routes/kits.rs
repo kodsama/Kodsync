@@ -42,27 +42,22 @@ pub async fn replace(
         .bind(pool_id)
         .execute(&mut *conn)
         .await?;
-    let inserted =
-        sqlx::query("INSERT INTO kit_packages (pool_id, kit_id, package) VALUES ($1, $2, $3)")
-            .bind(pool_id)
-            .bind(kit_id)
-            .bind(package)
-            .execute(&mut *conn)
-            .await;
     // Postgres does not serialize two pools' kit writes, so another pool can
-    // take the id between the check above and this insert. The unique index
-    // then refuses it, which is the same answer as the check.
-    inserted.map(|_| ()).map_err(|err| {
-        if is_unique_violation(&err) {
-            kit_in_use()
-        } else {
-            err.into()
-        }
-    })
-}
-
-fn is_unique_violation(err: &sqlx::Error) -> bool {
-    matches!(err, sqlx::Error::Database(db) if db.is_unique_violation())
+    // take the id between the check above and this insert. The conflict clause
+    // then leaves that pool's row and inserts nothing, the same answer as the check.
+    let inserted = sqlx::query(
+        "INSERT INTO kit_packages (pool_id, kit_id, package) VALUES ($1, $2, $3)
+         ON CONFLICT (kit_id) DO NOTHING",
+    )
+    .bind(pool_id)
+    .bind(kit_id)
+    .bind(package)
+    .execute(&mut *conn)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(kit_in_use());
+    }
+    Ok(())
 }
 
 fn kit_in_use() -> ApiError {

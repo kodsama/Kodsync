@@ -258,3 +258,20 @@ impl AppState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_good_probe_answers_the_next_second_without_asking_the_database() {
+        let db = crate::db::open("sqlite::memory:").await.unwrap();
+        let health = DbHealth::default();
+        health.check(&db).await.unwrap();
+        db.close().await;
+        health
+            .check(&db)
+            .await
+            .expect("a probe within the second is answered from the last good one");
+    }
+}

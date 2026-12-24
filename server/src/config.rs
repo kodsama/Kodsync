@@ -392,6 +392,41 @@ fn parse_entitlement_keys(list: &str) -> Result<HashMap<String, SignPub>, Config
     Ok(keys)
 }
 
+const SQLITE_PUBLIC: &str =
+    "SQLite serves a public address; run KODSYNC_DATABASE_URL=postgres:// for public deployments";
+const RATE_LIMITS_OFF: &str =
+    "rate limits are OFF (KODSYNC_RATE_LIMITS=off); never run this in production";
+
+/// Logs the settings the server starts with, then a warning for each setting
+/// that is unsafe on a public address or in production.
+pub fn log_settings(config: &Config) {
+    let mut gated: Vec<&str> = config.entitlement_keys.keys().map(String::as_str).collect();
+    gated.sort_unstable();
+    // Each field is a local. The settings event is kept on one line, which
+    // rustfmt would otherwise split: coverage does not count the split-off message.
+    let admin = config.admin_token_hash.is_some();
+    let pool_creation = if !gated.is_empty() {
+        format!("gated: {}", gated.join(","))
+    } else if config.open_pool_creation {
+        "open".to_owned()
+    } else {
+        "closed".to_owned()
+    };
+    let (docs, trust_proxy, peers) = (config.api_docs, config.trust_proxy, config.peers);
+    let max_pools = config.max_pools;
+    #[rustfmt::skip]
+    tracing::info!(admin, docs, trust_proxy, peers, pool_creation, max_pools, "settings");
+    if config.backend() == Backend::Sqlite && !config.binds_loopback() {
+        tracing::warn!(addr = %config.addr, "{SQLITE_PUBLIC}");
+    }
+    if let Some(message) = trust_proxy_warning(config) {
+        tracing::warn!("{message}");
+    }
+    if !config.rate_limits {
+        tracing::warn!("{RATE_LIMITS_OFF}");
+    }
+}
+
 /// `X-Forwarded-For` names the client only behind a proxy that overwrites it.
 /// Without one, a client sends a new value per request and escapes every
 /// per-address limit. A loopback bind means the proxy is on this host.
@@ -483,6 +518,44 @@ mod tests {
                 .contains("KODSYNC_DATABASE_URL_FILE cannot be read"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_database_url_file_that_is_not_utf8_refuses_to_start() {
+        let err = Config::from_lookup(
+            |name| (name == "KODSYNC_DATABASE_URL_FILE").then(|| "/run/secrets/url".to_owned()),
+            |_| Ok(vec![0xff, 0xfe, b'p']),
+        )
+        .err()
+        .expect("a file that is not UTF-8 is accepted");
+        let message = err.to_string();
+        assert!(message.contains("KODSYNC_DATABASE_URL_FILE"), "{message}");
+        assert!(message.contains("not UTF-8"), "{message}");
+    }
+
+    #[test]
+    fn a_flag_set_to_false_is_off_and_zero_is_off_too() {
+        let set = |value: &'static str| {
+            load(&[("KODSYNC_TRUST_PROXY", value)], "")
+                .expect("a boolean flag is accepted")
+                .trust_proxy
+        };
+        assert!(set("true"));
+        assert!(!set("false"));
+        assert!(!set("0"));
+    }
+
+    #[test]
+    fn an_admin_token_file_that_is_not_utf8_refuses_to_start() {
+        let err = Config::from_lookup(
+            |name| (name == "KODSYNC_ADMIN_TOKEN_FILE").then(|| "/run/secrets/admin".to_owned()),
+            |_| Ok(vec![0xff, 0xfe, b'a']),
+        )
+        .err()
+        .expect("an admin token file that is not UTF-8 is accepted");
+        let message = err.to_string();
+        assert!(message.contains("KODSYNC_ADMIN_TOKEN_FILE"), "{message}");
+        assert!(message.contains("not UTF-8"), "{message}");
     }
 
     #[test]
@@ -636,12 +709,12 @@ mod tests {
 
     #[test]
     fn an_unreadable_config_file_error_names_its_path() {
-        let Err(err) = Config::from_lookup(
+        let err = Config::from_lookup(
             |name| (name == "KODSYNC_ADMIN_TOKEN_FILE").then(|| "/secrets/admin".to_owned()),
             |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
-        ) else {
-            panic!("the unreadable file is accepted");
-        };
+        )
+        .err()
+        .expect("the unreadable file is accepted");
         let message = err.to_string();
         assert!(message.contains("KODSYNC_ADMIN_TOKEN_FILE"), "{message}");
         assert!(message.contains("/secrets/admin"), "{message}");

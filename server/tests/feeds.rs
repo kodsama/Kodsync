@@ -215,6 +215,45 @@ async fn a_path_outside_the_pool_rules_is_refused() {
     h.list_files(&pool.id, token, "nope")
         .await
         .expect_error(400, "invalid_request");
+    let too_long = format!("blobs/{}", "a".repeat(512));
+    h.put_file(&pool.id, token, &too_long, vec![1])
+        .await
+        .expect_error(400, "invalid_request");
+}
+
+/// A body whose length nobody declared is read up to the limit, and the route
+/// refuses it there. Nothing is stored.
+#[tokio::test]
+async fn an_undeclared_pool_file_past_eight_mebibytes_is_refused_and_not_stored() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let chunks =
+        (0..9).map(|_| Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![0u8; 1 << 20])));
+    let request = axum::http::Request::put(format!("/v1/pools/{}/files/blobs/big", pool.id))
+        .header("authorization", format!("Bearer {}", pool.token))
+        .body(axum::body::Body::from_stream(futures_util::stream::iter(
+            chunks,
+        )))
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(h.app.clone(), request)
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let body = serde_json::from_slice(&bytes).unwrap_or_default();
+    Reply {
+        status,
+        headers,
+        body,
+    }
+    .expect_error(413, "file_too_large");
+    h.get_file(&pool.id, &pool.token, "blobs/big")
+        .await
+        .expect(404);
 }
 
 #[tokio::test]

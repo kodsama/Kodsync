@@ -148,6 +148,25 @@ impl SignKey {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_full_key_cache_is_emptied_and_the_key_that_filled_it_is_still_answered() {
+        // Decoding real keys to fill the cache would take far longer than the check.
+        let filler = SignPub::from_bytes(&SignKey::from_seed(&[1; SEED_BYTES]).public()).unwrap();
+        {
+            let mut cache = KEY_CACHE.lock().unwrap();
+            cache.clear();
+            for i in 0..KEY_CACHE_MAX {
+                let mut id = [0u8; 64];
+                id[..8].copy_from_slice(&(i as u64).to_be_bytes());
+                cache.insert(id, filler.clone());
+            }
+        }
+        let public = SignKey::from_seed(&[2; SEED_BYTES]).public();
+        let answered = SignPub::cached(&public).expect("a key of the right length");
+        assert_eq!(answered.raw(), public.as_slice());
+        assert!(KEY_CACHE.lock().unwrap().len() < KEY_CACHE_MAX);
+    }
+
+    #[test]
     fn a_cached_key_is_the_same_key_and_other_lengths_are_refused() {
         let key = SignKey::from_seed(&[7; SEED_BYTES]);
         let public = key.public();

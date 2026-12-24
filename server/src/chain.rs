@@ -155,20 +155,61 @@ pub fn push_lp(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// The payload of a genesis entry. Only a genesis creates a pool, so it has its
+/// own type: no other entry reads it, and no caller has to refuse it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Genesis {
+    pub device_id: String,
+    pub sign_pub: Vec<u8>,
+    pub box_pub: Vec<u8>,
+    pub kit_sign_pub: Vec<u8>,
+    pub kit_id: Vec<u8>,
+    pub kit_package: Vec<u8>,
+    pub kit_box_pub: Vec<u8>,
+    pub kit_wrap_commit: Vec<u8>,
+}
+
+impl Genesis {
+    pub fn parse(bytes: &[u8]) -> Result<Self, &'static str> {
+        let mut r = Reader::new(bytes, "entry is too short");
+        let device_id = device_id(&mut r)?;
+        let sign_pub = r.lp()?.to_vec();
+        let box_pub = r.lp()?.to_vec();
+        let kit_sign_pub = r.lp()?.to_vec();
+        let (kit_id, kit_package) = kit_fields(&mut r)?;
+        let kit_box_pub = r.lp()?.to_vec();
+        let kit_wrap_commit = wrap_commit(&mut r)?;
+        if !r.done() {
+            return Err("trailing bytes in the payload");
+        }
+        let genesis = Self {
+            device_id,
+            sign_pub,
+            box_pub,
+            kit_sign_pub,
+            kit_id,
+            kit_package,
+            kit_box_pub,
+            kit_wrap_commit,
+        };
+        if !genesis.keys_ok() {
+            return Err("a key in the payload has the wrong length");
+        }
+        Ok(genesis)
+    }
+
+    fn keys_ok(&self) -> bool {
+        SignPub::from_bytes(&self.sign_pub).is_some()
+            && box_pub_ok(&self.box_pub)
+            && SignPub::from_bytes(&self.kit_sign_pub).is_some()
+            && box_pub_ok(&self.kit_box_pub)
+    }
+}
+
 /// Payload layouts, one per kind. Parsing reads exactly the fields a kind has
-/// and refuses trailing bytes.
+/// and refuses trailing bytes. A genesis payload is read by `Genesis::parse`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Payload {
-    Genesis {
-        device_id: String,
-        sign_pub: Vec<u8>,
-        box_pub: Vec<u8>,
-        kit_sign_pub: Vec<u8>,
-        kit_id: Vec<u8>,
-        kit_package: Vec<u8>,
-        kit_box_pub: Vec<u8>,
-        kit_wrap_commit: Vec<u8>,
-    },
     Add {
         device_id: String,
         sign_pub: Vec<u8>,
@@ -240,25 +281,7 @@ impl Payload {
     pub fn parse(kind: Kind, bytes: &[u8]) -> Result<Self, &'static str> {
         let mut r = Reader::new(bytes, "entry is too short");
         let payload = match kind {
-            Kind::Genesis => {
-                let device_id = device_id(&mut r)?;
-                let sign_pub = r.lp()?.to_vec();
-                let box_pub = r.lp()?.to_vec();
-                let kit_sign_pub = r.lp()?.to_vec();
-                let (kit_id, kit_package) = kit_fields(&mut r)?;
-                let kit_box_pub = r.lp()?.to_vec();
-                let kit_wrap_commit = wrap_commit(&mut r)?;
-                Self::Genesis {
-                    device_id,
-                    sign_pub,
-                    box_pub,
-                    kit_sign_pub,
-                    kit_id,
-                    kit_package,
-                    kit_box_pub,
-                    kit_wrap_commit,
-                }
-            }
+            Kind::Genesis => return Err("a genesis payload is read by Genesis::parse"),
             Kind::Add => Self::Add {
                 device_id: device_id(&mut r)?,
                 sign_pub: r.lp()?.to_vec(),
@@ -314,13 +337,6 @@ fn keys_ok(payload: &Payload) -> bool {
     let sign = |k: &[u8]| SignPub::from_bytes(k).is_some();
     let both = |s: &[u8], b: &[u8]| sign(s) && box_pub_ok(b);
     match payload {
-        Payload::Genesis {
-            sign_pub,
-            box_pub,
-            kit_sign_pub,
-            kit_box_pub,
-            ..
-        } => both(sign_pub, box_pub) && sign(kit_sign_pub) && box_pub_ok(kit_box_pub),
         Payload::Add {
             sign_pub, box_pub, ..
         }
@@ -340,24 +356,16 @@ fn keys_ok(payload: &Payload) -> bool {
 /// The genesis entry of a new feed pool, checked against the key it carries:
 /// it must be a genesis, signed by the device it names. Its payload is returned
 /// so the caller can register the pool's members and kit.
-pub fn genesis(app: &str, pool_id: &str, raw: &[u8]) -> Result<(Entry, Payload), ApiError> {
+pub fn genesis(app: &str, pool_id: &str, raw: &[u8]) -> Result<(Entry, Genesis), ApiError> {
     let entry = Entry::parse(raw).map_err(invalid_entry)?;
     if entry.kind != Kind::Genesis {
         return Err(invalid_entry("The entry is not a genesis entry."));
     }
-    let payload = payload_of(&entry)?;
-    let Payload::Genesis {
-        ref device_id,
-        ref sign_pub,
-        ..
-    } = payload
-    else {
-        return Err(payload_mismatch());
-    };
-    if entry.actor != *device_id || !verify_entry(&entry, app, pool_id, sign_pub) {
+    let genesis = Genesis::parse(&entry.payload).map_err(invalid_entry)?;
+    if entry.actor != genesis.device_id || !verify_entry(&entry, app, pool_id, &genesis.sign_pub) {
         return Err(ApiError::signature_invalid());
     }
-    Ok((entry, payload))
+    Ok((entry, genesis))
 }
 
 pub fn invalid_entry(message: &'static str) -> ApiError {
@@ -370,15 +378,6 @@ pub fn not_permitted() -> ApiError {
         "not_permitted",
         "This device may not make this change.",
     )
-}
-
-/// The payload of an entry, as its kind lays it out.
-pub fn payload_of(entry: &Entry) -> Result<Payload, ApiError> {
-    Payload::parse(entry.kind, &entry.payload).map_err(invalid_entry)
-}
-
-pub fn payload_mismatch() -> ApiError {
-    invalid_entry("The entry does not describe this request.")
 }
 
 /// The `410 device_removed` that refuses a removed device. It carries the entry
@@ -494,6 +493,43 @@ mod tests {
         assert_eq!(
             Payload::parse(Kind::Kit, &bad_commit).err(),
             Some("kit wrap commitment")
+        );
+        let mut short_package = Vec::new();
+        for field in [
+            &[1u8; 8][..],
+            &id,
+            &[4u8; KIT_PACKAGE_BYTES - 1],
+            &[2u8; 4],
+            &commit,
+        ] {
+            push_lp(&mut short_package, field).unwrap();
+        }
+        assert_eq!(
+            Payload::parse(Kind::Kit, &short_package).err(),
+            Some("kit package is not the fixed length")
+        );
+        let mut genesis = Vec::new();
+        for field in [
+            DEV.as_bytes(),
+            &[1u8; 8][..],
+            &[2u8; 8][..],
+            &[6u8; 8][..],
+            &id[..],
+            &package[..],
+            &[7u8; 8][..],
+            &commit[..],
+        ] {
+            push_lp(&mut genesis, field).unwrap();
+        }
+        assert_eq!(
+            Genesis::parse(&genesis).err(),
+            Some("a key in the payload has the wrong length"),
+            "every field was read before the keys were checked"
+        );
+        genesis.push(0);
+        assert_eq!(
+            Genesis::parse(&genesis).err(),
+            Some("trailing bytes in the payload")
         );
         let mut remove = Vec::new();
         push_lp(&mut remove, DEV.as_bytes()).unwrap();

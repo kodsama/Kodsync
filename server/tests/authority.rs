@@ -537,6 +537,20 @@ async fn a_member_cannot_delete_every_feed_at_once() {
         .expect(204);
 }
 
+/// Only the owner deletes a pool. A member with a live session and its own
+/// proof is refused, and the pool and its files survive.
+#[tokio::test]
+async fn a_member_cannot_delete_the_pool() {
+    let h = Harness::new().await;
+    let (pool, bob, bob_token, _carol) = pool_with_members(&h).await;
+    h.delete_pool(&pool.id, &bob_token, &bob)
+        .await
+        .expect_error(403, "not_permitted");
+    h.list_files(&pool.id, &pool.token, "feeds")
+        .await
+        .expect(200);
+}
+
 #[tokio::test]
 async fn a_chain_entry_naming_a_malformed_device_id_admits_nothing() {
     let h = Harness::new().await;

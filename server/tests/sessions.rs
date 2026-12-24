@@ -343,6 +343,26 @@ async fn tokens_are_checked_for_existence_expiry_and_pool() {
     .expect_error(401, "token_invalid");
 }
 
+/// Only an active device acts. Its session row can outlive a status change
+/// made in the store, and that token must stop working at once.
+#[tokio::test]
+async fn a_token_of_a_device_that_is_no_longer_active_is_stale() {
+    let h = Harness::new().await;
+    let a = h.create_pool("notes").await;
+    sqlx::query("UPDATE devices SET status = 'invited' WHERE pool_id = $1 AND id = $2")
+        .bind(&a.id)
+        .bind(&a.owner.id)
+        .execute(&h.state.db)
+        .await
+        .unwrap();
+    h.get(
+        &format!("/v1/pools/{}/files?dir=feeds", a.id),
+        Some(&a.token),
+    )
+    .await
+    .expect_error(401, "token_invalid");
+}
+
 #[tokio::test]
 async fn the_challenge_route_is_rate_limited_per_address() {
     let h = Harness::new().await;
@@ -546,6 +566,14 @@ async fn a_server_at_its_pool_cap_refuses_a_new_pool() {
         .await;
     refused.expect_error(503, "server_busy");
     assert!(refused.headers.contains_key("retry-after"));
+}
+
+/// `KODSYNC_MAX_POOLS=0` is no limit: pools are created past any cap.
+#[tokio::test]
+async fn a_zero_pool_cap_is_no_limit() {
+    let h = Harness::with_config(|c| c.max_pools = 0).await;
+    h.create_pool("notes").await;
+    h.create_pool("notes").await;
 }
 
 /// A sign-in signed for `origin`, sent with `host` as the Host header.

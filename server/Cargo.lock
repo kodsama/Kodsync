@@ -943,6 +943,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "kodsync-server",
+ "libc",
  "ml-dsa",
  "ml-kem",
  "serde",

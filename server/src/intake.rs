@@ -145,8 +145,12 @@ async fn read_body(
         if expected.is_some_and(|n| buf.len() + chunk.len() > n) {
             return Err(Refused::Invalid);
         }
+        // The byte past the limit is not held. It only tells the route the body is
+        // oversized. Holding it could answer an oversized body with server_busy,
+        // which asks the client to retry, and a retry cannot make the body smaller.
+        let within = chunk.len().min(limit - buf.len());
+        hold.take(within)?;
         let take = chunk.len().min(cap - buf.len());
-        hold.take(take)?;
         buf.extend_from_slice(&chunk[..take]);
         if buf.len() == cap {
             break;
@@ -310,5 +314,20 @@ mod tests {
         assert_eq!(budget.available_permits(), 97);
         drop(first);
         assert!(holds.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_client_keeps_its_share_while_one_of_its_holds_remains() {
+        let budget = Arc::new(Semaphore::new(100));
+        let holds: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
+        let mut first = Hold::new(Arc::clone(&budget), Arc::clone(&holds), "a".into(), 4);
+        first.take(3).unwrap();
+        let mut second = Hold::new(Arc::clone(&budget), Arc::clone(&holds), "a".into(), 4);
+        second.take(1).unwrap();
+        drop(first);
+        assert_eq!(holds.lock().unwrap().get("a"), Some(&1));
+        let mut third = Hold::new(Arc::clone(&budget), Arc::clone(&holds), "a".into(), 4);
+        assert_eq!(third.take(4), Err(Refused::Busy));
+        third.take(3).unwrap();
     }
 }

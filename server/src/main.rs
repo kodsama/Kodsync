@@ -11,43 +11,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let config = Config::from_env()?;
+    config::log_settings(&config);
     let addr = config.addr.clone();
     let admin_addr = config.admin_addr.clone();
-    let mut gated: Vec<&str> = config.entitlement_keys.keys().map(String::as_str).collect();
-    gated.sort_unstable();
-    // Computed outside the macro: tracing evaluates field expressions lazily, so
-    // coverage cannot see them there.
-    let admin = config.admin_token_hash.is_some();
-    let pool_creation = if !gated.is_empty() {
-        format!("gated: {}", gated.join(","))
-    } else if config.open_pool_creation {
-        "open".to_owned()
-    } else {
-        "closed".to_owned()
-    };
-    tracing::info!(
-        admin,
-        docs = config.api_docs,
-        trust_proxy = config.trust_proxy,
-        peers = config.peers,
-        pool_creation,
-        max_pools = config.max_pools,
-        "settings"
-    );
-    if config.backend() == kodsync::db::Backend::Sqlite && !config.binds_loopback() {
-        tracing::warn!(
-            addr = %addr,
-            "SQLite serves a public address; run KODSYNC_DATABASE_URL=postgres:// for public deployments"
-        );
-    }
-    if let Some(message) = config::trust_proxy_warning(&config) {
-        tracing::warn!("{message}");
-    }
-    if !config.rate_limits {
-        tracing::warn!(
-            "rate limits are OFF (KODSYNC_RATE_LIMITS=off); never run this in production"
-        );
-    }
     let state = AppState::open(config).await?;
     tokio::spawn(maintenance::run(state.clone()));
     if let Some(admin_addr) = admin_addr {

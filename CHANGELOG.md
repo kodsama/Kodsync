@@ -84,6 +84,8 @@ Fixes from a second audit of the package.
 - WebDAV: relative hrefs, numeric character references, impossible dates and pre-1970 times.
 - Server file reads are capped at 8 MiB. Server messages are cut without splitting a character,
   and bidi and C1 controls are removed.
+- A pool file over 8 MiB sent without a declared length answers `413 file_too_large`, not
+  `503 server_busy`, so a client does not retry an upload that can never fit.
 - Socket errors on a peer session surface as `PeerException`. An empty hello claim reads as no
   hello yet. `TlsIdentity.fromSeed` refuses a name that is not a DNS name. `DerValue.asInt`
   refuses integers above 2^53.

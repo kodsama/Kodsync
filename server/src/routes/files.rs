@@ -335,6 +335,23 @@ async fn precheck_segment(
     })
 }
 
+/// A segment checked before the write lock stands while its device holds the
+/// key it was checked under. A key that changed since must sign it again, so
+/// an old segment is never applied under a new key it does not carry.
+fn still_signed(
+    checked_key: &[u8],
+    key: &[u8],
+    verify: impl FnOnce(&[u8]) -> bool,
+) -> Result<(), ApiError> {
+    if key == checked_key || verify(key) {
+        return Ok(());
+    }
+    Err(ApiError::invalid(
+        "body",
+        "the segment is not signed by its device",
+    ))
+}
+
 async fn apply_segment(
     conn: &mut AnyConnection,
     pool: &PoolRow,
@@ -345,12 +362,7 @@ async fn apply_segment(
     let key = device_key(conn, &pool.id, &segment.device_id)
         .await?
         .ok_or_else(chain::not_permitted)?;
-    if key != checked.writer_key && !segment.verify(&key) {
-        return Err(ApiError::invalid(
-            "body",
-            "the segment is not signed by its device",
-        ));
-    }
+    still_signed(&checked.writer_key, &key, |key| segment.verify(key))?;
     for (raw, verified) in segment.chain_entries().zip(checked.entry_keys) {
         apply_entry(conn, pool, raw, verified.as_deref()).await?;
     }
@@ -569,7 +581,6 @@ pub(crate) async fn apply_entry(
                 .execute(&mut *conn)
                 .await?;
         }
-        _ => {}
     }
     Ok(())
 }
@@ -598,7 +609,6 @@ async fn authorized(
         Payload::Owner { device_id } => {
             by_owner && device_id != owner && device_live(conn, &pool.id, device_id).await?
         }
-        _ => false,
     })
 }
 
@@ -658,4 +668,27 @@ async fn invite(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_segment_checked_under_the_key_the_device_still_holds_is_not_verified_again() {
+        let stood = still_signed(b"key", b"key", |_| panic!("verified under the same key"));
+        assert!(stood.is_ok());
+    }
+
+    #[test]
+    fn a_segment_of_a_rekeyed_device_must_carry_the_new_key() {
+        let refused = still_signed(b"old", b"new", |_| false).unwrap_err();
+        assert_eq!(refused.code, "invalid_request");
+        assert!(
+            refused.message.contains("not signed by its device"),
+            "{}",
+            refused.message
+        );
+        assert!(still_signed(b"old", b"new", |_| true).is_ok());
+    }
 }

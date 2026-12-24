@@ -1,2 +1,2 @@
 dart 99.8
-rust 99.0
+rust 99.8

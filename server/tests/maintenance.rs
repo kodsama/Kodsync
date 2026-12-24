@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use kodsync::db::Backend;
 use kodsync::maintenance::{run, sweep};
 use kodsync::now;
 use std::time::Duration;
@@ -28,6 +29,26 @@ async fn a_sweep_clears_more_than_one_batch_and_keeps_live_rows() {
     h.challenge().await;
     sweep(&h.state, now()).await.unwrap();
     assert_eq!(count(&h, "SELECT COUNT(*) FROM challenges").await, 1);
+}
+
+/// Postgres keeps rate counters in a table and the sweep drops the expired
+/// ones, batch after batch, until none is left past the longest window.
+#[tokio::test]
+async fn a_sweep_drops_every_expired_rate_counter_on_postgres() {
+    if backend_under_test() != Backend::Postgres {
+        return;
+    }
+    let h = Harness::new().await;
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12000)
+         INSERT INTO rate_windows (limiter, bucket, started_at, hits)
+         SELECT 'test', 'b' || i, 0, 1 FROM n",
+    )
+    .execute(&h.state.db)
+    .await
+    .unwrap();
+    sweep(&h.state, now()).await.unwrap();
+    assert_eq!(count(&h, "SELECT COUNT(*) FROM rate_windows").await, 0);
 }
 
 /// The timer, not a caller, runs the sweep: an expired challenge goes with no

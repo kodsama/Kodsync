@@ -48,9 +48,10 @@ mod tests {
     use super::*;
 
     async fn refusal(request: Request) -> (StatusCode, String) {
-        let Err(response) = Body::<Value>::from_request(request, &()).await else {
-            panic!("the request is accepted");
-        };
+        let response = Body::<Value>::from_request(request, &())
+            .await
+            .err()
+            .expect("the request is accepted");
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -82,7 +83,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_body_past_the_limit_is_refused_as_too_large() {
+    async fn a_body_at_the_limit_is_taken_and_one_byte_more_is_refused() {
         use axum::extract::DefaultBodyLimit;
         use tower::ServiceExt;
         async fn take(Body(_): Body<Value>) -> &'static str {
@@ -91,11 +92,17 @@ mod tests {
         let app = axum::Router::new()
             .route("/", axum::routing::post(take))
             .layer(DefaultBodyLimit::max(64));
-        let request = Request::post("/")
-            .header("content-type", "application/json")
-            .body(axum::body::Body::from(vec![b' '; 65]))
-            .unwrap();
-        let response = app.oneshot(request).await.unwrap();
+        let post = |body: Vec<u8>| {
+            Request::post("/")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body))
+                .unwrap()
+        };
+        let mut at_limit = b"{}".to_vec();
+        at_limit.resize(64, b' ');
+        let response = app.clone().oneshot(post(at_limit)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = app.oneshot(post(vec![b' '; 65])).await.unwrap();
         assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
@@ -110,9 +117,10 @@ mod tests {
             .header("content-type", "application/json")
             .body(axum::body::Body::from("{\"name\": 7}"))
             .unwrap();
-        let Err(response) = Body::<Named>::from_request(request, &()).await else {
-            panic!("the wrong shape is accepted");
-        };
+        let response = Body::<Named>::from_request(request, &())
+            .await
+            .err()
+            .expect("the wrong shape is accepted");
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }

@@ -405,6 +405,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_host_that_is_the_public_origin_is_listed_once() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "Pool.Example".parse().unwrap());
+        assert_eq!(
+            origins(Some("https://pool.example"), &headers),
+            ["https://pool.example"]
+        );
+        assert_eq!(
+            origins(Some("https://other.example"), &headers),
+            ["https://other.example", "https://pool.example"]
+        );
+        assert_eq!(origins(None, &headers), ["https://pool.example"]);
+        assert!(origins(None, &HeaderMap::new()).is_empty());
+    }
+
+    #[test]
     fn digest_comparison_sees_a_difference_in_any_byte() {
         let a = sha512(b"a");
         assert!(digests_equal(&a, &a));

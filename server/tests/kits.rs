@@ -116,7 +116,7 @@ async fn a_kit_id_has_one_spelling() {
 
 /// Postgres lets two pools' kit writes run at once. Pool A's uncommitted insert
 /// makes pool B's check see no holder, so B's insert waits on the unique index
-/// and then fails: that must answer `kit_exists`. SQLite serializes writers, so
+/// and then inserts nothing: that must answer `kit_exists`. SQLite serializes writers, so
 /// this race is Postgres only.
 #[tokio::test]
 async fn a_kit_id_taken_mid_write_is_refused_not_a_server_error() {
