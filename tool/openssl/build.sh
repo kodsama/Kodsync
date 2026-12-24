@@ -11,7 +11,8 @@
 # Targets: macos-arm64 macos-x64 ios-arm64 iossim-arm64 iossim-x64
 #          android-arm64 android-arm android-x64 linux-x64 linux-arm64 windows-x64
 # Android needs ANDROID_NDK_ROOT; windows-x64 cross-builds with mingw-w64
-# (x86_64-w64-mingw32-gcc). The tarball is cached in $OPENSSL_CACHE.
+# (x86_64-w64-mingw32-gcc). The tarball is cached in $OPENSSL_CACHE, or else in
+# ${XDG_CACHE_HOME:-$HOME/.cache}/kodsync/openssl.
 set -euo pipefail
 
 version="4.1.1"
@@ -22,16 +23,31 @@ macos_min=11.0
 
 target="${1:?target}"
 out="$(mkdir -p "${2:?out dir}" && cd "$2" && pwd)"
-cache="${OPENSSL_CACHE:-${TMPDIR:-/tmp}/kodsync-openssl}"
+# A shared temp directory would let another local user plant the tarball or a link to one.
+cache="${OPENSSL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/kodsync/openssl}"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+part=""
+trap 'rm -rf "$work"; if [[ -n "$part" ]]; then rm -f "$part"; fi' EXIT
 
-mkdir -p "$cache"
+# A link where the cache or its tarball should be would send the download or the read elsewhere.
+refuse_link() {
+  if [[ -L "$1" ]]; then
+    echo "$1 is a symbolic link; remove it or set OPENSSL_CACHE to a directory of your own" >&2
+    exit 1
+  fi
+}
+refuse_link "$cache"
+# The cache is the directory that needs 0700; its parents keep the umask.
+# shellcheck disable=SC2174
+mkdir -p -m 700 "$cache"
 tarball="$cache/openssl-$version.tar.gz"
+refuse_link "$tarball"
 if [[ ! -f "$tarball" ]]; then
-  curl --fail --silent --show-error --location --output "$tarball.part" \
+  part="$(mktemp "$cache/openssl-$version.XXXXXX")"
+  curl --fail --silent --show-error --location --output "$part" \
     "https://github.com/openssl/openssl/releases/download/openssl-$version/openssl-$version.tar.gz"
-  mv "$tarball.part" "$tarball"
+  mv "$part" "$tarball"
+  part=""
 fi
 actual="$(shasum -a 256 "$tarball" 2>/dev/null || sha256sum "$tarball")"
 if [[ "${actual%% *}" != "$sha256" ]]; then

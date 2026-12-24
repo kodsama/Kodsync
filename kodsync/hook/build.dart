@@ -15,6 +15,7 @@
 // explicit paths win over the bundled library.
 
 import 'dart:io';
+import 'dart:math';
 
 import 'package:code_assets/code_assets.dart';
 import 'package:crypto/crypto.dart';
@@ -45,7 +46,7 @@ void main(List<String> args) async {
     } else {
       final pinned = kOpenSslAssets[target];
       if (pinned == null) return;
-      file = await _fetch(
+      file = await fetchPinned(
         input.outputDirectoryShared.resolve('$kOpenSslRelease/$target/'),
         '$target-$name',
         name,
@@ -114,8 +115,21 @@ Uri? _directory(Uri? uri) => uri == null || uri.path.endsWith('/')
 
 /// Downloads [asset] from the release once into [dir] as [name], and refuses
 /// a file whose SHA-256 is not [pinned]. A dropped connection is tried again.
-Future<Uri> _fetch(Uri dir, String asset, String name, String pinned) async {
+/// Public for the hook test, which reaches it without the hooks harness.
+Future<Uri> fetchPinned(
+  Uri dir,
+  String asset,
+  String name,
+  String pinned,
+) async {
   final file = File.fromUri(dir.resolve(name));
+  // A link here would make the check read, and the download replace, a file
+  // outside the cache.
+  if (_isLink(dir.toFilePath()) || _isLink(file.path)) {
+    throw StateError(
+      'kodsync: ${file.path} or its directory is a symbolic link; remove it',
+    );
+  }
   if (file.existsSync() && _sha256(file) == pinned) return file.uri;
   await Directory.fromUri(dir).create(recursive: true);
   final url = Uri.https(
@@ -123,8 +137,9 @@ Future<Uri> _fetch(Uri dir, String asset, String name, String pinned) async {
     '/kodsama/Kodsync/releases/download/$kOpenSslRelease/$asset',
   );
   // Each run writes its own partial file, so two builds of one target that
-  // run at once cannot interleave their bytes.
-  final part = File('${file.path}.$pid.part');
+  // run at once cannot interleave their bytes. The name is random, so no
+  // other local user can place a link where it will be written.
+  final part = File('${file.path}.${Random.secure().nextInt(1 << 32)}.part');
   Object? failure;
   for (var attempt = 1; attempt <= 3; attempt++) {
     final client = HttpClient()
@@ -162,3 +177,8 @@ Future<Uri> _fetch(Uri dir, String asset, String name, String pinned) async {
 }
 
 String _sha256(File file) => sha256.convert(file.readAsBytesSync()).toString();
+
+/// Whether [path] is a symbolic link. A trailing separator is dropped first,
+/// since the link is then followed.
+bool _isLink(String path) =>
+    FileSystemEntity.isLinkSync(path.replaceFirst(RegExp(r'[\\/]$'), ''));

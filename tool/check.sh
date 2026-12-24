@@ -60,6 +60,7 @@ step "package: pub get" "$root/kodsync" dart pub get
 step "package: format" "$root/kodsync" dart format --output=none --set-exit-if-changed lib test tool
 step "package: analyze" "$root/kodsync" dart analyze --fatal-infos
 step "package: test" "$root/kodsync" dart test
+step "openssl: cache rules" "$root" bash tool/openssl/cache_test.sh
 
 if [[ "$quick" == false ]]; then
   step "end to end against the server" "$root" tool/e2e.sh

@@ -4,6 +4,7 @@ library;
 import 'dart:io';
 
 import 'package:code_assets/code_assets.dart';
+import 'package:crypto/crypto.dart';
 import 'package:hooks/hooks.dart';
 import 'package:test/test.dart';
 
@@ -107,6 +108,72 @@ void main() {
         ),
       ),
       check: (input, output) => expect(output.assets.code, isEmpty),
+    );
+  });
+
+  group('the pinned download', () {
+    final bytes = [1, 2, 3];
+    final pinned = sha256.convert(bytes).toString();
+    final skipLinks = Platform.isWindows
+        ? 'creating links needs privilege'
+        : null;
+
+    test('uses a pinned file already in place', () async {
+      final cache = Directory('${dist.path}/cache')..createSync();
+      final file = File('${cache.path}/libkodsync_openssl.so')
+        ..writeAsBytesSync(bytes);
+      final got = await hook.fetchPinned(
+        cache.uri,
+        'asset',
+        'libkodsync_openssl.so',
+        pinned,
+      );
+      expect(got.toFilePath(), file.path);
+    });
+
+    test(
+      'a link where the file belongs fails, even onto a pinned file',
+      () async {
+        final real = File('${dist.path}/real.so')..writeAsBytesSync(bytes);
+        final cache = Directory('${dist.path}/cache')..createSync();
+        Link('${cache.path}/libkodsync_openssl.so').createSync(real.path);
+        await expectLater(
+          hook.fetchPinned(cache.uri, 'asset', 'libkodsync_openssl.so', pinned),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('symbolic link'),
+            ),
+          ),
+        );
+      },
+      skip: skipLinks,
+    );
+
+    test(
+      'a link where the cache directory belongs fails, even onto a pinned file',
+      () async {
+        final real = Directory('${dist.path}/real')..createSync();
+        File('${real.path}/libkodsync_openssl.so').writeAsBytesSync(bytes);
+        Link('${dist.path}/cache').createSync(real.path);
+        await expectLater(
+          hook.fetchPinned(
+            Uri.directory('${dist.path}/cache'),
+            'asset',
+            'libkodsync_openssl.so',
+            pinned,
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('symbolic link'),
+            ),
+          ),
+        );
+      },
+      skip: skipLinks,
     );
   });
 }
