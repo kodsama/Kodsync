@@ -15,8 +15,6 @@ Future<Uint8List> kitKekOf(Uint8List entropy) =>
 Future<Uint8List> kitIdOf(Uint8List entropy) =>
     derive(entropy, 'kit-id', const [], 32);
 
-/// The folder file a kit package sits in, named from its id.
-
 /// The key that every recovery wrap of a kit mixes in. The kit holder derives
 /// it from the package seed, so the members never see the seed.
 Future<Uint8List> kitWrapKey(Uint8List signSeed) =>

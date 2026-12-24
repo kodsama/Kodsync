@@ -16,6 +16,7 @@ import 'package:kodsync/src/wrap.dart';
 import 'package:test/test.dart';
 
 import 'support/memory_feed_archive.dart';
+import 'support/utf8_bytes.dart';
 
 const _app = 'notes';
 const _pool = 'K7M2XD4RTPV9QW3H';

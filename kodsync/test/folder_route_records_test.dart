@@ -19,6 +19,7 @@ import 'package:test/test.dart';
 import 'support/admit.dart';
 import 'support/folder_group.dart';
 import 'support/memory_feed_archive.dart';
+import 'support/utf8_bytes.dart';
 
 void main() {
   test('a route record a member wrote in a shape this build cannot read is '

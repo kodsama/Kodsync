@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -439,5 +438,3 @@ class ChainBody {
     return body;
   }
 }
-
-Uint8List utf8Bytes(String s) => Uint8List.fromList(utf8.encode(s));
