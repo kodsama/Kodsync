@@ -94,7 +94,8 @@ jobs:
         run: cargo test --locked --test postgres_cleanup -- --ignored
 
   fuzz:
-    # A minute per parser of uploaded bytes; an input that panics fails the job and is kept.
+    # A minute per target; an input that panics fails the job and is kept. The seeds in
+    # server/fuzz/corpus start each run.
     name: "Server: fuzz parsers"
     runs-on: ubuntu-latest
     defaults:
@@ -114,7 +115,7 @@ jobs:
         # address sanitizer cannot run; fuzz for the runner's own target.
         run: |
           host=$(rustc "+$FUZZ_NIGHTLY" -vV | sed -n 's/^host: //p')
-          for target in segment chain_entry wire; do
+          for target in segment chain_entry wire json_body auth_header relay_frames; do
             cargo "+$FUZZ_NIGHTLY" fuzz run --target "$host" "$target" -- -max_total_time=60
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -273,11 +274,15 @@ jobs:
     # way to see that, so this job is the check for server/docker-compose.yml and server/proxy.
     name: Deployment files
     runs-on: ubuntu-latest
+    env:
+      # Compose refuses to read the file without it; any https origin serves the checks.
+      KODSYNC_PUBLIC_ORIGIN: https://localhost
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: shellcheck tool/*.sh tool/openssl/*.sh server/tool/*.sh
+      - run: bash tool/openssl/cache_test.sh
       - run: docker compose -f server/docker-compose.yml config --quiet
       - uses: ./.github/actions/openssl
       - name: Dummy ML-DSA-87 certificate

@@ -280,7 +280,8 @@ impl Auth {
     }
 }
 
-fn bearer(parts: &Parts) -> Option<&str> {
+/// Public so the fuzz target reaches the header parse without a router.
+pub fn bearer(parts: &Parts) -> Option<&str> {
     parts
         .headers
         .get(AUTHORIZATION)?

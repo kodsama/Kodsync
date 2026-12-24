@@ -908,9 +908,12 @@ dependencies = [
 name = "kodsync-server-fuzz"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "base64 0.23.1",
+ "futures-util",
  "kodsync-server",
  "libfuzzer-sys",
+ "serde_json",
 ]
 
 [[package]]

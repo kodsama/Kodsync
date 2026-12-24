@@ -207,7 +207,8 @@ async fn pipe(a: WebSocket, b: WebSocket, _permit: OwnedSemaphorePermit) {
     .await;
 }
 
-async fn copy<R, W>(mut from: R, mut to: W, moved: Arc<AtomicU64>)
+/// Public so the fuzz target drives the frame loop over in-memory streams.
+pub async fn copy<R, W>(mut from: R, mut to: W, moved: Arc<AtomicU64>)
 where
     R: Stream<Item = Result<Message, axum::Error>> + Unpin,
     W: Sink<Message> + Unpin,
