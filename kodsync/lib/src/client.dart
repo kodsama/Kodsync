@@ -1605,24 +1605,8 @@ class Kodsync {
     final secret = randomBytes(_random, kOfferSecretBytes);
     final keys = await OfferKeys.fromSecret(config.appId, secret);
     final eph = KemKey.fromSeed(drawKemSeed(_random));
-    final p = _pool;
     final nonce = randomBytes(_random, kOfferNonceBytes);
-    final hello = Hello(
-      app: config.appId,
-      device: _descriptor,
-      ephPub: eph.publicKey,
-      poolId: p?.keys.poolId,
-      poolKeyword: p?.keyword,
-      hasData: await runAppCallback(() => adapter.hasData()),
-      createdAtMs: _nowMs,
-      commit: await offerCommit(nonce),
-    );
-    // One sealed hello for every route: both sides hash it into the digits.
-    final helloBlob = await sealHello(
-      keys: keys,
-      hello: hello,
-      random: _random,
-    );
+    final helloBlob = await _sealOfferHello(adapter, keys, eph, nonce);
     final routes = <OfferRoute>[];
     final owner = b64u(randomBytes(_random, kKeyBytes));
     // The server post and the direct listener start together, so a server
@@ -1658,21 +1642,7 @@ class Kodsync {
         serverError = e;
         serverStack = st;
     }
-    for (final descriptor in _joinFolders) {
-      try {
-        final folder = await _openSharedFolder(descriptor);
-        await writeFolderHello(
-          folder: folder.store,
-          keys: keys,
-          blob: helloBlob,
-        );
-        routes.add(FolderRoute(folder, descriptor));
-        expiresAt = _clock().add(kInviteWindow);
-      } on Object {
-        // A folder this device cannot reach now carries no offer; the
-        // other routes still do.
-      }
-    }
+    expiresAt = await _postToJoinFolders(keys, helloBlob, routes) ?? expiresAt;
     if (routes.isEmpty) {
       if (serverError == null) throw const DeviceUnreachableException();
       Error.throwWithStackTrace(serverError, serverStack!);
@@ -1695,6 +1665,55 @@ class Kodsync {
       routes: routes,
     );
   });
+
+  /// The offer's hello, sealed once: every route carries these bytes, and both
+  /// sides hash them into the digits.
+  Future<Uint8List> _sealOfferHello(
+    SyncAdapter adapter,
+    OfferKeys keys,
+    KemKey eph,
+    Uint8List nonce,
+  ) async {
+    final p = _pool;
+    final hello = Hello(
+      app: config.appId,
+      device: _descriptor,
+      ephPub: eph.publicKey,
+      poolId: p?.keys.poolId,
+      poolKeyword: p?.keyword,
+      hasData: await runAppCallback(() => adapter.hasData()),
+      createdAtMs: _nowMs,
+      commit: await offerCommit(nonce),
+    );
+    return sealHello(keys: keys, hello: hello, random: _random);
+  }
+
+  /// Writes the offer's hello into each joined folder that opens and adds the
+  /// folder routes. The time the offer then runs until, when one opened; null
+  /// when none did.
+  Future<DateTime?> _postToJoinFolders(
+    OfferKeys keys,
+    Uint8List helloBlob,
+    List<OfferRoute> routes,
+  ) async {
+    DateTime? expiresAt;
+    for (final descriptor in _joinFolders) {
+      try {
+        final folder = await _openSharedFolder(descriptor);
+        await writeFolderHello(
+          folder: folder.store,
+          keys: keys,
+          blob: helloBlob,
+        );
+        routes.add(FolderRoute(folder, descriptor));
+        expiresAt = _clock().add(kInviteWindow);
+      } on Object {
+        // A folder this device cannot reach now carries no offer; the
+        // other routes still do.
+      }
+    }
+    return expiresAt;
+  }
 
   /// Withdraws a [JoinOffer] this device opened, so the QR code stops working.
   /// Every route is tried; the first failure is thrown after the others ran.

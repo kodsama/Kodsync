@@ -203,11 +203,7 @@ extension KodsyncPeerSteps on Kodsync {
   ) async => _exclusive(() async {
     final p = _requirePool;
     final folder = _requireFolder;
-    final limits = folder.limits;
-    final local = <String, int>{};
-    for (final id in p.chain.devices.keys) {
-      local[id] = await folder.archive.highestSeq(id) ?? -1;
-    }
+    final local = await _localHeads(p, folder);
     await session.send(encodePeerVector(local, p.keys.currentEpoch));
     final peer = decodePeerVector(await session.receive());
     final remote = peer.seen;
@@ -215,24 +211,10 @@ extension KodsyncPeerSteps on Kodsync {
     await _sendSegments(session, folder, local, remote);
     await _sendWraps(session, p, peer.epoch);
 
-    final (received, inBytes) = await _receiveSegments(session, limits);
-    final wraps = await _receiveWraps(session, limits, inBytes);
+    final (received, inBytes) = await _receiveSegments(session, folder.limits);
+    final wraps = await _receiveWraps(session, folder.limits, inBytes);
 
-    final segments = <Uint8List>[...received];
-    for (final device in local.keys) {
-      for (var seq = 0; seq <= local[device]!; seq++) {
-        final raw = await folder.archive.segment(device, seq);
-        if (raw != null) segments.add(raw);
-      }
-    }
-    final view = await readFeeds(
-      app: config.appId,
-      poolId: p.keys.poolId,
-      segments: segments,
-      archive: folder.archive,
-      listingRefusals: const [],
-      signatures: _signatures,
-    );
+    final view = await _peerFeedView(p, folder, local, received);
     // An invite's receipt time is the shared folder's file time, which a peer
     // exchange must not read. No invite counts as lapsed here: that only
     // delays a key drop until the next folder read, never loses data.
@@ -243,30 +225,8 @@ extension KodsyncPeerSteps on Kodsync {
       const {},
       folderRead: false,
     );
-    // With peers alone the replica is this device's own, so a verified segment
-    // that came from a peer is written there too. Without it the next folder read
-    // would see the archive ahead of the folder and refuse it as a rollback.
-    for (final raw in p.peer ? received : const <Uint8List>[]) {
-      // The read above refused a segment that does not parse. It is not kept.
-      final Segment seg;
-      try {
-        seg = Segment.parse(raw);
-      } on FormatException {
-        continue;
-      }
-      final archived = await folder.archive.segment(seg.deviceId, seg.seq);
-      if (archived != null && constantTimeEquals(archived, raw)) {
-        await folder.store.writeOnce(segmentPath(seg.deviceId, seg.seq), raw);
-      }
-    }
-    if (wraps.isNotEmpty && settled.chain.epoch > p.keys.currentEpoch) {
-      final store = _WrapStore();
-      for (final w in wraps) {
-        final binding = settled.chain.rotations[w.epoch];
-        store.put(wrapPath(w.epoch, binding?.authHash, _dev.id), w.blob);
-      }
-      await _openFolderEpochs(settled, store: store);
-    }
+    if (p.peer) await _keepReceivedSegments(folder, received);
+    await _importPeerWraps(p, settled, wraps);
 
     final merged = await mergeFeedRecords(
       keys: p.keys,
@@ -293,6 +253,80 @@ extension KodsyncPeerSteps on Kodsync {
       refusals: settled.refusals,
     );
   });
+
+  /// The highest seq this device holds of each member's feed, by device id,
+  /// -1 for a member with none.
+  Future<Map<String, int>> _localHeads(_Pool p, FolderMode folder) async {
+    final local = <String, int>{};
+    for (final id in p.chain.devices.keys) {
+      local[id] = await folder.archive.highestSeq(id) ?? -1;
+    }
+    return local;
+  }
+
+  /// The feeds a peer exchange verifies: the segments it received, with this
+  /// device's own archived ones.
+  Future<FeedView> _peerFeedView(
+    _Pool p,
+    FolderMode folder,
+    Map<String, int> local,
+    List<Uint8List> received,
+  ) async {
+    final segments = <Uint8List>[...received];
+    for (final device in local.keys) {
+      for (var seq = 0; seq <= local[device]!; seq++) {
+        final raw = await folder.archive.segment(device, seq);
+        if (raw != null) segments.add(raw);
+      }
+    }
+    return readFeeds(
+      app: config.appId,
+      poolId: p.keys.poolId,
+      segments: segments,
+      archive: folder.archive,
+      listingRefusals: const [],
+      signatures: _signatures,
+    );
+  }
+
+  /// With peers alone the replica is this device's own, so a verified segment
+  /// that came from a peer is written there too. Without it the next folder
+  /// read would see the archive ahead of the folder and refuse it as a
+  /// rollback.
+  Future<void> _keepReceivedSegments(
+    FolderMode folder,
+    List<Uint8List> received,
+  ) async {
+    for (final raw in received) {
+      // The read above refused a segment that does not parse. It is not kept.
+      final Segment seg;
+      try {
+        seg = Segment.parse(raw);
+      } on FormatException {
+        continue;
+      }
+      final archived = await folder.archive.segment(seg.deviceId, seg.seq);
+      if (archived != null && constantTimeEquals(archived, raw)) {
+        await folder.store.writeOnce(segmentPath(seg.deviceId, seg.seq), raw);
+      }
+    }
+  }
+
+  /// Opens the epoch wraps a peer sent, when the verified chain has a newer
+  /// epoch than this device holds.
+  Future<void> _importPeerWraps(
+    _Pool p,
+    FeedView settled,
+    List<({int epoch, Uint8List blob})> wraps,
+  ) async {
+    if (wraps.isEmpty || settled.chain.epoch <= p.keys.currentEpoch) return;
+    final store = _WrapStore();
+    for (final w in wraps) {
+      final binding = settled.chain.rotations[w.epoch];
+      store.put(wrapPath(w.epoch, binding?.authHash, _dev.id), w.blob);
+    }
+    await _openFolderEpochs(settled, store: store);
+  }
 
   /// Dials up to [cap] of the peers [round] names, in device id order, and runs
   /// one exchange with each. A peer that no endpoint reaches, or that refuses,
