@@ -417,6 +417,40 @@ void main() {
       );
     });
 
+    test('a version another feed supersedes survives compaction, so the record '
+        'keeps a head when that feed stops counting', () async {
+      final p = await _Pool.make();
+      const a = 'AAAAAAAAAAAAAAAAAAAAAA';
+      const b = 'BAAAAAAAAAAAAAAAAAAAAA';
+      final v1 = await _versionId(1);
+      await p.ownerWriter.append([_record(1)]);
+      await p.bobWriter.append([
+        _record(1, parents: [v1]),
+      ]);
+      await p.bobWriter.publishSeen({a: 1});
+
+      await p.ownerWriter.compact(
+        view: await p.view(p.ownerArchive),
+        activeMembers: {a, b},
+      );
+      expect(p.folder.deleted, contains(segmentPath(a, 1)));
+
+      final withoutBob = [
+        for (final e in p.folder.files.entries)
+          if (!e.key.startsWith('feeds/$b/')) e.value,
+      ];
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: withoutBob,
+        archive: MemoryFeedArchive(),
+      );
+      expect(view.heads[b64u(_recordId(1))]!.map((n) => b64u(n.id)), [
+        b64u(await _versionId(1)),
+      ]);
+    });
+
     test('a snapshot that would not fit in one segment is refused', () async {
       final p = await _Pool.make();
       for (var start = 0; start < 1200; start += 600) {

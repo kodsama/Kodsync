@@ -22,7 +22,9 @@ class MemoryRow {
 
 /// A [SyncAdapter] over a Map, for tests of an app that uses Kodsync. Rows are
 /// keyed `collection/id`. [put] and [remove] stand in for a person editing and
-/// mark the row dirty; a pull replaces the row unless it is dirty.
+/// mark the row dirty. [applyRemote] replaces a dirty row only when
+/// [pendingChanges] last handed out that same edit, so a conflict the library
+/// is settling goes through, and any edit made since is kept.
 /// A local delete keeps a dirty row with a null body until it is pushed.
 /// Conflicts go to [resolver], or to [lastWriterWins] with [deviceId].
 class MemoryAdapter implements SyncAdapter {
@@ -38,6 +40,9 @@ class MemoryAdapter implements SyncAdapter {
 
   /// Runs after each [markPushed], as a person editing mid-sync would.
   void Function()? onMarkPushed;
+
+  /// The modifiedMs of each row the last [pendingChanges] call returned.
+  final Map<String, int> _handedOut = {};
 
   /// The row key for [collection] and [id].
   static String key(String collection, String id) => '$collection/$id';
@@ -76,18 +81,24 @@ class MemoryAdapter implements SyncAdapter {
   };
 
   @override
-  Future<List<OutgoingChange>> pendingChanges({required int limit}) async => [
-    for (final e in rows.entries)
-      if (e.value.dirty)
-        OutgoingChange(
-          collection: e.key.split('/').first,
-          id: e.key.substring(e.key.indexOf('/') + 1),
-          body: e.value.body,
-          modifiedMs: e.value.modifiedMs,
-          schema: e.value.schema,
-          sensitivity: e.value.sensitivity,
-        ),
-  ].take(limit).toList();
+  Future<List<OutgoingChange>> pendingChanges({required int limit}) async {
+    final out = [
+      for (final e in rows.entries)
+        if (e.value.dirty)
+          OutgoingChange(
+            collection: e.key.split('/').first,
+            id: e.key.substring(e.key.indexOf('/') + 1),
+            body: e.value.body,
+            modifiedMs: e.value.modifiedMs,
+            schema: e.value.schema,
+            sensitivity: e.value.sensitivity,
+          ),
+    ].take(limit).toList();
+    _handedOut
+      ..clear()
+      ..addAll({for (final c in out) key(c.collection, c.id): c.modifiedMs});
+    return out;
+  }
 
   @override
   Future<void> markPushed(List<OutgoingChange> changes) async {
@@ -112,6 +123,8 @@ class MemoryAdapter implements SyncAdapter {
   Future<void> applyRemote(List<IncomingChange> changes) async {
     for (final c in changes) {
       final k = key(c.collection, c.id);
+      final row = rows[k];
+      if (row != null && row.dirty && _handedOut[k] != row.modifiedMs) continue;
       if (c.deleted) {
         rows.remove(k);
       } else {

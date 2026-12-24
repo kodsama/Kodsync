@@ -116,6 +116,7 @@ class FeedWriter {
 
   /// Compacts this device's feed by generation. Writes one snapshot segment
   /// that carries what still matters: the record versions this device heads,
+  /// the own versions another device's counted version names as a parent,
   /// every chain and cut entry in its feed, its generation and its seen vector.
   /// Then it deletes the segments every other active member has verified.
   /// Nothing is deleted while a member has verified less. The archive keeps
@@ -130,11 +131,23 @@ class FeedWriter {
     // A snapshot that deletes nothing only adds a segment, so it waits until
     // every other active member has verified some of this feed.
     if (floor == null) return;
+    // Another member's head can stop counting (a rollback, a removal), and then
+    // the version it superseded is the record's only head left.
+    final named = {
+      for (final e in view.namedParents.entries)
+        if (e.key != deviceId) ...e.value,
+    };
     final carried = <FeedEntry>[];
     final kept = <String>{};
+    final keptRecords = <String>{};
     for (var seq = 0; seq <= high; seq++) {
       final segment = Segment.parse((await archive.segment(deviceId, seq))!);
       for (final e in segment.entries) {
+        if (e.kind == FeedKind.record) {
+          final id = b64u(await RecordVersion.parse(e.bytes).id());
+          if (named.contains(id) && keptRecords.add(id)) carried.add(e);
+          continue;
+        }
         if (e.kind != FeedKind.chain && e.kind != FeedKind.cut) continue;
         if (kept.add(b64u(await sha512(e.bytes)))) carried.add(e);
       }

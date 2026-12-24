@@ -18,6 +18,7 @@ class OutgoingChange {
     required this.modifiedMs,
     this.schema = 0,
     this.sensitivity = Sensitivity.normal,
+    this.writerDeviceId,
   });
 
   /// The app's name for the table or kind of record. Names starting `_ks.` are
@@ -41,6 +42,12 @@ class OutgoingChange {
 
   /// How hard the sync hides the size of the body.
   final Sensitivity sensitivity;
+
+  /// The device that wrote this version. Null for a pending local edit, which
+  /// this device wrote. The library sets it when [SyncAdapter.resolve] is
+  /// asked about two versions that are both in the folder, so each side names
+  /// its own writer.
+  final String? writerDeviceId;
 }
 
 /// A change another device made, for [SyncAdapter.applyRemote].
@@ -99,10 +106,13 @@ class Merged extends ConflictChoice {
   final Uint8List body;
 }
 
-/// Newer `modifiedMs` wins; a tie goes to the larger device id. The local
-/// device id is not part of [OutgoingChange], so pass [localDeviceId] to
-/// break ties; without it a tie keeps the remote value, which every device
-/// reaches the same way only when all of them pass it.
+/// Newer `modifiedMs` wins; a tie goes to the larger writer device id. The
+/// writer of [local] is [OutgoingChange.writerDeviceId], or [localDeviceId]
+/// for a pending local edit, so pass [localDeviceId] for those. Every device
+/// reaches the same answer, since the writers name themselves rather than the
+/// device that resolves. A tie between two versions by one writer keeps the
+/// remote value; the library presents the versions in id order, so that is the
+/// same on every device.
 ConflictChoice lastWriterWins(
   OutgoingChange local,
   IncomingChange remote, {
@@ -113,8 +123,8 @@ ConflictChoice lastWriterWins(
         ? const KeepLocal()
         : const KeepRemote();
   }
-  if (localDeviceId != null &&
-      localDeviceId.compareTo(remote.writerDeviceId) > 0) {
+  final localWriter = local.writerDeviceId ?? localDeviceId;
+  if (localWriter != null && localWriter.compareTo(remote.writerDeviceId) > 0) {
     return const KeepLocal();
   }
   return const KeepRemote();
@@ -122,15 +132,25 @@ ConflictChoice lastWriterWins(
 
 /// The app's side of sync. Collections starting with `_ks.` never reach it.
 abstract interface class SyncAdapter {
-  /// Changes not yet pushed, at most [limit].
+  /// Changes not yet pushed, at most [limit], in a stable order. Rows the
+  /// library reported as too large stay pending and come first, so it asks for
+  /// more rows than it has seen to reach the valid ones behind them.
   Future<List<OutgoingChange>> pendingChanges({required int limit});
 
   /// Called after the server accepted [changes]. Clear their dirty marks, but
   /// only for records not edited since.
   Future<void> markPushed(List<OutgoingChange> changes);
 
-  /// Store remote changes and clear any pending local change to the same
-  /// records.
+  /// Stores remote changes, and clears the dirty mark of each row it writes.
+  ///
+  /// A row with a local change not yet pushed is left untouched, so an edit
+  /// made during a sync is never overwritten. The one exception is the change
+  /// the library is settling: a row that the most recent [pendingChanges] call
+  /// returned, with the same `modifiedMs` as then, is written, since [resolve]
+  /// chose the remote value or a merge for it. Check the row and write it in
+  /// one step, such as one database transaction, so an edit made between the
+  /// check and the write is kept. A row left untouched keeps its dirty mark,
+  /// and the next sync resolves it.
   Future<void> applyRemote(List<IncomingChange> changes);
 
   /// Decides between the pending [local] change and the pulled [remote] one.
@@ -138,8 +158,10 @@ abstract interface class SyncAdapter {
   Future<ConflictChoice> resolve(OutgoingChange local, IncomingChange remote);
 
   /// Whether the row has a local change not pushed yet. A pulled change to
-  /// such a row is held back and settled through [resolve] on the next push,
-  /// so an edit made during a sync is never overwritten unseen.
+  /// such a row is not applied, and the next push settles it through
+  /// [resolve]. The library asks before [applyRemote] and again after it: a
+  /// row still pending after the write keeps its old base, so the next sync
+  /// resolves it.
   Future<bool> hasPendingChange(String collection, String id);
 
   /// Whether the app holds any synced rows. Joining another pool erases them,

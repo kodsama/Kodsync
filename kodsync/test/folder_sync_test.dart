@@ -196,6 +196,22 @@ class _HidingFolder implements FolderStore {
   Future<int?> modifiedMs(String path) => _inner.modifiedMs(path);
 }
 
+/// A [MemoryAdapter] that runs [beforeApply] at the start of each
+/// [applyRemote], as a crash or a person typing mid-sync would.
+class _HookedAdapter extends MemoryAdapter {
+  _HookedAdapter({super.resolver});
+
+  Future<void> Function()? beforeApply;
+
+  @override
+  Future<void> applyRemote(List<IncomingChange> changes) async {
+    final hook = beforeApply;
+    beforeApply = null;
+    await hook?.call();
+    await super.applyRemote(changes);
+  }
+}
+
 /// Device A creates a folder pool; device B joins it through the same folder.
 Future<_Pair> _paired({
   ConflictChoice Function(OutgoingChange, IncomingChange)? resolverA,
@@ -204,6 +220,8 @@ Future<_Pair> _paired({
   FeedArchive? archiveA,
   FolderStore? joinerStore,
   MemoryFolderStore? folder,
+  _HookedAdapter? adapterA,
+  _HookedAdapter? adapterB,
 }) async {
   folder ??= MemoryFolderStore();
   final a = _device(
@@ -216,8 +234,8 @@ Future<_Pair> _paired({
   await a.createPool(routes: [PoolRoute.folder(folderDescriptor(folder))]);
   final b = _device('BAAAAAAAAAAAAAAAAAAAAA', 2, join: joinerStore ?? folder);
   await b.open();
-  final adA = MemoryAdapter(resolver: resolverA);
-  final adB = MemoryAdapter(resolver: resolverB);
+  final adA = adapterA ?? MemoryAdapter(resolver: resolverA);
+  final adB = adapterB ?? MemoryAdapter(resolver: resolverB);
   final offer = await b.openOffer(adapter: adB);
   final approval = await a.approveOffer(await a.readOffer(offer.qrText));
   final (incoming, _) = await admitOffer(a, approval, b, offer);
@@ -226,6 +244,27 @@ Future<_Pair> _paired({
 }
 
 void main() {
+  test(
+    'a row too big to sync does not hold back the valid edits after it',
+    () async {
+      final g = await folderGroup(2);
+      final noise = Random(7);
+      final big = base64Encode(
+        List<int>.generate(300 * 1024, (_) => noise.nextInt(256)),
+      );
+      for (var i = 0; i < 210; i++) {
+        g.ownerAdapter.put('notes', 'big$i', big, modifiedMs: 1);
+      }
+      g.ownerAdapter.put('notes', 'small', 'fits', modifiedMs: 2);
+      final report = await g.owner.sync(g.ownerAdapter);
+      expect(report.oversized, hasLength(210));
+      expect(report.pushed, 1);
+
+      await g.devices[1].sync(g.adapters[1]);
+      expect(g.adapters[1].text('notes', 'small'), 'fits');
+    },
+  );
+
   test('a row too big to sync is reported and stays dirty, and the rest of '
       'the batch syncs', () async {
     final g = await folderGroup(2);
@@ -274,6 +313,49 @@ void main() {
         expect(s.adB.text('notes', 'n1'), 'v2');
       },
     );
+
+    test('a sync that fails in applyRemote settles the record on the next '
+        'sync, without the local edit overwriting the remote one', () async {
+      final adA = _HookedAdapter(resolver: (l, r) => const KeepRemote());
+      final s = await _paired(adapterA: adA);
+      s.adA.put('notes', 'n1', 'v1', modifiedMs: 1);
+      await s.a.sync(s.adA);
+      await s.b.sync(s.adB);
+
+      s.adB.put('notes', 'n1', 'v3', modifiedMs: 3);
+      await s.b.sync(s.adB);
+      s.adA.put('notes', 'n1', 'v2', modifiedMs: 2);
+      adA.beforeApply = () async => throw StateError('crashed in applyRemote');
+      await expectLater(s.a.sync(s.adA), throwsA(anything));
+
+      final retry = await s.a.sync(s.adA);
+      expect(retry.conflicts, 1);
+      expect(s.adA.text('notes', 'n1'), 'v3');
+      await s.b.sync(s.adB);
+      expect(s.adB.text('notes', 'n1'), 'v3');
+    });
+
+    test('an edit made after the check and before applyRemote survives, and '
+        'is merged on the next sync', () async {
+      final adB = _HookedAdapter(resolver: (l, r) => const KeepLocal());
+      final s = await _paired(adapterB: adB);
+      s.adA.put('notes', 'n1', 'v1', modifiedMs: 1);
+      await s.a.sync(s.adA);
+      await s.b.sync(s.adB);
+
+      s.adA.put('notes', 'n1', 'v2', modifiedMs: 2);
+      await s.a.sync(s.adA);
+      adB.beforeApply = () async =>
+          adB.put('notes', 'n1', 'typed', modifiedMs: 3);
+      final pulled = await s.b.sync(s.adB);
+      expect(pulled.pulled, 0);
+      expect(s.adB.text('notes', 'n1'), 'typed');
+
+      final next = await s.b.sync(s.adB);
+      expect(next.conflicts, 1);
+      await s.a.sync(s.adA);
+      expect(s.adA.text('notes', 'n1'), 'typed');
+    });
 
     test('a record written on one device reaches the other', () async {
       final s = await _paired();

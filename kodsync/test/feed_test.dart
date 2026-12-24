@@ -2349,26 +2349,117 @@ void main() {
       },
     );
 
-    test(
-      'a head that does not open is counted and the rest still folds',
-      () async {
-        final other = PoolKeys(
+    test('a record with a head that does not open is held and counted, and '
+        'folds in full once the key arrives', () async {
+      final other = PoolKeys(
+        app: _app,
+        poolId: _pool,
+        naming: w.keys.naming,
+        epochs: {1: Uint8List.fromList(List.filled(64, 9))},
+      );
+      final adapter = _Adapter((l, r) => const KeepLocal());
+      final held = await mergeFeedRecords(
+        keys: w.keys,
+        view: await twoHeads(bobKeys: other),
+        adapter: adapter,
+      );
+      expect(held.unreadable, 1);
+      expect(held.records, isEmpty);
+      expect(adapter.calls, isEmpty);
+
+      final full = await mergeFeedRecords(
+        keys: w.keys,
+        view: await twoHeads(),
+        adapter: _Adapter((l, r) => const KeepLocal()),
+      );
+      expect(full.unreadable, 0);
+      expect(full.records.single.heads, hasLength(2));
+    });
+
+    test('a route with a head that does not open is held too', () async {
+      final other = PoolKeys(
+        app: _app,
+        poolId: _pool,
+        naming: w.keys.naming,
+        epochs: {1: Uint8List.fromList(List.filled(64, 9))},
+      );
+      final ownerSeg = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 2,
+        prev: await sha512(w.ownerSeg1),
+        entries: [
+          FeedEntry(
+            FeedKind.record,
+            (await sealRecordVersion(
+              keys: w.keys,
+              writerHead: ChainHead(0, ChainHead.zeroHash),
+              collection: kRouteCollection,
+              localId: 'r',
+              body: Uint8List.fromList(utf8Bytes('old')),
+              modifiedMs: 5,
+              schema: 1,
+              writerDeviceId: _owner,
+              parents: const [],
+              random: _rnd,
+            )).encode(),
+          ),
+        ],
+      );
+      final bobSeg = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [
+          FeedEntry(
+            FeedKind.record,
+            (await sealRecordVersion(
+              keys: other,
+              writerHead: ChainHead(0, ChainHead.zeroHash),
+              collection: kRouteCollection,
+              localId: 'r',
+              body: Uint8List.fromList(utf8Bytes('new')),
+              modifiedMs: 9,
+              schema: 1,
+              writerDeviceId: _bob,
+              parents: const [],
+              random: _rnd,
+            )).encode(),
+          ),
+        ],
+      );
+      final merged = await mergeFeedRecords(
+        keys: w.keys,
+        view: await readFeeds(
+          signatures: SignatureCache(),
           app: _app,
           poolId: _pool,
-          naming: w.keys.naming,
-          epochs: {1: Uint8List.fromList(List.filled(64, 9))},
-        );
-        final adapter = _Adapter((l, r) => const KeepLocal());
+          segments: [w.ownerSeg0, w.ownerSeg1, ownerSeg, bobSeg],
+          archive: MemoryFeedArchive(),
+        ),
+        adapter: _Adapter((l, r) => const KeepLocal()),
+      );
+      expect(merged.unreadable, 1);
+      expect(merged.routes, isEmpty);
+    });
+
+    test('three devices folding the same heads with equal modifiedMs keep the '
+        'same value, whichever one folds', () async {
+      final view = await twoHeads(ownerAt: 6);
+      final bodies = <String>{};
+      for (final observer in [_owner, _bob, 'ZZZZZZZZZZZZZZZZZZZZZZ']) {
         final merged = await mergeFeedRecords(
           keys: w.keys,
-          view: await twoHeads(bobKeys: other),
-          adapter: adapter,
+          view: view,
+          adapter: _Adapter(
+            (l, r) => lastWriterWins(l, r, localDeviceId: observer),
+          ),
         );
-        expect(merged.unreadable, 1);
-        expect(adapter.calls, isEmpty);
-        expect(utf8.decode(merged.records.single.body!), 'owner text');
-      },
-    );
+        bodies.add(utf8.decode(merged.records.single.body!));
+      }
+      expect(bodies, hasLength(1));
+    });
   });
 }
 

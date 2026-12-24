@@ -178,8 +178,12 @@ version names as a parent.
 - Several heads (a concurrent edit): the heads are sorted by version id and folded through the
   app's `resolve`: the first two resolve to one value, which resolves with the third, and so on.
   `KeepLocal` and `KeepRemote` pick one of the two sides in that order. `Merged(body)` takes the
-  body, with the larger `modifiedMs`. The fold does not write anything. Every device computes the
-  same record from the same heads.
+  body, with the larger `modifiedMs`. Each side carries its own writer, so a tie in `lastWriterWins`
+  breaks on the writers, never on the device that folds. The fold does not write anything. Every
+  device computes the same record from the same heads.
+- A head this device cannot open (for instance one sealed under an epoch key it does not hold) holds
+  its whole record: the record is not folded from the heads it can open, and the app's value and
+  the record's base stay as they are until the key arrives. The record is counted as unreadable.
 - A device that edits a record names every current head as the parents of its new version, which
   ends the conflict for everyone.
 
@@ -632,6 +636,9 @@ Feeds grow with every change. A device compacts its own feed by writing a snapsh
 at the next seq, that carries what still matters:
 
 - the record versions it heads (its own versions that no counted version replaces),
+- its own versions that a counted version of another device names as a parent. Such a version is
+  not a head while that version counts, but if the other feed later stops counting (a rollback, a
+  removal) it would leave the record with no head at all,
 - every chain and cut entry in its own segments, whoever signed them,
 - a generation entry (kind 5), one more than the newest snapshot's before it,
 - its seen vector (kind 4): the highest seq it has verified for each device feed.

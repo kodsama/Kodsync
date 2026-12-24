@@ -52,6 +52,25 @@ void main() {
       );
     });
 
+    test('a tie goes to the larger writer of the two versions, not to the '
+        'device that resolves', () {
+      final local = OutgoingChange(
+        collection: 'notes',
+        id: 'n1',
+        body: Uint8List.fromList([1]),
+        modifiedMs: 100,
+        writerDeviceId: 'dev-b',
+      );
+      expect(
+        lastWriterWins(local, _remote(100, 'dev-a'), localDeviceId: 'dev-z'),
+        isA<KeepLocal>(),
+      );
+      expect(
+        lastWriterWins(local, _remote(100, 'dev-c'), localDeviceId: 'dev-z'),
+        isA<KeepRemote>(),
+      );
+    });
+
     test('a tie without a local device id keeps the remote value', () {
       expect(
         lastWriterWins(_local(100), _remote(100, 'dev-z')),

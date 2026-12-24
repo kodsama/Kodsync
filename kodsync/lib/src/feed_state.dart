@@ -931,6 +931,7 @@ class FeedView {
     required this.seenBy,
     this.chainAt = const {},
     this.changedSegments = const {},
+    this.namedParents = const {},
   });
 
   final ChainView chain;
@@ -965,6 +966,11 @@ class FeedView {
   /// the members' seen vectors must pass before the epoch before it is dropped.
   final Map<int, ({String device, int seq})> chainAt;
 
+  /// The parent ids (base64url) that each device's counted versions name, by
+  /// that device. A version named here is superseded, so it is not a head, but
+  /// it must survive in its author's feed while the naming version counts.
+  final Map<String, Set<String>> namedParents;
+
   /// This read with one more refusal, for a check the read does not make itself.
   FeedView withRefusal(FolderRefusal refusal) => FeedView(
     chain: chain,
@@ -976,6 +982,7 @@ class FeedView {
     seenBy: seenBy,
     chainAt: chainAt,
     changedSegments: changedSegments,
+    namedParents: namedParents,
   );
 
   /// Active members that the folder holds no accepted segment of. Compaction
@@ -1443,6 +1450,14 @@ class _FeedRead {
           if (!named.contains(b64u(n.id))) n,
       ];
     }
+    final namedParents = <String, Set<String>>{};
+    for (final nodes in byRecord.values) {
+      for (final n in nodes.values) {
+        namedParents.putIfAbsent(n.deviceId, () => {}).addAll([
+          for (final p in n.version.parents) b64u(p),
+        ]);
+      }
+    }
     final seen = <String, int>{
       for (final entry in accepted.entries)
         entry.key: entry.value.keys.reduce(max),
@@ -1505,6 +1520,7 @@ class _FeedRead {
       seenBy: seenBy,
       chainAt: chainAt,
       changedSegments: changedSegments,
+      namedParents: namedParents,
     );
   }
 }
@@ -1780,8 +1796,11 @@ class MergedRecord {
 /// sequence and gets the same value. The fold writes nothing: only a later
 /// edit ends a conflict.
 ///
-/// A head that does not open with [keys] is left out of the value and counted
-/// in [unreadable].
+/// A head that does not open with [keys] holds its record: the record is left
+/// out of the result, so the app keeps its value and the base does not move,
+/// until the key arrives. Each such head is counted in [unreadable]. A fold of
+/// the readable heads alone would be a value no device that reads them all
+/// ever folds.
 ///
 /// [routes] holds each route record by its id, with its body, or null once
 /// deleted. Concurrent heads settle on the newest write, a delete winning a
@@ -1812,7 +1831,7 @@ mergeFeedRecords({
         unreadable++;
       }
     }
-    if (opened.isEmpty) continue;
+    if (opened.length < heads.length) continue;
     if (opened.first.rec.collection == kRouteCollection) {
       final newest = opened
           .map((o) => o.rec)
@@ -1839,6 +1858,7 @@ mergeFeedRecords({
             body: current.deleted ? null : current.body,
             modifiedMs: current.modifiedMs,
             schema: current.schema,
+            writerDeviceId: current.writerDeviceId,
           ),
           IncomingChange(
             collection: next.rec.collection,

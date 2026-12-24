@@ -1692,39 +1692,45 @@ extension _FolderPools on Kodsync {
     // A batch that markPushed left dirty comes back with a new modifiedMs; the
     // seen set stops one that stays dirty from looping forever.
     final seen = <String>{};
+    var limit = _pushBatchSize;
     while (true) {
       final raw = await runAppCallback(
-        () => adapter.pendingChanges(limit: _pushBatchSize),
+        () => adapter.pendingChanges(limit: limit),
       );
+      if (raw.isEmpty) break;
       final batch = [
         for (final c in raw)
           if (seen.add('${c.collection}\u0000${c.id}\u0000${c.modifiedMs}')) c,
       ];
-      if (batch.isEmpty) break;
-      // The library's own collections are written by the library alone: an
-      // app record there would stand in for a member, kit or route record.
-      for (final c in batch) {
-        checkRecordName(c.collection, c.id);
-        if (isReservedCollection(c.collection)) {
-          throw ArgumentError.value(
-            c.collection,
-            'collection',
-            'is reserved for the library',
-          );
+      if (batch.isNotEmpty) {
+        // The library's own collections are written by the library alone: an
+        // app record there would stand in for a member, kit or route record.
+        for (final c in batch) {
+          checkRecordName(c.collection, c.id);
+          if (isReservedCollection(c.collection)) {
+            throw ArgumentError.value(
+              c.collection,
+              'collection',
+              'is reserved for the library',
+            );
+          }
         }
+        final r = await _folderPush(
+          adapter,
+          batch,
+          view,
+          remote,
+          bases,
+          handled,
+          oversized,
+        );
+        pushed += r.pushed;
+        conflicts += r.conflicts;
       }
-      final r = await _folderPush(
-        adapter,
-        batch,
-        view,
-        remote,
-        bases,
-        handled,
-        oversized,
-      );
-      pushed += r.pushed;
-      conflicts += r.conflicts;
-      if (raw.length < _pushBatchSize) break;
+      if (raw.length < limit) break;
+      // Rows this sync already saw and left dirty, such as oversized ones, come
+      // back first. Asking for that many more keeps a full batch of new rows.
+      limit = _pushBatchSize + (raw.length - batch.length);
     }
     return (pushed: pushed, conflicts: conflicts);
   }
@@ -1998,6 +2004,11 @@ extension _FolderPools on Kodsync {
     final entries = <FeedEntry>[];
     final applied = <IncomingChange>[];
     final done = <OutgoingChange>[];
+    // Bases move only once the writes they describe have landed. A crash before
+    // that leaves the old bases, so the next sync resolves the record again.
+    final remoteWins =
+        <({String id, MergedRecord record, Set<String> heads})>[];
+    final pushedBases = <String, Set<String>>{};
     var conflicts = 0;
     for (final c in batch) {
       final appliedBefore = applied.length;
@@ -2025,7 +2036,7 @@ extension _FolderPools on Kodsync {
         switch (choice) {
           case KeepRemote():
             applied.add(_incoming(theirs));
-            bases[id] = current;
+            remoteWins.add((id: id, record: theirs, heads: current));
             continue;
           case KeepLocal():
             break;
@@ -2065,15 +2076,17 @@ extension _FolderPools on Kodsync {
         continue;
       }
       entries.add(FeedEntry(FeedKind.record, version.encode()));
-      bases[id] = {b64u(await version.id())};
+      pushedBases[id] = {b64u(await version.id())};
       done.add(c);
     }
     await _appendFolderEntries(entries);
-    await _writeFolderBases(bases);
     if (applied.isNotEmpty) {
       await runAppCallback(() => adapter.applyRemote(applied));
     }
     if (done.isNotEmpty) await runAppCallback(() => adapter.markPushed(done));
+    bases.addAll(pushedBases);
+    await _advanceBases(adapter, remoteWins, bases);
+    await _writeFolderBases(bases);
     return (pushed: done.length, conflicts: conflicts);
   }
 
@@ -2090,9 +2103,9 @@ extension _FolderPools on Kodsync {
   /// Applies the records whose folder heads changed since [bases] and that are
   /// not in [skip]. A record the app holds an unpushed edit for is left alone:
   /// its base stays old, so the next push meets the remote head as a conflict
-  /// and the app's resolve decides. Each applied record's heads become its base,
-  /// so an unchanged record is not read again. Returns how many records were
-  /// applied.
+  /// and the app's resolve decides. Each applied record's heads become its base
+  /// once [SyncAdapter.applyRemote] has returned, so an unchanged record is not
+  /// read again. Returns how many records were applied.
   Future<int> _applyHeadChanges(
     SyncAdapter adapter,
     FeedView view,
@@ -2101,6 +2114,7 @@ extension _FolderPools on Kodsync {
     Set<String> skip,
   ) async {
     final incoming = <IncomingChange>[];
+    final pulled = <({String id, MergedRecord record, Set<String> heads})>[];
     for (final e in view.heads.entries) {
       if (skip.contains(e.key)) continue;
       final current = {for (final n in e.value) b64u(n.id)};
@@ -2112,13 +2126,34 @@ extension _FolderPools on Kodsync {
       )) {
         continue;
       }
-      bases[e.key] = current;
+      pulled.add((id: e.key, record: m, heads: current));
       incoming.add(_incoming(m));
     }
     if (incoming.isNotEmpty) {
       await runAppCallback(() => adapter.applyRemote(incoming));
     }
-    return incoming.length;
+    return _advanceBases(adapter, pulled, bases);
+  }
+
+  /// Moves the bases of records whose remote value was written. A record the
+  /// app edited after the write was checked is not in the app's store, so its
+  /// base stays old and the next sync resolves that edit against the remote.
+  /// Returns how many bases moved.
+  Future<int> _advanceBases(
+    SyncAdapter adapter,
+    List<({String id, MergedRecord record, Set<String> heads})> written,
+    Map<String, Set<String>> bases,
+  ) async {
+    var moved = 0;
+    for (final w in written) {
+      final edited = await runAppCallback(
+        () => adapter.hasPendingChange(w.record.collection, w.record.localId),
+      );
+      if (edited) continue;
+      bases[w.id] = w.heads;
+      moved++;
+    }
+    return moved;
   }
 
   static bool _sameHeads(Set<String> a, Set<String> b) =>
