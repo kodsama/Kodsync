@@ -368,7 +368,8 @@ A start is contested only when another device's write lands on the route between
 | `SyncReport.oversized` not empty | A record is too big to sync (a sealed record is at most 256 KiB). Each entry names the collection and id. The record stays dirty and the rest of the batch syncs. Log which collection; the app should keep records under 256 KiB sealed. |
 | `SyncApiException` `server_busy` (503) | "The sync server is busy. Trying again shortly." Retry after `details['retryAfter']`. From `sync`, read it on the route's `error.cause`. |
 | `ImpostorOfferException` (an `InvalidCodeException`) from `approveOffer` | "This QR belongs to a device pretending to be one of yours. Do not add it." |
-| other `SyncApiException`, socket and timeout errors | "Could not reach the sync server." Retry later; never wipe on a network error. |
+| `RouteOutcome.error` is a `RouteUnavailableException` without a `code` | The route could not be reached: no DNS answer, a refused connection, a timeout or a TLS refusal. A sync does not throw for it; other routes still sync. "Could not reach the sync server." Retry later; never wipe on a network error. |
+| other `SyncApiException`, and socket or timeout errors from a call outside sync | "Could not reach the sync server." Retry later; never wipe on a network error. |
 
 `KodsyncException.code` is a short string, or null when none is set; branch on it, never on `message`. `SyncApiException` carries `status`, `code`, `message` and `details`; branch on `code`, show your own translated text, never the English `message`.
 

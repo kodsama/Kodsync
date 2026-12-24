@@ -537,6 +537,9 @@ an `http` origin.
 - **Server certificate**: the client needs an X.509 chain with an ML-DSA-87 key to complete the TLS
   profile. No public certificate authority issues one, so the operator runs a private CA and gives clients
   its root in `trustAnchorsPem`. A classical certificate fails the handshake.
+- **Local folders on a hung mount**: the library sets no timeout on local file-system calls. A folder
+  the OS mounts from a network share that stopped answering blocks the call on it, so a sync waits
+  until the OS gives up. The routes after it are read only once that call returns.
 - **Side channels**: the package's primitives are OpenSSL's. The Dart code around them has no
   constant-time guarantee. The compares go through libcrypto's `CRYPTO_memcmp`. Timing attacks need code
   running on the device itself.
@@ -674,7 +677,8 @@ reveals its public address and port to the other member only. A member's key is 
 session that carries them.
 
 Endpoints come from other members, so a hostile member chooses where a device dials. The dial refuses
-unspecified, link-local and multicast addresses, IPv4-mapped forms included. A host name, and a numeric
+unspecified, link-local and multicast addresses. An IPv6 form that carries an IPv4 address (IPv4-mapped,
+NAT64 `64:ff9b::/96`, or IPv4-compatible) is refused when the IPv4 address inside it is. A host name, and a numeric
 IPv4 form such as `0x7f.1` or `2130706433`, is resolved first: every address it resolves to must pass, and
 each is tried in order. Loopback stays dialable, because pools on one machine use it. A hostile member can
 therefore make a device open a TCP connection to a local port and send a TLS ClientHello there. It learns

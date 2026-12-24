@@ -253,7 +253,9 @@ later sync.
   400, 403, 409 and 413. Any other error, `507 quota_exceeded` for one, makes the route
   unavailable for the rest of that sync.
 - An app-written `FolderStore` throws `RouteUnavailableException` when the whole store is
-  unreachable. A refusal of one file is any other `KodsyncException`.
+  unreachable. The library's own stores do the same for a DNS miss, a refused connection, a timeout
+  or a TLS refusal, whatever error class it arrives as. A refusal of one file is any other
+  `KodsyncException`.
 
 ## Route list records
 
