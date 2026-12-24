@@ -11,6 +11,11 @@ the release pipeline.
 
 ### Breaking
 
+- `SyncAdapter.applyRemote` must leave a row with an unpushed local edit untouched, unless the
+  change's new `IncomingChange.settles` equals the row's `modifiedMs`: check and write in one
+  transaction. `hasPendingChange` is asked before and after `applyRemote`.
+  `lastWriterWins` breaks ties on the two versions' writers (`OutgoingChange.writerDeviceId`).
+- Server: feed segments count against the writer's byte budget.
 - Join layout v2: the answer names the member's signing key and the welcome is signed by it. A
   1.4 member's answer or welcome is refused, so both devices run this version to join.
 - Server: `POST /v1/feed-pools` needs a `challenge` and a `signature` (purpose `create-pool`) by
@@ -39,6 +44,16 @@ the release pipeline.
 
 ### Security
 
+- Server: a removed device can no longer become the owner through recovery, an owner entry that
+  arrives before the device it names is kept and applied when that device lands, and a new device
+  cannot take a key any device of the pool has held. Feed segments count against their writer's
+  budget; writes that apply no chain entry stop at three quarters of the pool limit, and only a
+  removal of a device still in the pool is exempt.
+- Relayed inbound handshakes share one cap of four. A join checks the inviter's key before it
+  opens the pool or moves any file. A read makes at most 2048 own-segment signature checks, a
+  forged feed costs one, and a rekey counts only from its actor's own feed.
+- The OpenSSL that signs releases runs only in the signing step, built in a job that holds no
+  secret; SECURITY.md states what the archive hash does and does not prove.
 - A device that deletes its own feed files can no longer drop a chain entry the pool took, such as
   the owner's removal of that device: rekey backing counts archived and refused segments, and a
   stored entry missing from the folder is read from the archive.
@@ -100,6 +115,15 @@ the release pipeline.
 
 ### Fixed
 
+- Bases move only after `applyRemote` and `markPushed` return, so a crash between them no longer
+  undoes a settled conflict. An edit made while a pull or a resolve runs is kept.
+- Compaction keeps a version another device's version names as parent, so a record never loses its
+  last head. Oversized rows no longer hold back the valid edits behind them. A record with a head
+  this device cannot open is held, not folded in part. Every device picks the same winner in a tie.
+- A record error after the TLS handshake is an integrity failure. Server rate windows survive
+  wall-clock steps; a removed device's byte charge goes with its row; the mailbox no longer holds
+  a second database connection inside a write. CI brings the compose stack up and checks the proxy,
+  the admin port and the sync container's lack of egress.
 - A local edit to a record with a head this device cannot open yet waits, dirty, instead of
   replacing a version nobody on the device has read.
 - The server lists each folder once, and lists and deletes by path prefix instead of a full scan.

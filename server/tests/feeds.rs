@@ -1108,6 +1108,47 @@ async fn a_removal_is_not_refused_for_quota_while_others_fill_the_pool() {
 }
 
 #[tokio::test]
+async fn a_copied_removal_already_applied_earns_no_exemption() {
+    // The owner removes Carol. Bob then fills his half, and a segment of his
+    // that carries a copy of that old removal is refused like any other: only
+    // a removal of a device still in the pool may pass the budget.
+    let h = Harness::with_config(|c| c.pool_bytes = 256 * 1024).await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let carol = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    add_member(&h, &pool, 2, &carol).await;
+    let removal = chain(
+        &pool,
+        &pool.owner,
+        103,
+        Kind::Remove,
+        &remove_payload(&carol.id),
+    );
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        3,
+        std::slice::from_ref(&removal),
+    )
+    .await
+    .expect(201);
+    let mut seq = 0;
+    loop {
+        let reply = h.write_segment(&pool, &bob_token, &bob, seq, &[]).await;
+        if reply.status.as_u16() != 201 {
+            reply.expect_error(507, "device_quota_exceeded");
+            break;
+        }
+        seq += 1;
+    }
+    h.write_segment(&pool, &bob_token, &bob, seq, &[removal])
+        .await
+        .expect_error(507, "device_quota_exceeded");
+}
+
+#[tokio::test]
 async fn a_removal_by_a_device_at_its_budget_is_accepted() {
     // The owner fills its own half with segments; its removal still goes in.
     let h = Harness::with_config(|c| c.pool_bytes = 256 * 1024).await;

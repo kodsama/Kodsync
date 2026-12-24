@@ -389,13 +389,23 @@ struct Checked {
     removes: bool,
 }
 
-/// Whether a verified entry removes a device its signer may remove: the owner
-/// removing another device, or a device removing itself.
-fn removes_member(pool: &PoolRow, entry: &Entry) -> bool {
-    matches!(
-        Payload::parse(entry.kind, &entry.payload),
-        Ok(Payload::Remove { ref device_id }) if entry.actor == pool.owner_id || *device_id == entry.actor
-    )
+/// Whether a verified entry removes a device its signer may remove, the owner
+/// removing another device or a device removing itself, and that device is
+/// still in the pool. A removal already applied is an old signed entry any
+/// member can copy, so it earns no exemption from the budget.
+async fn removes_member(
+    conn: &mut AnyConnection,
+    pool: &PoolRow,
+    entry: &Entry,
+) -> Result<bool, ApiError> {
+    match Payload::parse(entry.kind, &entry.payload) {
+        Ok(Payload::Remove { ref device_id })
+            if entry.actor == pool.owner_id || *device_id == entry.actor =>
+        {
+            device_live(conn, &pool.id, device_id).await
+        }
+        _ => Ok(false),
+    }
 }
 
 async fn precheck_segment(
@@ -433,7 +443,7 @@ async fn precheck_segment(
         let key = match Entry::parse(raw) {
             Ok(entry) => match entry_key(conn, pool, &entry).await? {
                 Some(key) if chain::verify_entry(&entry, &pool.app, &pool.id, &key) => {
-                    removes |= removes_member(pool, &entry);
+                    removes |= removes_member(conn, pool, &entry).await?;
                     Some(key)
                 }
                 _ => None,
