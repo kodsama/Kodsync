@@ -7,6 +7,10 @@ This is for any app that integrates Kodsync. The package is Dart over OpenSSL, w
 ## Wiring
 
 ```dart
+import 'package:kodsync/directory.dart';
+import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/webdav.dart';
+
 final sync = Kodsync(
   config: SyncConfig(
     appId: 'notes',                       // fixed per app, never changes
