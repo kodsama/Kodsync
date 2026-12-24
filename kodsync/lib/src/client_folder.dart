@@ -375,7 +375,8 @@ extension _FolderPools on Kodsync {
     for (final r in routes.whereType<ServerPoolRoute>()) {
       final origin = r.origin!;
       final token = await entitlement?.call(poolId, origin.origin);
-      await _reachServer(
+      await reachRoute(
+        'the server',
         () => _apiFor(origin).createFeedPool(
           poolId: poolId,
           app: config.appId,
@@ -1731,12 +1732,6 @@ extension _FolderPools on Kodsync {
       for (final m in view.chain.members.values)
         if (m.active) m.id,
     };
-    // A snapshot that deletes nothing only adds a segment: wait until every
-    // other active member has verified some of this feed.
-    for (final member in active) {
-      if (member == _dev.id || !view.seen.containsKey(member)) continue;
-      if ((view.seenBy[member]?[_dev.id] ?? -1) < 0) return;
-    }
     try {
       await _folderWriter(p.keys.poolId)
           .compact(view: view, activeMembers: active);

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -816,27 +815,6 @@ class Kodsync {
     }
   }
 
-  /// Runs a direct server call. A server that cannot be reached is a route
-  /// that is down, which [ServerStore] reports as [RouteUnavailableException]
-  /// too; the transport failures here are the ones that call can raise.
-  Future<T> _reachServer<T>(Future<T> Function() call) async {
-    try {
-      return await call();
-    } on Object catch (e) {
-      if (e is http.ClientException ||
-          e is SocketException ||
-          e is TimeoutException ||
-          e is TlsFailure ||
-          e is PeerException) {
-        throw RouteUnavailableException(
-          'the server could not be reached: $e',
-          cause: e,
-        );
-      }
-      rethrow;
-    }
-  }
-
   Future<SessionGrant> _openSessionAs(
     Uri server,
     String poolId,
@@ -1284,7 +1262,8 @@ class Kodsync {
   Future<void> _registerOn(Uri origin, _Pool p) async {
     final entries = await _chainEntries();
     try {
-      await _reachServer(
+      await reachRoute(
+        'the server',
         () => _apiFor(origin).createFeedPool(
           poolId: p.keys.poolId,
           app: config.appId,
@@ -1555,7 +1534,7 @@ class Kodsync {
     final Uint8List package;
     try {
       final kitId = await kitIdOf(entropy);
-      package = await _reachServer(() => api.getKit(kitId));
+      package = await reachRoute('the server', () => api.getKit(kitId));
     } on SyncApiException catch (e) {
       if (e.code == 'kit_not_found') throw const WrongRecoveryWordsException();
       rethrow;
