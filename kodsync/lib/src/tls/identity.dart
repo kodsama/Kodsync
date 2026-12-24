@@ -191,7 +191,12 @@ Handle _selfSigned(OpenSsl lib, Handle key, String commonName) {
         'DNS:$commonName'.toNativeUtf8(allocator: arena),
       );
       if (san == nullptr) {
+        // Unreachable: the name check above leaves only names OpenSSL takes,
+        // and a longer one fails first, at the subject's 64-character cap; so
+        // this fails only when an allocation does.
+        // coverage:ignore-start
         throw TlsFailure('X509V3_EXT_conf_nid: ${lib.drainErrors()}');
+        // coverage:ignore-end
       }
       try {
         checkOpenSsl(lib, lib.x509AddExt(cert, san, -1), 'X509_add_ext');

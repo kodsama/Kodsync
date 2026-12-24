@@ -6,12 +6,84 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 
 ## Unreleased
 
+Fixes from a second audit of the package.
+
+### Breaking
+
+- `Kodsync.close()` returns a `Future` and stops the peer server, offer reposts and `changes()`
+  polls, as documented. Await it.
+- `acceptWelcome` on a welcome already used throws `StateError`. After a join landed and a later
+  step failed, call `sync(adapter)` instead of retrying the accept.
+- An oversized feed segment throws `SegmentTooLargeException` instead of `ArgumentError`.
+- Stores throw `RouteUnavailableException` for a route they cannot reach, where some raised a raw
+  `SocketException`, `http.ClientException`, `PeerException` or `TlsFailure`.
+- `RecordTooLargeException` is no longer exported; no public call throws it.
+
+### Security
+
+- A recovery kit entry no longer outranks a member's entry at the same seq. Such a fork has no
+  winner until the owner writes at that seq, so the recovery words cannot rewrite entries the
+  pool already built on, such as a removal.
+- A folder read that does not extend the chain this device adopted holds the sync's writes. It
+  can no longer drop this device's keys, skip a rotation or keep writing under a removed device's
+  epoch.
+- A rekey stands only when the segment that carries it backs it, and its `fromSeq` is at most
+  the next seq.
+- Chain reads verify each distinct entry once and cap candidates and signature checks per seq,
+  so a hostile folder cannot force unbounded work.
+- The recovery contest ends at the completion the chain accepted. Planted `recover/` files and
+  re-stored old segments no longer hide a member's write.
+- The recovery kit's device id and the id of a device under recovery cannot be added.
+- Route failures (DNS, refused connection, timeout, TLS refusal) take that route down and sync
+  fails over to the others. A refused or unreadable top-level listing does the same.
+- Server listings are capped at 100000 names and filtered to safe names. API path segments are
+  percent-encoded, and `.` and `..` are refused before any request.
+- Punch and dial refuse link-local, multicast and unspecified addresses written in NAT64 and
+  IPv4-compatible IPv6 forms.
+- Inbound peer connections are capped per source address until their TLS handshake ends.
+- AES-256-GCM and AES key wrap refuse a key that is not 32 bytes before native use; a shorter key
+  was read past its buffer. `OpenSslRandom.bytes` refuses a negative length, and `hkdfSha512` a
+  length outside 1 to 16320.
+- `DirectoryStore` writes temporary files owner-only before any byte lands in them.
+- Recovery words are not echoed in error messages.
+
+### Fixed
+
+- A pulled change no longer overwrites a row with an unpushed local edit: `hasPendingChange` is
+  checked again before `applyRemote`.
+- Retrying `acceptWelcome` no longer leaves the pool it just joined.
+- The joining device waits for its admission until the invite window ends, not about 8 seconds.
+- A failed `createPool` leaves no pool behind, so a retry works.
+- `leavePool` and `forgetPool` wipe before they forget; a failed wipe finishes on the next sync.
+- Transport failures in `createPool`, `addRoute` and `recover` are `RouteUnavailableException`.
+- A removed member's record the owner never pulled reaches the owner's app when the owner seals
+  it again after the rotation.
+- Pushes and re-seals larger than one segment are split by size. Compaction skips only a snapshot
+  that does not fit, writes no snapshot while a member blocks it, and deletes from the folder
+  listing instead of from seq 0.
+- A folder route the app cannot open appears in `SyncReport.routes` with its error.
+- `changes()` polls no longer change the route state of a running sync, and a left pool ends the
+  stream with `NotInPoolException`.
+- Two genesis entries in an unpinned read are listed as a fork.
+- A malformed server removal, wrap, backup or blob reference raises the package's own error
+  instead of `FormatException` or `TypeError`. A recovery snapshot reports an integrity failure
+  instead of "no member answers".
+- The Host header brackets an IPv6 address.
+- WebDAV: relative hrefs, numeric character references, impossible dates and pre-1970 times.
+- Server file reads are capped at 8 MiB. Server messages are cut without splitting a character,
+  and bidi and C1 controls are removed.
+- Socket errors on a peer session surface as `PeerException`. An empty hello claim reads as no
+  hello yet. `TlsIdentity.fromSeed` refuses a name that is not a DNS name. `DerValue.asInt`
+  refuses integers above 2^53.
+- Orphan pool slots are dropped on open; replaced pool keys are disposed.
+- The install snippet in `kodsync/README.md` names v1.4.0.
+
 ### Changed
 
 - Chain rules run in one engine, the feed reader. The stored chain keeps what it
   verified and no longer re-applies entries itself, so the two can no longer drift.
 - Internal cleanup: recovery routes, offer routes and rendezvous sealing each share
-  one code path, and the longest sync and load methods are split.
+  one code path, and the longest sync, load and chain methods are split.
 
 ## 1.4.0 - 2026-12-23
 

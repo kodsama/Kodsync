@@ -112,6 +112,23 @@ void main() {
     });
   });
 
+  test('a change poll whose route is down reports the route error and polls '
+      'on', () async {
+    final folder = _RootRefusingFolder();
+    final g = await folderGroup(2, folder: folder);
+    await g.syncAll();
+
+    folder.refuseNextFeedsListing = true;
+    final error = Completer<Object>();
+    var resyncs = 0;
+    final sub = g.owner
+        .changes(pollEvery: const Duration(milliseconds: 1))
+        .listen((_) => resyncs++, onError: error.complete);
+    expect(await error.future, isA<RouteUnavailableException>());
+    await sub.cancel();
+    expect(resyncs, 1);
+  });
+
   group('a folder route whose open fails', () {
     test('is a route outcome of the sync with its error', () async {
       final secrets = MemorySecretStore();

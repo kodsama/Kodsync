@@ -1460,7 +1460,13 @@ void main() {
           app: _app,
           poolId: _pool,
           segments: const [],
-          loose: [pinned, await genesisBy(_carol, w.carol)],
+          // An entry that does not parse is left to the chain rules, which
+          // refuse it; the genesis pin only looks at entries it can read.
+          loose: [
+            pinned,
+            await genesisBy(_carol, w.carol),
+            Uint8List.fromList([1, 2, 3]),
+          ],
           archive: MemoryFeedArchive(),
           genesis: await sha512(pinned),
         );

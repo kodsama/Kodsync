@@ -4,13 +4,10 @@ part of 'client.dart';
 /// chain and epoch wraps live in its replica and routes as signed device feeds
 /// (`docs/modes.md`).
 extension _FolderPools on Kodsync {
-  // A pool that was left or removed has no folder either, and the caller
-  // learns that as a missing pool rather than a programming error.
+  // Every path that sets the pool opens its folder first, so a missing folder
+  // is a pool that was never joined, or was left or removed.
   FolderMode get _requireFolder =>
-      _folder ??
-      (_pool == null
-          ? throw const NotInPoolException()
-          : throw StateError('the folder of this pool is not open'));
+      _folder ?? (throw const NotInPoolException());
 
   /// The shared folder [descriptor] names, opened by the app's [OpenFolder].
   Future<FolderMode> _openSharedFolder(Map<String, Object?> descriptor) async {
