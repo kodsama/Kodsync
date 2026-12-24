@@ -17,6 +17,7 @@ class ChainDevice implements ChainMemberRecord {
 
   @override
   final Uint8List signPub;
+  @override
   final Uint8List boxPub;
   @override
   final bool active;

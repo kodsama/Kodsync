@@ -2,7 +2,7 @@ import 'dart:typed_data';
 
 import 'chain.dart';
 import 'cms.dart' show wireVerifies;
-import 'codec.dart' show b64u;
+import 'codec.dart' show b64u, constantTimeEquals;
 import 'config.dart';
 import 'crypto.dart' show kKemPubBytes, kSignPubBytes, sha512;
 import 'members.dart' show isValidDeviceId;
@@ -56,6 +56,9 @@ abstract interface class ChainFacts {
 
   /// The signing key of the active member [deviceId], or null.
   Uint8List? memberSignPub(String deviceId);
+
+  /// Whether a device the chain ever admitted holds [signPub] or [boxPub].
+  bool holdsKey(Uint8List signPub, Uint8List boxPub);
 }
 
 /// One device as a chain reader holds it, for the membership queries of
@@ -63,6 +66,7 @@ abstract interface class ChainFacts {
 abstract interface class ChainMemberRecord {
   bool get active;
   Uint8List get signPub;
+  Uint8List get boxPub;
 }
 
 /// The membership queries of [ChainFacts], written once over the devices a
@@ -91,6 +95,13 @@ mixin ChainMembership implements ChainFacts {
   @override
   Uint8List? memberSignPub(String deviceId) =>
       isActive(deviceId) ? devices[deviceId]!.signPub : null;
+
+  @override
+  bool holdsKey(Uint8List signPub, Uint8List boxPub) => devices.values.any(
+    (d) =>
+        constantTimeEquals(d.signPub, signPub) ||
+        constantTimeEquals(d.boxPub, boxPub),
+  );
 }
 
 /// The signature verdicts of one read's chain entries. A verdict depends on the
@@ -197,6 +208,11 @@ Future<String?> _refuseRule({
       if (idRefusal != null) return idRefusal;
       if (facts.isKnown(id)) return 'the device is already a member';
       if (facts.pendingDevice == id) return 'a recovery of the device is open';
+      // A hello is not signed, so anyone can copy a member's public keys into
+      // one. A second device with those keys would be that member twice.
+      if (facts.holdsKey(body.signPub!, body.boxPub!)) {
+        return 'the keys belong to a device the chain already admitted';
+      }
       if (facts.hasCaseVariant(id)) {
         return 'the device id collides with a member id';
       }
@@ -264,6 +280,9 @@ Future<String?> _refuseRule({
         return 'the kit is spent: replace it before recovering';
       }
       if (facts.isKnown(id)) return 'the device is already a member';
+      if (facts.holdsKey(body.signPub!, body.boxPub!)) {
+        return 'the keys belong to a device the chain already admitted';
+      }
       if (facts.hasCaseVariant(id)) {
         return 'the device id collides with a member id';
       }

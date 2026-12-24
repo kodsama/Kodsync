@@ -111,6 +111,8 @@ class _NoRecoveryFacts implements ChainFacts {
   bool hasCaseVariant(String deviceId) => false;
   @override
   Uint8List? memberSignPub(String deviceId) => null;
+  @override
+  bool holdsKey(Uint8List signPub, Uint8List boxPub) => false;
 }
 
 void main() {
@@ -933,6 +935,40 @@ void main() {
         ),
         'recovery for the kit device id',
       );
+    });
+
+    test('a new device id with a known device\'s keys is refused, in an add '
+        'or a recovery, removed devices included', () async {
+      for (final copied in [bob, carol]) {
+        await _expectRefused(
+          log,
+          await log.entry(
+            ChainKind.add,
+            alice.id,
+            ChainPayload.add(
+              deviceId: erin.id,
+              signPub: copied.signPub,
+              boxPub: erin.boxPub,
+            ),
+            alice.sign,
+          ),
+          'add with the sign key of ${copied.id}',
+        );
+        await _expectRefused(
+          log,
+          await log.entry(
+            ChainKind.recoverStart,
+            kKitActor,
+            ChainPayload.recoverStart(
+              deviceId: erin.id,
+              signPub: erin.signPub,
+              boxPub: copied.boxPub,
+            ),
+            kit.sign,
+          ),
+          'recovery with the box key of ${copied.id}',
+        );
+      }
     });
 
     test('an add of the device whose recovery is open is refused', () async {

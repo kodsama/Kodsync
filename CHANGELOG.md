@@ -18,9 +18,11 @@ Fixes from a second audit of the package.
 - Stores throw `RouteUnavailableException` for a route they cannot reach, where some raised a raw
   `SocketException`, `http.ClientException`, `PeerException` or `TlsFailure`.
 - `RecordTooLargeException` is no longer exported; no public call throws it.
+- The chain refuses an add or a recovery whose keys a device it admitted already holds.
 
 ### Added
 
+- `Welcome` is exported: it is the type of `IncomingWelcome.welcome`.
 - `MalformedListingException`: a store raises it for a listing it cannot read as names. At a
   top-level listing it takes the route down, as `FolderLimitException` does.
 
@@ -38,7 +40,10 @@ Fixes from a second audit of the package.
   so a hostile folder cannot force unbounded work.
 - The recovery contest ends at the completion the chain accepted. Planted `recover/` files and
   re-stored old segments no longer hide a member's write.
-- The recovery kit's device id and the id of a device under recovery cannot be added.
+- The recovery kit's device id, the id of a device under recovery, and keys a device the chain
+  admitted already holds cannot be added. A hello is not signed, so its keys can be copied.
+- A welcome sent again to a device that is already a member, after its first one never arrived,
+  is sealed to that member's registered box key, so a hello that copies its keys cannot open it.
 - Route failures (DNS, refused connection, timeout, TLS refusal) take that route down and sync
   fails over to the others. A refused or unreadable top-level listing does the same.
 - Server listings are capped at 100000 names and filtered to safe names. API path segments are
@@ -57,6 +62,8 @@ Fixes from a second audit of the package.
 - A pulled change no longer overwrites a row with an unpushed local edit: `hasPendingChange` is
   checked again before `applyRemote`.
 - Retrying `acceptWelcome` no longer leaves the pool it just joined.
+- A device whose welcome was lost after its admission joins by offering again; it is welcomed at
+  the chain head with no second admission.
 - The joining device waits for its admission until the invite window ends, not about 8 seconds.
 - A failed `createPool` leaves no pool behind, so a retry works.
 - `leavePool` and `forgetPool` wipe before they forget; a failed wipe finishes on the next sync.

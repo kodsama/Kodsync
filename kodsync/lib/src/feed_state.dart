@@ -46,6 +46,7 @@ class FeedMember implements ChainMemberRecord {
   final String id;
   @override
   Uint8List signPub;
+  @override
   Uint8List boxPub;
   @override
   bool active = true;

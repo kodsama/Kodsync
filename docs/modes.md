@@ -125,13 +125,13 @@ Rules applied to each type in a feed pool:
 | Type | Accepted when |
 | --- | --- |
 | genesis | seq 0, signed by the creator's own key, the first owner |
-| add | actor is an active device; the new device id is unused, including ids of removed devices |
+| add | actor is an active device; the new device id is unused, including ids of removed devices, and is not the device of an open recovery; neither of its keys belongs to a device the chain ever admitted |
 | remove | actor is the owner, or removes itself; the owner cannot remove itself while another device is active, so it transfers ownership first |
 | owner | actor is the owner; the target is another active device |
 | kit | actor is the owner |
 | rotate | a rotation is due (a remove or rekey left another active member); actor is the owner, or the device whose rekey made it due; epoch is the next one; the wraps sit at the path its commitment `SHA-512(u32(epoch) \|\| key \|\| auth)` names, and `auth` binds the head the entry follows |
 | rekey | actor is the device; the new key signs its own position and `fromSeq`; `fromSeq` never moves back |
-| recover-start | actor is the kit, signed by its key; no other recovery is open; the chain does not know the device id (no member, removed device or earlier recovery used it) |
+| recover-start | actor is the kit, signed by its key; no other recovery is open; the chain does not know the device id (no member, removed device or earlier recovery used it), nor either of its keys |
 | recover-cancel | actor is an active member; names the open recovery |
 | recover-complete | actor is the kit; names the open recovery; carries an active member's countersign of that recovery's start, or the recovery clock has passed the wait with no contest (see Recovery); then adds the device and makes it the owner |
 
