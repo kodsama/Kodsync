@@ -125,6 +125,17 @@ void main() {
         throwsA(isA<IntegrityException>()),
       );
     });
+    test('asInt reads up to 2^53 and refuses a larger integer', () {
+      expect(derDecode(derInt(1 << 53)).asInt(), 1 << 53);
+      expect(
+        () => derDecode(derInt((1 << 53) + 1)).asInt(),
+        throwsA(isA<IntegrityException>()),
+      );
+      expect(
+        () => derDecode(derInt(1 << 56)).asInt(),
+        throwsA(isA<IntegrityException>()),
+      );
+    });
     rejects('empty integer', hexBytes('0200'));
     rejects('SET out of DER order', hexBytes('3106020102020101'));
     rejects('SET with a repeated element', hexBytes('3106020101020101'));

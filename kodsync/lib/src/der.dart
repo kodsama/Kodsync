@@ -17,8 +17,9 @@ const int kDerMaxInput = 16 * 1024 * 1024;
 /// The deepest nesting accepted. The CMS profiles reach depth 9.
 const int kDerMaxDepth = 12;
 
-/// The most children one constructed value may hold. The largest the CMS
-/// profiles use is the SignedData set of four and the attribute sets of two.
+/// The most children one constructed value may hold. The largest field list the
+/// CMS profiles read is eight, the KEMRecipientInfo sequence in cms.dart. The
+/// cap leaves room above it and stops a wide flat list early.
 const int kDerMaxChildren = 64;
 
 /// The most values one parse may build. A CMS profile needs about 40, so the
@@ -135,12 +136,10 @@ class DerValue {
   /// Parsed children of a constructed value; empty for a primitive one.
   final List<DerValue> children;
 
-  bool get constructed => tag & 0x20 != 0;
-
   /// The child at [index], which must exist.
   DerValue at(int index) => children[index];
 
-  /// The value of an INTEGER that is non-negative and fits [_maxSafeInt].
+  /// The value of an INTEGER that is non-negative and at most [_maxSafeInt].
   int asInt() {
     _expectTag(kTagInteger);
     final c = content;
@@ -150,6 +149,7 @@ class DerValue {
     for (final b in c) {
       v = (v << 8) | b;
     }
+    if (v > _maxSafeInt) _malformed('integer too large');
     return v;
   }
 

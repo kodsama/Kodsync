@@ -23,11 +23,14 @@ Uint8List flipByte(List<int> bytes, int index) {
   return out;
 }
 
+/// Whether [v] is constructed: bit 6 of its tag, the form bit.
+bool _isConstructed(DerValue v) => v.tag & 0x20 != 0;
+
 /// Rebuilds [v] with the node [target] replaced by [value]. Every other node
 /// keeps its input bytes, so one edit is the only difference.
 Uint8List reencode(DerValue v, DerValue target, Uint8List value) {
   if (identical(v, target)) return value;
-  if (!v.constructed) return v.raw;
+  if (!_isConstructed(v)) return v.raw;
   return derTlv(
     v.tag,
     cat([for (final c in v.children) reencode(c, target, value)]),
