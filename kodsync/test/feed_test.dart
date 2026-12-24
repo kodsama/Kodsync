@@ -1431,27 +1431,46 @@ void main() {
   });
 
   group('hostile reads', () {
+    /// A genesis entry that names [id] as its creator and owner, signed by [signer].
+    Future<Uint8List> genesisBy(String id, SignKey signer) async {
+      final chain = _Chain();
+      return chain.add(
+        kind: ChainKind.genesis,
+        actor: id,
+        signer: signer,
+        payload: ChainPayload.genesis(
+          kitPackage: Uint8List(366),
+          kitWrapCommit: Uint8List(64),
+          deviceId: id,
+          signPub: signer.publicKey,
+          boxPub: Uint8List(kKemPubBytes),
+          kitSignPub: Uint8List(kSignPubBytes),
+          kitId: Uint8List(32),
+          kitBoxPub: Uint8List(kKemPubBytes),
+        ),
+      );
+    }
+
+    test(
+      'once the pool\'s genesis is pinned, a second genesis is not read',
+      () async {
+        final pinned = await genesisBy(_owner, w.owner);
+        final view = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: const [],
+          loose: [pinned, await genesisBy(_carol, w.carol)],
+          archive: MemoryFeedArchive(),
+          genesis: await sha512(pinned),
+        );
+        expect(view.chain.owner, _owner);
+        expect(view.chain.forks, isEmpty);
+      },
+    );
+
     test('two genesis entries with no pinned genesis are listed as a fork, '
         'and the view is empty', () async {
-      Future<Uint8List> genesisBy(String id, SignKey signer) async {
-        final chain = _Chain();
-        return chain.add(
-          kind: ChainKind.genesis,
-          actor: id,
-          signer: signer,
-          payload: ChainPayload.genesis(
-            kitPackage: Uint8List(366),
-            kitWrapCommit: Uint8List(64),
-            deviceId: id,
-            signPub: signer.publicKey,
-            boxPub: Uint8List(kKemPubBytes),
-            kitSignPub: Uint8List(kSignPubBytes),
-            kitId: Uint8List(32),
-            kitBoxPub: Uint8List(kKemPubBytes),
-          ),
-        );
-      }
-
       final view = await readFeeds(
         signatures: SignatureCache(),
         app: _app,

@@ -481,9 +481,10 @@ Future<Map<int, List<_Candidate>>> _candidatesBySeq(
       continue;
     }
     final hash = await entry.hash();
-    if (!seen.add(b64u(hash))) continue;
     final held = bySeq.putIfAbsent(entry.seq, () => []);
-    if (held.length < kChainCandidatesPerSeq) held.add(_Candidate(entry, hash));
+    if (held.length < kChainCandidatesPerSeq && seen.add(b64u(hash))) {
+      held.add(_Candidate(entry, hash));
+    }
   }
   return bySeq;
 }
