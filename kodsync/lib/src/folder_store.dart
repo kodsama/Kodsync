@@ -115,15 +115,17 @@ class FolderLimits {
 }
 
 /// Raised by a store when a body or a listing is over its cap. A caller refuses
-/// the feed it was reading, not the sync.
+/// the feed it was reading, not the sync; a top-level listing over its cap takes
+/// its route down, as [RouteUnavailableException] does.
 class FolderLimitException extends KodsyncException {
   const FolderLimitException(super.message);
 }
 
 /// Raised by a store that could not be reached or refused the request as a
 /// whole, such as an HTTP error from its provider. A sync then skips that
-/// route and goes on through the others; a refusal of one file or listing is
-/// a plain [KodsyncException] and refuses only that feed.
+/// route and goes on through the others; a refusal of one file or of a feed's
+/// listing is a plain [KodsyncException] and refuses only that feed. A refusal
+/// of the top-level `feeds` listing is the route's, as if it were unreachable.
 ///
 /// [code] and [cause] keep what the provider said: a server's `rate_limited`,
 /// `server_busy` or `quota_exceeded`, with its `SyncApiException` and so its

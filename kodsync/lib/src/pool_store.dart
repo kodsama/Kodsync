@@ -48,10 +48,15 @@ class OpenRoute {
 /// - A route that fails is marked down for the rest of the sync, and the
 ///   replica carries on: a sync with every route down still commits locally.
 class PoolStore implements FolderStore {
-  PoolStore(this.replica, this.routes);
+  PoolStore(this.replica, this.routes, {this.unopened = const {}});
 
   final FolderStore replica;
   final List<OpenRoute> routes;
+
+  /// Store routes this device could not open, each with the error that stopped
+  /// it. They take no part in the sync, which reports each one as a skipped
+  /// route.
+  final Map<PoolRoute, Object> unopened;
 
   Iterable<OpenRoute> get _up => routes.where((r) => r.up);
 
@@ -75,7 +80,14 @@ class PoolStore implements FolderStore {
 
   bool _local(String path) => routes.isEmpty || _onReplica(path);
 
-  Future<T?> _on<T>(OpenRoute r, Future<T> Function(FolderStore s) call) async {
+  /// [root] marks a listing of a top-level directory, which names every feed or
+  /// file of its kind. A refusal of such a listing is the route's failure, since
+  /// no single feed is at fault.
+  Future<T?> _on<T>(
+    OpenRoute r,
+    Future<T> Function(FolderStore s) call, {
+    bool root = false,
+  }) async {
     try {
       return await call(r.store);
     } on RouteUnavailableException catch (e, st) {
@@ -84,8 +96,8 @@ class PoolStore implements FolderStore {
       // A refusal of one file or listing goes to the engine, which refuses
       // that feed alone, as with one folder. A transport failure that a store
       // let through still means the route is down.
-      if (!isRouteFailure(e)) rethrow;
-      return _down(r, e, st);
+      if (root || isRouteFailure(e)) return _down(r, e, st);
+      rethrow;
     } on Object catch (e, st) {
       return _down(r, e, st);
     }
@@ -103,8 +115,9 @@ class PoolStore implements FolderStore {
   @override
   Future<List<String>> list(String dir) async {
     final names = <String>{if (_local(dir)) ...await replica.list(dir)};
+    final root = !dir.contains('/');
     for (final r in _up.toList()) {
-      names.addAll(await _on(r, (s) => s.list(dir)) ?? const []);
+      names.addAll(await _on(r, (s) => s.list(dir), root: root) ?? const []);
     }
     return names.toList()..sort();
   }

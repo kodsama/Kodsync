@@ -125,6 +125,13 @@ class RecordTooLargeException extends KodsyncException {
   final String id;
 }
 
+/// Entries that would make one feed segment over its byte or entry cap. Raised
+/// before anything is archived or published, so the caller can split the
+/// entries or keep the feed as it is.
+class SegmentTooLargeException extends KodsyncException {
+  const SegmentTooLargeException(super.message);
+}
+
 /// A seal, auth tag, epoch chain or record id did not check out.
 /// Data that did not check out. [code] is `rolled_back` when a route showed
 /// less of this device's own feed than it already wrote, and `blob_missing`

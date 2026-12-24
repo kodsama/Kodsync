@@ -405,8 +405,8 @@ detect is listed under the last section below.
   this build.
 - **Stalled rotation.** While a rotation is due and has not landed, the device holds its writes. The
   sync report says `writesHeld`. The writes are pushed once the rotation completes. Due is read from
-  the verified chain alone. A remove or rekey entry that leaves other active devices makes the next
-  epoch due. A rotate entry clears it. A route's `rotationDue` or `currentEpoch` value cannot hold
+  the chain this device adopted, not from a read it refused. A remove or rekey entry that leaves
+  other active devices makes the next epoch due. A rotate entry clears it. A route's `rotationDue` or `currentEpoch` value cannot hold
   writes or steer a rotation. A device that a route leaves on a due rotation does not stop other
   devices from rotating it.
 - **Changed segments.** A copy of a segment on a route that differs from the device's archive is not
@@ -414,10 +414,15 @@ detect is listed under the last section below.
 - **Freshness.** `PoolStatus.lastFullSync` is when the device last read the pool to its end. Anything
   it shows may be older than that. A device that has not synced for long cannot tell that a route is
   hiding newer writes.
+- **Refused reads.** A read whose chain does not extend the one the device adopted (`staleChain`) is
+  not acted on for membership, keys or rotation, and its rotation and countersign writes are not
+  made. The sync holds its writes, as with a due rotation, and `writesHeld` says so. Only the adopted
+  chain or a verified removal takes a device's keys away.
 
 What is closed: a rolled-back answer is refused for the device's own feed. A device holds writes it
-would seal under a key a removed device may hold. Forward secrecy covers content from the point the
-floor rises.
+would seal under a key a removed device may hold. A route that shows a shorter chain than the device
+adopted cannot make it write under an epoch the adopted chain has moved past, nor make it forget its
+keys. Forward secrecy covers content from the point the floor rises.
 
 What is not closed:
 
@@ -439,8 +444,9 @@ device reads, because every file is sealed or signed. The routes have these limi
 
 - **Hostile folder**: the folder provider and any writer can list, rename, withhold, delay or overwrite
   files, and see their names and sizes. Reads are capped, so an oversized file or listing refuses its
-  feed rather than exhausting memory. A removed device's files stay in the folder and cost each sync a
-  download up to the cap. Links inside the folder are not followed. Written files are owner-only where
+  feed rather than exhausting memory. An oversized or refused listing of the top-level `feeds` folder
+  takes that route down for the sync, which reports its error, and the other routes carry on. A
+  removed device's files stay in the folder and cost each sync a download up to the cap. Links inside the folder are not followed. Written files are owner-only where
   the platform has file modes. Device ids are checked at admission, so a stranger cannot pick a path.
   A WebDAV base URL with userinfo is refused. Credentials go only in the explicit `headers` parameter.
 - **Server route**: the operator sees each pool's file names, file sizes, write times and device rows.

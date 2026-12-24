@@ -1440,9 +1440,8 @@ class Kodsync {
     } on FormatException {
       return false;
     }
-    final chainKitId = (await _readFolderView(
-      _requireFolder,
-      p.keys.poolId,
+    final chainKitId = (await _exclusive(
+      () => _readFolderView(_requireFolder, p.keys.poolId),
     )).chain.kitId;
     return chainKitId != null &&
         constantTimeEquals(await kitIdOf(entropy), chainKitId);
@@ -2375,7 +2374,7 @@ class Kodsync {
       var present = <int>{};
       for (var round = 1; ; round++) {
         try {
-          if (round > 1) present = await _storedChunks(p, plan);
+          if (round > 1) present = await _storedChunks(plan);
           for (var i = 0; i < plan.count; i++) {
             if (present.contains(i)) continue;
             final start = min(i * kBlobChunkBytes, bytes.length);
@@ -2535,16 +2534,13 @@ class Kodsync {
     return _putFolderBlobChunk(plan.id, index, sealed);
   }
 
-  Future<Set<int>> _blobChunks(_Pool p, String blobId) {
-    return _folderBlobChunks(blobId);
-  }
-
   /// The chunks of [plan] the server holds, read back one by one. A retry
   /// skips what is listed, so a listing the server cannot back would leave a
   /// gap that the upload reports as finished.
-  Future<Set<int>> _storedChunks(_Pool p, _BlobPlan plan) async {
+  Future<Set<int>> _storedChunks(_BlobPlan plan) async {
     final stored = <int>{};
-    for (final i in await _blobChunks(p, plan.id)) {
+    final listed = await _requireFolder.store.list(_folderBlobDir(plan.id));
+    for (final i in _chunkIndices(listed)) {
       if (i < 0 || i >= plan.count) {
         throw IntegrityException('server lists chunk $i outside the blob');
       }

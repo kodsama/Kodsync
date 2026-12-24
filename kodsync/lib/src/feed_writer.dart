@@ -146,7 +146,7 @@ class FeedWriter {
       ..add(FeedEntry(FeedKind.generation, encodeGeneration(generation)))
       ..add(FeedEntry(FeedKind.seen, encodeSeenVector(view.seen)));
     if (carried.length > kFeedMaxEntries) {
-      throw KodsyncException(
+      throw SegmentTooLargeException(
         'the live state needs ${carried.length} entries; one snapshot holds $kFeedMaxEntries',
       );
     }

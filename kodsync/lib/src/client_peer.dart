@@ -23,10 +23,6 @@ const int _tagEnd = 0x02;
 const int _tagWrap = 0x03;
 const int _tagWrapEnd = 0x04;
 
-/// Most pending local changes one exchange scans for the records it must not
-/// overwrite.
-const int kPeerPendingScan = 100000;
-
 /// Most peers one round dials. The rest wait for a later round.
 const int kPeerDialCap = 4;
 
@@ -225,17 +221,6 @@ bool _isWrapFor(String path, String recipient) {
   if (!name.endsWith('.wrap')) return false;
   final who = name.substring(0, name.length - '.wrap'.length);
   return who == recipient || isKitRecipient(who);
-}
-
-/// The feed files a device holds, as paths under `feeds/`.
-Future<List<String>> _feedFiles(FolderStore store) async {
-  final out = <String>[];
-  for (final dev in await store.list('feeds')) {
-    for (final name in await store.list('feeds/$dev')) {
-      out.add('feeds/$dev/$name');
-    }
-  }
-  return out;
 }
 
 extension _PeerOffers on Kodsync {
@@ -761,7 +746,7 @@ extension _PeerOffers on Kodsync {
       );
       // Otherwise the new device reads the pool from its routes.
       final files = _requirePool.peer
-          ? await _feedFiles(store)
+          ? await _filesUnder(store, 'feeds')
           : const <String>[];
       for (final path in files) {
         final bytes = await store.read(path);

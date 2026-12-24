@@ -120,7 +120,7 @@ The adapter is the only place that knows the app's tables.
 - `markPushed(changes)` clears `dirty`, but only where `modifiedMs` still equals the pushed one. A row edited during the push stays dirty.
 - `applyRemote(changes)` upserts or deletes the rows and clears their dirty flag. It must not mark them dirty: that would echo the change back. Apply a batch in one transaction.
 - `resolve(local, remote)`: for most data `lastWriterWins(local, remote, localDeviceId: sync.device.id)`. Pass the device id so a tie breaks the same way on every device. For counters or sets, return `Merged(body)`; the library stores it through `applyRemote` and pushes it.
-- `hasPendingChange(collection, id)` is true when that row is dirty. A pulled change to a dirty row is held back and settled through `resolve` in the same sync, so an edit made while a sync runs is never overwritten. Answer from an index on the dirty flag; it is called once per pulled record.
+- `hasPendingChange(collection, id)` is true when that row is dirty. A pulled change to a dirty row is held back, and the next push settles it through `resolve`, so an edit made while a sync runs is never overwritten. An edit made after that sync's push waits for the next sync. Answer from an index on the dirty flag; it is called once per pulled record.
 - `hasData()` is true when the person has anything worth keeping. It feeds the "this device has data" line on the other device.
 - `wipe()` deletes every synced row (not settings, not the database file). The library calls it when the device joins another pool and on `leavePool`.
 
@@ -183,9 +183,9 @@ final kit = await sync.createPool(routes: [
 - `removeRoute(route)`: drops the route from the pool. Its files stay where they are. A pool keeps at least one route.
 - `moveRoute(from, to)`: puts `to` in the place of `from` in one change, for a server that moved to a new address. `to` is set up as `addRoute` sets up a route, and a server that cannot be reached throws before anything changes. `from` need not answer. Members learn the move through the pool's other routes; a member that reached the pool only through `from` makes the same move itself, so call it on each device when the app learns the new address.
 - `PoolMembership.routes` and `welcome.routes` list the routes. Show them as the place where the pool keeps its data: "Server", "Shared folder", "Members directly".
-- `SyncReport.routes` is a list of `RouteOutcome(route, error)`, one per store route in the sync. `error` is null when the route was reached. Show it on a debug screen, and tell the person when a route stays down for a long time.
+- `SyncReport.routes` is a list of `RouteOutcome(route, error)`, one per store route in the sync, and one for each folder route the app could not open (its `error` is what `openFolder` raised). `error` is null when the route was reached. Show it on a debug screen, and tell the person when a route stays down for a long time.
 
-An app writes its own `FolderStore` for a shared folder. When the store as a whole cannot be reached, throw `RouteUnavailableException`. The sync then skips that route and goes on. A refusal of one file or listing is a plain `KodsyncException`, and it refuses only that feed.
+An app writes its own `FolderStore` for a shared folder. When the store as a whole cannot be reached, throw `RouteUnavailableException`. The sync then skips that route and goes on. A refusal of one file or of a feed's listing is a plain `KodsyncException`, and it refuses only that feed. A refusal of the top-level `feeds` listing, such as one over the listing cap, is the route's: the route is down for that sync, with the error in `routes`, and the sync goes on through the other routes and the device's replica.
 
 ## Screens and the facts each must show
 
@@ -326,7 +326,7 @@ A start is contested only when another device's write lands on the route between
 
 `status().singleActiveDevice` is true when one device is the whole pool. Warn the person then: losing that device loses the pool unless the kit works.
 
-`status().lastFullSync` is when this device last read the pool to its end. Show it where the person could act on stale data (for example "Last synced 3 days ago"). `status().writesHeld` is true while a rotation is due and has not landed: new changes stay on this device until it does. Say so, and say that a member who is online can finish it.
+`status().lastFullSync` is when this device last read the pool to its end. Show it where the person could act on stale data (for example "Last synced 3 days ago"). `status().writesHeld` is true while a rotation is due and has not landed, or while the latest read is one this device refused (a `staleChain` refusal): new changes stay on this device until it does. Say so, and say that a member who is online can finish it.
 
 ## Errors to messages
 
@@ -416,7 +416,7 @@ await sub.cancel();
 
 Cancel the subscription when the app no longer needs it. Polling stops at once.
 
-The library queues `sync` calls itself: a second call waits for the first. `changes()` runs beside sync and is not queued. A Kodsync call from inside an adapter callback throws `StateError`: the adapter runs inside a sync, so call back only after it returns. `sync` is safe to call with nothing to do: it checks the pool, pushes nothing and pulls from the cursor. Show `SyncReport` on a debug screen: `pushed`, `pulled`, `conflicts`, `rotated`, `unreadable`, `oversized`, `routes` and `refusals`. Each refusal is a `FolderRefusal` with `kind` (`malformed`, `forged`, `badSignature`, `changedSegment`, `equivocation`, `broken`, `fork`, `refusedChainEntry`, `overLimit`, `emptied`, `staleChain`), `deviceId` (null when the refusal has no device) and `seq`. Show `refusals` to the person when it is not empty, and log it. A refused feed's records are missing from the pool view until the cause is fixed, so an `equivocation` or `forged` entry is a security event. A rollback throws `IntegrityException` from `sync` and `status`. `status().refusals` holds the refusals of the last read.
+The library queues `sync` calls itself: a second call waits for the first. `changes()` runs beside sync: its reads wait their turn in the same queue, so a poll never changes the route state a running sync reports. A Kodsync call from inside an adapter callback throws `StateError`: the adapter runs inside a sync, so call back only after it returns. `sync` is safe to call with nothing to do: it checks the pool, pushes nothing and pulls from the cursor. Show `SyncReport` on a debug screen: `pushed`, `pulled`, `conflicts`, `rotated`, `unreadable`, `oversized`, `routes` and `refusals`. Each refusal is a `FolderRefusal` with `kind` (`malformed`, `forged`, `badSignature`, `changedSegment`, `equivocation`, `broken`, `fork`, `refusedChainEntry`, `overLimit`, `emptied`, `staleChain`), `deviceId` (null when the refusal has no device) and `seq`. Show `refusals` to the person when it is not empty, and log it. A refused feed's records are missing from the pool view until the cause is fixed, so an `equivocation` or `forged` entry is a security event. A rollback throws `IntegrityException` from `sync` and `status`. `status().refusals` holds the refusals of the last read.
 
 A `fork` refusal means two valid chain entries extend one head: a device signed two histories, or two members raced. Show it as a security event ("This device and another one were shown different histories of the pool. Stop and report it.") and never try to repair it. `status().recoveryKitOld` is true once the kit is more than a year old: ask the person to make a fresh one with `newRecoveryKit`.
 

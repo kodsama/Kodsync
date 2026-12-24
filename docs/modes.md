@@ -210,6 +210,8 @@ Reads:
 
 - Feed segments, wraps and recovery files come from the first route that has the file. When no route
   has it, the replica answers. The engine judges what the routes show, as it judges a folder.
+- A route whose top-level listing (`feeds`, `recover`) is refused is down for the sync: its names are
+  not listed, and the other routes and the replica answer.
 - Offers, clock probes and blobs come from the routes only. A pool with no store route reads them
   from the replica.
 - A recovery wait reads the time from the first route that has the file, never from the device
@@ -351,7 +353,8 @@ clock/<probe>.probe             a probe file the recovery clock writes and remov
 - **Hostile folder.** Listings and files are untrusted and every read is capped before it is
   buffered: a file at 8 MiB, a listing at 16 MiB, 100,000 entries per listing, 10,000 files per feed,
   and 512 MiB per sync (`folder_store.dart`). A feed over a cap is refused for that sync with an
-  `overLimit` refusal and not applied, and the rest of the folder still reads. Hrefs that name another
+  `overLimit` refusal and not applied, and the rest of the folder still reads. A top-level listing
+  over its cap takes its route down instead (see Reads). Hrefs that name another
   origin or path are ignored. A name that is not one entry (`..`, a `/`, a NUL or other control
   character) is refused as `malformed` and skipped. A feed directory that is not a device id, or that
   the store refuses (a link), is refused as `malformed` and read as the archive holds it. Links inside

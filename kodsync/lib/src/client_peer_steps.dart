@@ -236,12 +236,6 @@ extension KodsyncPeerSteps on Kodsync {
       view: settled,
       adapter: adapter,
     );
-    final pending = <String>{};
-    for (final c in await runAppCallback(
-      () => adapter.pendingChanges(limit: kPeerPendingScan),
-    )) {
-      pending.add(await p.keys.recordId(c.collection, c.id));
-    }
     final byId = <String, MergedRecord>{};
     for (final m in merged.records) {
       byId[await p.keys.recordId(m.collection, m.localId)] = m;
@@ -252,7 +246,7 @@ extension KodsyncPeerSteps on Kodsync {
       settled,
       byId,
       bases,
-      pending,
+      const {},
     );
     await _writeFolderBases(bases);
     await _persistPool();

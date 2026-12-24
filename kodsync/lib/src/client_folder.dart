@@ -152,9 +152,10 @@ extension _FolderPools on Kodsync {
       _routesMoved = false;
       await _reopenRoutes();
     }
-    final routes = store.routes;
     return report.withRoutes([
-      for (final r in routes) RouteOutcome(r.route, error: r.error),
+      for (final r in store.routes) RouteOutcome(r.route, error: r.error),
+      for (final e in store.unopened.entries)
+        RouteOutcome(e.key, error: e.value),
     ]);
   }
 
@@ -215,6 +216,7 @@ extension _FolderPools on Kodsync {
         : device;
     var archive = replica.archive;
     final opened = <OpenRoute>[];
+    final unopened = <PoolRoute, Object>{};
     for (final route in routes) {
       final reach = standIns[route] ?? route;
       if (reach is ServerPoolRoute) {
@@ -232,13 +234,13 @@ extension _FolderPools on Kodsync {
         );
       } else if (reach is FolderPoolRoute) {
         // A folder this app cannot open is left out: the device syncs through
-        // the pool's other routes, as a device off that network would.
-        final open = _openFolder;
-        if (open == null) continue;
+        // the pool's other routes, as a device off that network would. The sync
+        // reports it, so the lost redundancy is not unseen.
         final FolderMode shared;
         try {
-          shared = await open(reach.descriptor);
-        } on Object {
+          shared = await _openSharedFolder(reach.descriptor);
+        } on Object catch (error) {
+          unopened[route] = error;
           continue;
         }
         opened.add(OpenRoute(route, shared.store));
@@ -251,7 +253,7 @@ extension _FolderPools on Kodsync {
       throw const FolderRequiredException();
     }
     return FolderMode(
-      store: PoolStore(replica.store, opened),
+      store: PoolStore(replica.store, opened, unopened: unopened),
       archive: archive,
       limits: replica.limits,
     );
@@ -561,13 +563,54 @@ extension _FolderPools on Kodsync {
     final asPeer = store is PoolStore
         ? !store.hasClock
         : peer || (_pool?.peer == true && _pool!.keys.poolId == poolId);
-    final limits = folder.limits;
     // A delete keeps its tombstone segment, so an empty feed listing means the
     // folder was emptied by someone else. The archive still holds the feeds
     // this device verified, so the emptying is refused, not read as a rollback.
     if (await _folderEmptied(folder)) {
       throw const KodsyncException('the folder was emptied; nothing was read');
     }
+    final listed = await _listFolderSegments(folder);
+    final view = await readFeeds(
+      app: config.appId,
+      poolId: poolId,
+      segments: listed.segments,
+      archive: folder.archive,
+      changedSegments: listed.changed,
+      listingRefusals: listed.refusals,
+      signatures: _signatures,
+      loose: await _looseChain(store),
+      genesis: _pool?.keys.poolId == poolId
+          ? _pool!.chain.hashes.firstOrNull
+          : null,
+      recoveryElapsed: asPeer
+          ? null
+          : folderRecoveryClock(
+              store: store,
+              random: _random,
+              wait: kRecoveryMinWait,
+            ),
+      recoveryContested: asPeer ? null : folderWritesAfterStart(store),
+    );
+    final lapsed = await _lapsedFolderInvites(folder, view);
+    final settled = await _settleFolderView(view, poolId, listed.bytes, lapsed);
+    if (store is PoolStore) await store.fillFrom(folder.archive, settled.seen);
+    return settled;
+  }
+
+  /// The feeds a folder lists, read within the sync's caps, with the bytes the
+  /// reads took. A feed the caps or a read refuse is taken as the archive holds
+  /// it, so the refusal does not read as a rollback.
+  Future<
+    ({
+      List<Uint8List> segments,
+      Map<String, List<int>> changed,
+      List<FolderRefusal> refusals,
+      int bytes,
+    })
+  >
+  _listFolderSegments(FolderMode folder) async {
+    final store = folder.store;
+    final limits = folder.limits;
     final segments = <Uint8List>[];
     final changed = <String, List<int>>{};
     final refusals = <FolderRefusal>[];
@@ -653,32 +696,12 @@ extension _FolderPools on Kodsync {
       segments.addAll(feed);
       if (feedChanged.isNotEmpty) changed[device] = feedChanged;
     }
-    final loose = await _looseChain(store);
-    final view = await readFeeds(
-      app: config.appId,
-      poolId: poolId,
+    return (
       segments: segments,
-      archive: folder.archive,
-      changedSegments: changed,
-      listingRefusals: refusals,
-      signatures: _signatures,
-      loose: loose,
-      genesis: _pool?.keys.poolId == poolId
-          ? _pool!.chain.hashes.firstOrNull
-          : null,
-      recoveryElapsed: asPeer
-          ? null
-          : folderRecoveryClock(
-              store: store,
-              random: _random,
-              wait: kRecoveryMinWait,
-            ),
-      recoveryContested: asPeer ? null : folderWritesAfterStart(store),
+      changed: changed,
+      refusals: refusals,
+      bytes: bytes,
     );
-    final lapsed = await _lapsedFolderInvites(folder, view);
-    final settled = await _settleFolderView(view, poolId, bytes, lapsed);
-    if (store is PoolStore) await store.fillFrom(folder.archive, settled.seen);
-    return settled;
   }
 
   /// Settles a verified view: refuses a rollback, adopts the chain it proves,
@@ -762,7 +785,7 @@ extension _FolderPools on Kodsync {
       poolId: p.keys.poolId,
       protocol: p.protocol,
       currentEpoch: min(chain.epoch, p.keys.currentEpoch),
-      rotationDue: chain.rotationDue,
+      rotationDue: p.chain.rotationDue,
       recordCount: view.heads.length,
       bytes: p.folderBytes,
       members: [
@@ -775,7 +798,7 @@ extension _FolderPools on Kodsync {
       lastFullSync: synced == null
           ? null
           : DateTime.fromMillisecondsSinceEpoch(synced),
-      writesHeld: chain.rotationDue,
+      writesHeld: _staleRead(view) || p.chain.rotationDue,
       refusals: view.refusals,
       silentMembers: view.silentMembers,
     );
@@ -826,6 +849,20 @@ extension _FolderPools on Kodsync {
     );
   }
 
+  /// A read of the pool for the change poll. It is queued like the other calls,
+  /// so it cannot mark the routes of a running sync. The route failures this
+  /// read met come back with the view, since the poll reports them.
+  Future<(FeedView, Object?)> _pollFolderView() => _exclusive(() async {
+    final store = _requireFolder.store as PoolStore;
+    store.reset();
+    final view = await _readFolderView(
+      _requireFolder,
+      _requirePool.keys.poolId,
+    );
+    final failed = store.routes.map((r) => r.error).nonNulls.firstOrNull;
+    return (view, failed);
+  });
+
   /// Changes are polled from the routes every [pollEvery]. The first read only sets the baseline; later reads report a
   /// membership or record change that differs from the last read.
   Stream<PoolChange> _folderChanges(Duration pollEvery) {
@@ -838,10 +875,8 @@ extension _FolderPools on Kodsync {
       String? records;
       while (!stopped) {
         try {
-          final view = await _readFolderView(
-            _requireFolder,
-            _requirePool.keys.poolId,
-          );
+          final (view, routeError) = await _pollFolderView();
+          if (routeError != null) out.addError(routeError);
           final active = [
             for (final e in view.chain.members.entries)
               if (e.value.active) e.key,
@@ -1108,8 +1143,10 @@ extension _FolderPools on Kodsync {
     final deadline = _clock().add(kInviteWindow);
     while (true) {
       if (cancelled?.call() ?? false) return false;
-      if (DateTime.now().isAfter(deadline)) return false;
-      final view = await _readFolderView(folder, p.keys.poolId);
+      if (_clock().isAfter(deadline)) return false;
+      final view = await _exclusive(
+        () => _readFolderView(folder, p.keys.poolId),
+      );
       // Admitted, and the device's own first segment is on a route: it took
       // the welcome and wrote its member record. A pool of peers alone hears
       // from the device only at a later exchange, so admission is enough.
@@ -1262,6 +1299,10 @@ extension _FolderPools on Kodsync {
   /// Folder sync: reads and verifies the feeds, then pushes this device's
   /// pending changes and applies the remote changes it has not seen. A record
   /// edited here and changed in the folder goes through the app's resolve.
+  ///
+  /// Membership, keys and rotation are decided from the chain this device has
+  /// adopted, never from a read it refused: a route can show less than that
+  /// chain. A refused read holds the sync's writes, as a due rotation does.
   Future<SyncReport> _syncFolder(SyncAdapter adapter) async {
     final p = _requirePool;
     if (p.wipePending) await _finishWipe(adapter);
@@ -1291,42 +1332,28 @@ extension _FolderPools on Kodsync {
     if (view.chain.head == null) {
       throw const IntegrityException('the pool has no genesis entry');
     }
-    await _adoptPendingFolderKey(view);
-    if (!view.chain.isActive(_dev.id)) {
+    await _adoptPendingFolderKey();
+    // Only the adopted chain removes this device: a read that lacks its add
+    // entry leaves the keys in place.
+    if (!p.chain.isActive(_dev.id)) {
       await _forget();
       throw const DeviceRemovedException();
     }
-    await _openFolderEpochs(view);
-    await _adoptFolderKit(view);
-    final lapsed = await _lapsedFolderInvites(folder, view);
-    var rotated = false;
-    // The owner removes a lapsed invite. The removal rotates the epoch itself.
-    if (view.chain.owner == _dev.id && lapsed.isNotEmpty) {
-      for (final id in lapsed) {
-        await _removeFolderDevice(id);
-      }
-      rotated = true;
-      view = await _readFolderView(folder, p.keys.poolId);
+    if (!_staleRead(view)) {
+      await _openFolderEpochs(view);
+      await _adoptFolderKit(view);
     }
-    // The owner rotates a due pool, and so does the device whose rekey made it
-    // due, since no removal waits on the owner. Two rotators could fork the
-    // chain, so no other device does; the chain rules refuse one that tries.
-    if (view.chain.rotationDue &&
-        (view.chain.owner == _dev.id || view.chain.rotationDueBy == _dev.id) &&
-        (_recoveryKit != null || view.chain.kitSpent) &&
-        p.keys.currentEpoch == view.chain.epoch) {
-      await _rotateFolder(view);
-      rotated = true;
-      view = await _readFolderView(folder, p.keys.poolId);
-    }
-    await _countersignFolder(view);
+    final written = await _writeFolderChainEntries(folder, view);
+    view = written.view;
+    final stale = _staleRead(view);
+    if (!stale) await _countersignFolder(view);
     final merged = await mergeFeedRecords(
       keys: p.keys,
       view: view,
       adapter: adapter,
     );
     if (await _adoptRoutes(merged.routes)) _routesMoved = true;
-    _members = await _folderMembers(view);
+    if (!stale) _members = await _folderMembers(view);
     await _persistPool();
     final remote = <String, MergedRecord>{};
     for (final m in merged.records) {
@@ -1337,8 +1364,9 @@ extension _FolderPools on Kodsync {
     final oversized = <({String collection, String id})>[];
     // From the moment the chain says a rotation is due until the rotate entry
     // lands, a record sealed now would sit under a key a removed device may
-    // still hold. Local edits wait in the adapter.
-    final holding = view.chain.rotationDue;
+    // still hold. A refused read holds writes the same way. Local edits wait in
+    // the adapter.
+    final holding = stale || p.chain.rotationDue;
     final (:pushed, :conflicts) = holding
         ? (pushed: 0, conflicts: 0)
         : await _pushFolderChanges(
@@ -1367,24 +1395,67 @@ extension _FolderPools on Kodsync {
       pulled = await _applyHeadChanges(adapter, view, remote, bases, handled);
     }
     await _writeFolderBases(bases);
-    // The seen vector follows the re-seal, so a member that reads it has
-    // already re-sealed what it authored under the rotation it passed.
-    await _publishFolderSeen(view);
-    await _dropFolderKeys(view, lapsed);
-    await _compactFolder();
-    p.lastFullSyncMs = _nowMs;
-    await _persistPool();
+    if (!stale) {
+      // The seen vector follows the re-seal, so a member that reads it has
+      // already re-sealed what it authored under the rotation it passed.
+      await _publishFolderSeen(view);
+      await _dropFolderKeys(view, written.lapsed);
+      await _compactFolder();
+      p.lastFullSyncMs = _nowMs;
+      await _persistPool();
+    }
     return SyncReport(
       pushed: pushed,
       pulled: pulled,
       conflicts: conflicts,
-      rotated: rotated,
+      rotated: written.rotated,
       unreadable: merged.unreadable,
       oversized: oversized,
       changedSegments: view.changedSegments,
       refusals: view.refusals,
       writesHeld: holding,
     );
+  }
+
+  /// Whether [view] is a read this device refused to adopt: its chain is not
+  /// the pool's stored chain. Its membership, epochs and rotations are not
+  /// acted on.
+  bool _staleRead(FeedView view) =>
+      view.refusals.any((r) => r.kind == FolderRefusalKind.staleChain);
+
+  /// The chain entries this device owes before it reads the records: the
+  /// owner's removal of lapsed invites, then the rotation the adopted chain
+  /// makes due. A read the chain refused owes none, since it is not the chain
+  /// those entries would extend. Returns the view after the writes, whether a
+  /// rotation ran, and the lapsed invites.
+  Future<({FeedView view, bool rotated, Set<String> lapsed})>
+  _writeFolderChainEntries(FolderMode folder, FeedView view) async {
+    final p = _requirePool;
+    var rotated = false;
+    final lapsed = _staleRead(view)
+        ? const <String>{}
+        : await _lapsedFolderInvites(folder, view);
+    // The owner removes a lapsed invite. The removal rotates the epoch itself.
+    if (!_staleRead(view) && p.chain.owner == _dev.id && lapsed.isNotEmpty) {
+      for (final id in lapsed) {
+        await _removeFolderDevice(id);
+      }
+      rotated = true;
+      view = await _readFolderView(folder, p.keys.poolId);
+    }
+    // The owner rotates a due pool, and so does the device whose rekey made it
+    // due, since no removal waits on the owner. Two rotators could fork the
+    // chain, so no other device does; the chain rules refuse one that tries.
+    if (!_staleRead(view) &&
+        p.chain.rotationDue &&
+        (p.chain.owner == _dev.id || p.chain.rotationDueBy == _dev.id) &&
+        (_recoveryKit != null || p.chain.kitSpent) &&
+        p.keys.currentEpoch == p.chain.currentEpoch) {
+      await _rotateFolder(view);
+      rotated = true;
+      view = await _readFolderView(folder, p.keys.poolId);
+    }
+    return (view: view, rotated: rotated, lapsed: lapsed);
   }
 
   /// The member records of the chain's members, read from the verified heads.
@@ -1531,7 +1602,28 @@ extension _FolderPools on Kodsync {
       bases[e.key] = {b64u(await version.id())};
       handled.add(e.key);
     }
-    if (entries.isNotEmpty) await _folderWriter(p.keys.poolId).append(entries);
+    await _appendFolderEntries(entries);
+  }
+
+  /// Appends [entries] as one or more segments, each within the byte budget and
+  /// the entry cap of a segment, so a large batch is split rather than refused.
+  Future<void> _appendFolderEntries(List<FeedEntry> entries) async {
+    final writer = _folderWriter(_requirePool.keys.poolId);
+    var chunk = <FeedEntry>[];
+    var bytes = 0;
+    for (final e in entries) {
+      final size = e.encode().length;
+      if (chunk.isNotEmpty &&
+          (bytes + size > kFeedEntryBudget ||
+              chunk.length == kFeedMaxEntries)) {
+        await writer.append(chunk);
+        chunk = [];
+        bytes = 0;
+      }
+      chunk.add(e);
+      bytes += size;
+    }
+    if (chunk.isNotEmpty) await writer.append(chunk);
   }
 
   /// Publishes this device's verified vector when it differs from the last one
@@ -1599,6 +1691,7 @@ extension _FolderPools on Kodsync {
       return;
     }
     final view = await _readFolderView(folder, p.keys.poolId);
+    if (_staleRead(view)) return;
     final active = {
       for (final m in view.chain.members.values)
         if (m.active) m.id,
@@ -1612,7 +1705,7 @@ extension _FolderPools on Kodsync {
     try {
       await _folderWriter(p.keys.poolId)
           .compact(view: view, activeMembers: active);
-    } on KodsyncException {
+    } on SegmentTooLargeException {
       // The live state does not fit one snapshot: the feed keeps its segments.
       return;
     }
@@ -1660,7 +1753,8 @@ extension _FolderPools on Kodsync {
     // An entry at the same head can win the fork, and then the chain never
     // records the new key. The new key is kept pending until a read shows the
     // chain records it, and the old key signs until then.
-    await _adoptPendingFolderKey(await _readFolderView(folder, p.keys.poolId));
+    await _readFolderView(folder, p.keys.poolId);
+    await _adoptPendingFolderKey();
     if (_pendingKeys != null) {
       throw const KodsyncException(
         'the folder chain does not record the new device key; the old key is kept',
@@ -1668,13 +1762,13 @@ extension _FolderPools on Kodsync {
     }
   }
 
-  /// Switches to the pending device key once the verified chain records it.
+  /// Switches to the pending device key once the adopted chain records it.
   /// Called on every read before this device writes, so a rekey that lands
   /// late is adopted before any segment the new key must sign.
-  Future<void> _adoptPendingFolderKey(FeedView view) async {
+  Future<void> _adoptPendingFolderKey() async {
     final pending = _pendingKeys;
     if (pending == null) return;
-    final recorded = view.chain.members[_dev.id];
+    final recorded = _requirePool.chain.devices[_dev.id];
     if (recorded == null ||
         !recorded.active ||
         !constantTimeEquals(recorded.signPub, pending.identity.signPub)) {
@@ -1770,7 +1864,7 @@ extension _FolderPools on Kodsync {
       bases[id] = {b64u(await version.id())};
       done.add(c);
     }
-    if (entries.isNotEmpty) await _folderWriter(p.keys.poolId).append(entries);
+    await _appendFolderEntries(entries);
     await _writeFolderBases(bases);
     if (applied.isNotEmpty) {
       await runAppCallback(() => adapter.applyRemote(applied));
@@ -1790,9 +1884,11 @@ extension _FolderPools on Kodsync {
   );
 
   /// Applies the records whose folder heads changed since [bases] and that are
-  /// not in [skip]: a record with a local edit waits for its push. Each applied
-  /// record's heads become its base, so an unchanged record is not read again.
-  /// Returns how many records were applied.
+  /// not in [skip]. A record the app holds an unpushed edit for is left alone:
+  /// its base stays old, so the next push meets the remote head as a conflict
+  /// and the app's resolve decides. Each applied record's heads become its base,
+  /// so an unchanged record is not read again. Returns how many records were
+  /// applied.
   Future<int> _applyHeadChanges(
     SyncAdapter adapter,
     FeedView view,
@@ -1807,6 +1903,11 @@ extension _FolderPools on Kodsync {
       if (_sameHeads(current, bases[e.key] ?? const {})) continue;
       final m = remote[e.key];
       if (m == null) continue;
+      if (await runAppCallback(
+        () => adapter.hasPendingChange(m.collection, m.localId),
+      )) {
+        continue;
+      }
       bases[e.key] = current;
       incoming.add(_incoming(m));
     }
@@ -2822,9 +2923,6 @@ extension _FolderPools on Kodsync {
     return await _heldBlobChunk(ref.id, index) ??
         (throw const BlobUnavailableException());
   }
-
-  Future<Set<int>> _folderBlobChunks(String blobId) async =>
-      _chunkIndices(await _requireFolder.store.list(_folderBlobDir(blobId)));
 
   /// Deletes the chunks on every route and the copies in the replica.
   Future<void> _deleteFolderBlob(String blobId) async {

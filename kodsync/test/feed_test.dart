@@ -1608,14 +1608,26 @@ void main() {
       final entry = FeedEntry(FeedKind.seen, Uint8List(0));
       await expectLater(
         build(List.filled(kFeedMaxEntries + 1, entry)),
-        throwsArgumentError,
+        throwsA(isA<SegmentTooLargeException>()),
       );
     });
 
     test('a segment over 8 MiB is not built', () async {
       final big = FeedEntry(FeedKind.seen, Uint8List(kFeedMaxBytes));
-      await expectLater(build([big]), throwsArgumentError);
+      await expectLater(build([big]), throwsA(isA<SegmentTooLargeException>()));
     });
+
+    test(
+      'a segment at the entry budget is built, with room for its framing',
+      () async {
+        final entry = FeedEntry(
+          FeedKind.seen,
+          Uint8List(kFeedEntryBudget ~/ 2),
+        );
+        final raw = await build([entry, entry]);
+        expect(raw.length, lessThanOrEqualTo(kFeedMaxBytes));
+      },
+    );
 
     test('an archive refuses a second segment at a seq it holds', () async {
       final archive = MemoryFeedArchive();

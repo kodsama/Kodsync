@@ -20,6 +20,10 @@ const int kFeedMaxBytes = 8 * 1024 * 1024;
 const int kFeedMaxParents = 64;
 const int _recordIdBytes = 16;
 
+/// The entry bytes a writer packs into one segment. The rest of the cap is the
+/// signature, the CMS framing and the header, which a full budget never reaches.
+const int kFeedEntryBudget = kFeedMaxBytes - 1024 * 1024;
+
 enum FeedKind {
   record(1),
   chain(2),
@@ -270,7 +274,9 @@ Future<Uint8List> buildSegment({
   required Random random,
 }) async {
   if (entries.length > kFeedMaxEntries) {
-    throw ArgumentError.value(entries.length, 'entries', 'too many');
+    throw SegmentTooLargeException(
+      'a segment holds $kFeedMaxEntries entries; these are ${entries.length}',
+    );
   }
   final body = cat([
     utf8.encode(kFeedMagic),
@@ -285,7 +291,9 @@ Future<Uint8List> buildSegment({
   ]);
   final raw = await cmsSign(body, signer, random);
   if (raw.length > kFeedMaxBytes) {
-    throw ArgumentError.value(raw.length, 'segment', 'larger than 8 MiB');
+    throw SegmentTooLargeException(
+      'a segment is at most $kFeedMaxBytes bytes; this one is ${raw.length}',
+    );
   }
   return raw;
 }
