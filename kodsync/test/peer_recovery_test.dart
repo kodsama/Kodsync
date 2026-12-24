@@ -304,6 +304,53 @@ void main() {
       },
     );
 
+    test('a responder whose chain fails verification is refused as an '
+        'integrity failure, not as no member answering', () async {
+      final dir = Directory.systemTemp.createTempSync('kodsync-forged-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final a = await TestDevice.create(
+        env,
+        'A',
+        deviceFolder: FolderMode(
+          store: DirectoryStore(dir.path),
+          archive: MemoryFeedArchive(),
+        ),
+      );
+      final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
+      await a.sync.sync(a.adapter);
+      // The member serves its feed files as they lie on disk, so inverting every
+      // byte of them makes the chain it serves fail verification.
+      var corrupted = 0;
+      await for (final entry in dir.list(recursive: true)) {
+        if (entry is! File || !entry.path.endsWith('.seg')) continue;
+        final bytes = await entry.readAsBytes();
+        for (var i = 0; i < bytes.length; i++) {
+          bytes[i] ^= 0xff;
+        }
+        await entry.writeAsBytes(bytes);
+        corrupted++;
+      }
+      expect(corrupted, isPositive);
+      final serve = await a.sync.servePeers(
+        adapter: a.adapter,
+        host: '127.0.0.1',
+      );
+      try {
+        await a.sync.exchangePresences([serve.endpoint]);
+        await expectLater(
+          a.sync.fetchRecoverySnapshot(
+            poolId: kit.poolId,
+            words: kit.words.join(' '),
+            server: env.server,
+            folder: _folder(),
+          ),
+          throwsA(isA<IntegrityException>()),
+        );
+      } finally {
+        await serve.close();
+      }
+    });
+
     test('a joiner without the kit key is refused at the handshake', () async {
       final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
       await a.sync.createPool(routes: const [PoolRoute.peers()]);
