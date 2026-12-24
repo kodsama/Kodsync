@@ -6,8 +6,9 @@
 /// Store its seed, not the expanded key. [encapsulate] and
 /// [KemKey.decapsulate] throw [IntegrityException] for a key or ciphertext
 /// of the wrong shape; [aes256GcmOpen] returns null for a tag that does not
-/// verify. Use a fresh [gcmNonceBytes] nonce from [OpenSslRandom.bytes] for
-/// every seal under one key.
+/// verify. [aes256GcmSeal] and [aes256GcmOpen] throw [ArgumentError] for a key
+/// that is not 32 bytes. Use a fresh [gcmNonceBytes] nonce from
+/// [OpenSslRandom.bytes] for every seal under one key.
 library;
 
 export 'src/crypto.dart'

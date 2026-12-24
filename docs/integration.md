@@ -390,7 +390,7 @@ After either, fall back to the first-launch prompt.
 
 Every key, seal, signature and transport uses CNSA 2.0 algorithms and nothing else: ML-DSA-87, ML-KEM-1024, AES-256-GCM and SHA-512, in CMS containers and TLS 1.3 (see `docs/security.md`, Cryptographic inventory). There is no switch to turn it on or off. The cryptography is not in a FIPS 140-3 validated module.
 
-An app that seals its own data, outside a pool, can use the same primitives from `package:kodsync/crypto.dart`: `KemKey` and `encapsulate` (ML-KEM-1024), `aes256GcmSeal` and `aes256GcmOpen`, `hkdfSha512`, `sha512`, and `OpenSslRandom` for keys and nonces. They run in the OpenSSL the package bundles, so the app needs no second crypto library. The protocol around them is the app's: bind the context in the AAD, and never reuse a nonce under one key.
+An app that seals its own data, outside a pool, can use the same primitives from `package:kodsync/crypto.dart`: `KemKey` and `encapsulate` (ML-KEM-1024), `aes256GcmSeal` and `aes256GcmOpen` (32-byte keys), `hkdfSha512`, `sha512`, and `OpenSslRandom` for keys and nonces. They run in the OpenSSL the package bundles, so the app needs no second crypto library. The protocol around them is the app's: bind the context in the AAD, and never reuse a nonce under one key.
 
 ## When to run `sync`
 

@@ -52,6 +52,9 @@ Future<Uint8List> hkdfSha512(
   required List<int> info,
   required int length,
 }) async {
+  // RFC 5869 caps the output at 255 hash blocks. The native buffer is sized
+  // from [length], so an out-of-range value must not reach it.
+  RangeError.checkValueInInterval(length, 1, 255 * kHashBytes, 'length');
   final lib = OpenSsl.instance;
   final n = SecureArena(lib);
   final kdf = lib.kdfFetch(nullptr, n.cString('HKDF'), nullptr);
@@ -241,13 +244,25 @@ void _checkGcmNonce(List<int> nonce) {
   }
 }
 
-/// AES-256-GCM (NIST SP 800-38D) with a 12-byte [nonce] and a 16-byte tag.
+/// AES-256 keys are 32 bytes. OpenSSL reads the cipher's key length from the
+/// caller's buffer, so any other length would read past it.
+const int _aes256KeyBytes = 32;
+
+void _checkAes256Key(List<int> key) {
+  if (key.length != _aes256KeyBytes) {
+    throw ArgumentError.value(key.length, 'key', 'must be 32 bytes');
+  }
+}
+
+/// AES-256-GCM (NIST SP 800-38D) with a 32-byte [key], a 12-byte [nonce] and a
+/// 16-byte tag.
 Future<({Uint8List cipherText, Uint8List tag})> aes256GcmSeal({
   required List<int> key,
   required List<int> nonce,
   required List<int> aad,
   required List<int> plain,
 }) async {
+  _checkAes256Key(key);
   _checkGcmNonce(nonce);
   final lib = OpenSsl.instance;
   final n = SecureArena(lib);
@@ -315,6 +330,7 @@ Future<Uint8List?> aes256GcmOpen({
   required List<int> cipherText,
   required List<int> tag,
 }) async {
+  _checkAes256Key(key);
   _checkGcmNonce(nonce);
   if (tag.length != gcmTagBytes) return null;
   final lib = OpenSsl.instance;
@@ -401,6 +417,7 @@ Future<Uint8List?> _keyWrap(
   List<int> input, {
   required bool encrypt,
 }) async {
+  _checkAes256Key(kek);
   final lib = OpenSsl.instance;
   final n = SecureArena(lib);
   final ctx = _cipherCtx(lib);
@@ -554,6 +571,7 @@ final class OpenSslRandom implements Random {
   /// [length] bytes from one RAND_bytes call. [nextInt] costs one call per
   /// draw, so a buffer of more than a few bytes comes from here.
   Uint8List bytes(int length) {
+    RangeError.checkNotNegative(length, 'length');
     final lib = OpenSsl.instance;
     final n = SecureArena(lib);
     try {
@@ -579,7 +597,9 @@ final class OpenSslRandom implements Random {
 }
 
 /// An ML-DSA-87 signing key, held as its 32-byte seed. Each signature imports
-/// the expanded key for the call alone, so no key stays in native memory.
+/// the expanded key for the call alone and frees it on return. OpenSSL clears
+/// the expanded key when it frees it (`ossl_ml_dsa_key_reset`, OpenSSL 4.1.1
+/// crypto/ml_dsa/ml_dsa_key.c), so no key stays in native memory.
 class SignKey {
   SignKey._(this.seed, this.publicKey);
 

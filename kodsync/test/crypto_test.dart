@@ -612,6 +612,12 @@ void main() {
       expect(rng.bytes(64), isNot(first));
     });
 
+    test('bytes refuses a negative length', () {
+      const rng = OpenSslRandom();
+      expect(() => rng.bytes(-1), throwsArgumentError);
+      expect(rng.bytes(0), isEmpty);
+    });
+
     test('nextInt stays inside [0, max) for every bound', () {
       const rng = OpenSslRandom();
       for (final max in [1, 2, 7, 256, 1 << 32]) {
@@ -674,6 +680,69 @@ void main() {
           tag: box.tag,
         ),
         plain,
+      );
+    });
+
+    test(
+      'an AES-256 key that is not 32 bytes is refused before native use',
+      () async {
+        for (final length in [0, 16, 31, 33, 64]) {
+          await expectLater(
+            aes256GcmSeal(
+              key: fill(length, 4),
+              nonce: fill(12, 5),
+              aad: const [],
+              plain: const [1],
+            ),
+            throwsArgumentError,
+          );
+          await expectLater(
+            aes256GcmOpen(
+              key: fill(length, 4),
+              nonce: fill(12, 5),
+              aad: const [],
+              cipherText: const [1],
+              tag: fill(16, 6),
+            ),
+            throwsArgumentError,
+          );
+        }
+      },
+    );
+
+    test('a key wrap under a key that is not 32 bytes is refused', () async {
+      for (final length in [16, 24, 64]) {
+        await expectLater(
+          aesKeyWrap(fill(length, 1), fill(16, 2)),
+          throwsArgumentError,
+        );
+        await expectLater(
+          aesKeyUnwrap(fill(length, 1), fill(24, 2)),
+          throwsArgumentError,
+        );
+      }
+    });
+
+    test('an HKDF output outside 1 to 255 hash blocks is refused', () async {
+      for (final length in [-1, 0, 255 * 64 + 1]) {
+        await expectLater(
+          hkdfSha512(
+            fill(32, 1),
+            salt: const [],
+            info: const [],
+            length: length,
+          ),
+          throwsArgumentError,
+        );
+      }
+      expect(
+        await hkdfSha512(
+          fill(32, 1),
+          salt: const [],
+          info: const [],
+          length: 255 * 64,
+        ),
+        hasLength(255 * 64),
       );
     });
 
