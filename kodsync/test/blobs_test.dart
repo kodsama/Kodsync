@@ -265,6 +265,24 @@ void main() {
         throwsA(isA<IntegrityException>()),
       );
     });
+    test('a length past the 4 GiB cap is malformed, even where its chunk count '
+        'would overflow', () {
+      BlobRef huge(int length) => BlobRef(
+        id: b64u(List.filled(16, 1)),
+        key: Uint8List(64),
+        length: length,
+        chunks: 1,
+        sha512: Uint8List(64),
+      );
+      expect(
+        () => huge(kBlobMaxChunks * kBlobChunkBytes + 1),
+        throwsA(isA<IntegrityException>()),
+      );
+      expect(
+        () => huge(0x7fffffffffffffff),
+        throwsA(isA<IntegrityException>()),
+      );
+    });
     // 22 base64url characters carry 132 bits; the last four must be zero.
     final nonCanonicalId = '${'A' * 21}B';
 

@@ -335,6 +335,28 @@ void main() {
       expect(s.adB.text('notes', 'n1'), 'v3');
     });
 
+    test(
+      'a pending local edit reaches resolve named as this device\'s write',
+      () async {
+        final writers = <String?>[];
+        final s = await _paired(
+          resolverA: (l, r) {
+            writers.add(l.writerDeviceId);
+            return const KeepLocal();
+          },
+        );
+        s.adA.put('notes', 'n1', 'v1', modifiedMs: 1);
+        await s.a.sync(s.adA);
+        await s.b.sync(s.adB);
+
+        s.adB.put('notes', 'n1', 'v3', modifiedMs: 3);
+        await s.b.sync(s.adB);
+        s.adA.put('notes', 'n1', 'v2', modifiedMs: 2);
+        await s.a.sync(s.adA);
+        expect(writers, [s.a.device.id]);
+      },
+    );
+
     test('an edit made after the check and before applyRemote survives, and '
         'is merged on the next sync', () async {
       final adB = _HookedAdapter(resolver: (l, r) => const KeepLocal());

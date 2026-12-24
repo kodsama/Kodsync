@@ -1,15 +1,16 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/chain.dart';
 import 'package:kodsync/src/codec.dart';
 import 'package:kodsync/src/crypto.dart';
-import 'package:kodsync/src/errors.dart';
 import 'package:kodsync/src/feed.dart';
 import 'package:kodsync/src/feed_state.dart';
 import 'package:kodsync/src/config.dart';
 import 'package:kodsync/src/feed_writer.dart';
 import 'package:kodsync/src/folder_store.dart';
+import 'package:kodsync/src/pool_store.dart';
 import 'package:test/test.dart';
 
 import 'support/memory_feed_archive.dart';
@@ -467,5 +468,63 @@ void main() {
         throwsA(isA<KodsyncException>()),
       );
     });
+  });
+
+  group('copies of a compacted feed', () {
+    const owner = 'AAAAAAAAAAAAAAAAAAAAAA';
+
+    // The owner's feed after one compaction: seqs 0 and 1 were compacted away,
+    // seq 2 stays above the floor, and seq 3 is the snapshot.
+    Future<_Pool> compactedPool() async {
+      final p = await _Pool.make();
+      final v1 = await _versionId(1);
+      await p.ownerWriter.append([_record(1)]);
+      await p.ownerWriter.append([
+        _record(1, parents: [v1]),
+      ]);
+      await p.bobWriter.publishSeen({owner: 1});
+      await p.ownerWriter.compact(
+        view: await p.view(p.ownerArchive),
+        activeMembers: {owner, 'BAAAAAAAAAAAAAAAAAAAAA'},
+      );
+      return p;
+    }
+
+    Future<Uint8List> archived(_Pool p, int seq) async =>
+        (await p.ownerArchive.segment(owner, seq))!;
+
+    test(
+      'fillFrom copies nothing below the newest snapshot into the replica',
+      () async {
+        final p = await compactedPool();
+        final replica = MemoryFolderStore();
+        final route = MemoryFolderStore()..files.addAll(p.folder.files);
+        final store = PoolStore(replica, [
+          OpenRoute(const PoolRoute.peers(), route),
+        ]);
+
+        await store.fillFrom(p.ownerArchive, {owner: 3});
+        expect(replica.files.keys, [segmentPath(owner, 3)]);
+      },
+    );
+
+    test(
+      'catchUp pushes nothing below the newest snapshot to a new route, even '
+      'when the replica still holds the compacted segments',
+      () async {
+        final p = await compactedPool();
+        final replica = MemoryFolderStore();
+        for (var seq = 0; seq <= 3; seq++) {
+          replica.files[segmentPath(owner, seq)] = await archived(p, seq);
+        }
+        final fresh = MemoryFolderStore();
+        final store = PoolStore(replica, [
+          OpenRoute(const PoolRoute.peers(), fresh),
+        ]);
+
+        await store.catchUp(p.ownerArchive);
+        expect(fresh.files.keys, [segmentPath(owner, 3)]);
+      },
+    );
   });
 }

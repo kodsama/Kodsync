@@ -10,6 +10,7 @@ import 'package:kodsync/src/codec.dart';
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/feed.dart';
 import 'package:kodsync/src/feed_state.dart';
+import 'package:kodsync/src/feed_writer.dart' show segmentSeqOf;
 import 'package:kodsync/src/pool_keys.dart';
 import 'package:test/test.dart';
 
@@ -245,8 +246,8 @@ void main() {
       }
     });
 
-    test('a local edit to a record whose head does not open waits, and '
-        'replaces nothing it has not read', () async {
+    test('a local edit to a record whose head this device cannot open syncs '
+        'without naming that head as a parent', () async {
       final g = await folderGroup(2);
       g.ownerAdapter.put('notes', 'n1', 'from the owner', modifiedMs: 1);
       await g.syncAll();
@@ -267,11 +268,26 @@ void main() {
         ..put('notes', 'n1', 'edited blind', modifiedMs: 5);
 
       final report = await member.sync(adapter);
-      expect(report.pushed, 0);
+      expect(report.pushed, 1);
       expect(report.unreadable, greaterThan(0));
-      expect(await adapter.hasPendingChange('notes', 'n1'), isTrue);
-      await g.owner.sync(g.ownerAdapter);
-      expect(g.ownerAdapter.text('notes', 'n1'), 'from the owner');
+      expect(await adapter.hasPendingChange('notes', 'n1'), isFalse);
+
+      // The owner's head is left standing, so the owner folds both versions
+      // through resolve instead of seeing its own version superseded.
+      final memberId = member.device.id;
+      final paths = {
+        for (final n in g.folder.files.keys)
+          if (n.startsWith('feeds/$memberId/') &&
+              segmentSeqOf(n.split('/').last) != null)
+            segmentSeqOf(n.split('/').last)!: n,
+      };
+      final written = [
+        for (final seq in paths.keys.toList()..sort((a, b) => b.compareTo(a)))
+          for (final e in Segment.parse(g.folder.files[paths[seq]!]!).entries)
+            if (e.kind == FeedKind.record) e,
+      ];
+      expect(written, isNotEmpty);
+      expect(RecordVersion.parse(written.first.bytes).parents, isEmpty);
     });
 
     test('a removed member\'s record that does not open under its epoch key is '

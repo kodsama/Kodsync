@@ -183,11 +183,15 @@ version names as a parent.
   body, with the larger `modifiedMs`. Each side carries its own writer, so a tie in `lastWriterWins`
   breaks on the writers, never on the device that folds. The fold does not write anything. Every
   device computes the same record from the same heads.
-- A head this device cannot open (for instance one sealed under an epoch key it does not hold) holds
-  its whole record: the record is not folded from the heads it can open, and the app's value and
-  the record's base stay as they are until the key arrives. The record is counted as unreadable.
-- A device that edits a record names every current head as the parents of its new version, which
-  ends the conflict for everyone.
+- A head sealed under an epoch key this device does not hold holds its whole record: the record is not
+  folded from the heads it can open, and the app's value and the record's base stay as they are until
+  the key arrives. A head that fails under a key the device holds is garbage. It is skipped, and the
+  record folds from its other heads, so it cannot hold the record. Every head that fails is counted
+  as unreadable.
+- A device that edits a record names every current head it can open as the parents of its new version,
+  which ends the conflict for everyone. A head it cannot open stays standing: a garbage head is never
+  superseded, and a head this device lost the key for is not superseded unseen, so both fold through
+  `resolve` on the devices that read them.
 
 `SyncAdapter` is the same for every route. The app sees the merged value through `applyRemote`.
 
@@ -235,8 +239,8 @@ constructor as `deviceFolder`. Every pool needs it. Without it, `open` throws
 - A pool made by a 1.0 device keeps its files unscoped, where they already sit. That is the only
   exception. A 1.1 folder pool keeps the archive it had.
 - The replica holds the pool's feeds, wraps and recovery files. A segment reaches the replica only
-  after the archive has verified it. A route can withhold a segment from a device. It cannot plant
-  one.
+  after the archive has verified it. A route can withhold a segment from a device, or plant junk at
+  its path. Junk fails the archive's check and never reaches the replica.
 - Offers, clock probes and blobs are not kept on the replica, except for a pool with no store route
   (see Peers route) and for blob chunks fetched from a member (see Blobs per route).
 
@@ -267,9 +271,10 @@ Writes:
 
 At the end of each sync, the replica pushes to each route that is up what the route lacks.
 
-- **Segments.** A writer's segments go to a route only above the lowest seq that route holds of that
-  writer. A feed the writer compacted is not brought back. A route that holds none of a writer's
-  segments gets the whole feed.
+- **Segments.** A writer's segments go to a route only from its newest snapshot on, and only above the
+  lowest seq that route holds of that writer. Segments below the snapshot were compacted away, so they
+  are not brought back to a route, and the replica does not copy them in from the archive either. A
+  route that holds none of a writer's segments gets the rest of the feed, from the snapshot.
 - **Wraps and recovery files.** Each file the route lacks is copied.
 - **Own feed.** After it pushes this device's own segments, the device lists them on the route
   again. A route that takes a segment and does not show it is reported as a `RouteUnavailableException`
@@ -287,7 +292,7 @@ later sync.
 - `SyncReport.routes` holds one `RouteOutcome` per route, with the route and the error, or no error
   when the route worked.
 - The next sync tries the route again. Catch-up then fills what it lacks.
-- Outside a sync, a failed write throws. Admit, leave and blob calls can be retried.
+- Outside a sync, a write or delete that no route took throws. Admit, leave and blob calls can be retried.
 - A store that refuses one file (a `KodsyncException` other than `RouteUnavailableException`)
   refuses that feed only, as a folder read did in 1.1. The server route does this for the statuses
   400, 403, 409 and 413. Any other error, `507 quota_exceeded` for one, makes the route

@@ -115,12 +115,14 @@ class Merged extends ConflictChoice {
 }
 
 /// Newer `modifiedMs` wins; a tie goes to the larger writer device id. The
-/// writer of [local] is [OutgoingChange.writerDeviceId], or [localDeviceId]
-/// for a pending local edit, so pass [localDeviceId] for those. Every device
-/// reaches the same answer, since the writers name themselves rather than the
-/// device that resolves. A tie between two versions by one writer keeps the
-/// remote value; the library presents the versions in id order, so that is the
-/// same on every device.
+/// writer of [local] is [OutgoingChange.writerDeviceId]. The library names the
+/// writer of a pending edit in every [SyncAdapter.resolve] call, so
+/// [localDeviceId] only matters for a call made outside resolve, where a null
+/// writer would otherwise tie with nothing. Every device reaches the same
+/// answer, since the writers name themselves rather than the device that
+/// resolves. A tie between two versions by one writer keeps the remote value;
+/// the library presents the versions in id order, so that is the same on every
+/// device.
 ConflictChoice lastWriterWins(
   OutgoingChange local,
   IncomingChange remote, {

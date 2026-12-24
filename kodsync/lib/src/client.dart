@@ -1309,7 +1309,9 @@ class Kodsync {
     p.routes = next;
     await _persistPool();
     final store = folder.store;
-    if (store is PoolStore) await store.catchUp(strict: true, self: _dev.id);
+    if (store is PoolStore) {
+      await store.catchUp(folder.archive, strict: true, self: _dev.id);
+    }
   }
 
   /// Makes the pool known to a server added as a route. The chain entries
@@ -1342,11 +1344,25 @@ class Kodsync {
     for (final device in await store.list('feeds')) {
       for (final name in await store.list('feeds/$device')) {
         if (!name.endsWith('.seg')) continue;
-        final raw = await store.read('feeds/$device/$name');
-        if (raw == null) continue;
-        for (final e in Segment.parse(raw).entries) {
-          if (e.kind != FeedKind.chain) continue;
-          byHash[b64u(await sha512(e.bytes))] = ChainEntry.parse(e.bytes);
+        // The server verifies each entry, so every copy that parses goes up:
+        // a copy a route garbled must not stop the honest one from being sent.
+        for (final raw in await copiesOf(store, 'feeds/$device/$name')) {
+          final Segment segment;
+          try {
+            segment = Segment.parse(raw);
+          } on FormatException {
+            continue;
+          }
+          for (final e in segment.entries) {
+            if (e.kind != FeedKind.chain) continue;
+            final ChainEntry entry;
+            try {
+              entry = ChainEntry.parse(e.bytes);
+            } on FormatException {
+              continue;
+            }
+            byHash[b64u(await sha512(e.bytes))] = entry;
+          }
         }
       }
     }
@@ -2711,17 +2727,20 @@ class Kodsync {
   }
 
   /// The chunks of [plan] the server holds, read back one by one. A retry
-  /// skips what is listed, so a listing the server cannot back would leave a
-  /// gap that the upload reports as finished.
+  /// skips what reads back whole; a listed name the server cannot back would
+  /// otherwise leave a gap that the upload reports as finished.
   Future<Set<int>> _storedChunks(_BlobPlan plan) async {
     final stored = <int>{};
-    final listed = await _requireFolder.store.list(_folderBlobDir(plan.id));
-    for (final i in _chunkIndices(listed)) {
+    final store = _requireFolder.store;
+    final dir = _folderBlobDir(plan.id);
+    for (final i in _chunkIndices(await store.list(dir))) {
       if (i < 0 || i >= plan.count) {
         throw IntegrityException('server lists chunk $i outside the blob');
       }
-      // A chunk lands by an atomic write, so a listed one is whole.
-      stored.add(i);
+      // A listing is not proof: a chunk counts only once its bytes read back
+      // at full size, or it is uploaded again.
+      final sealed = await store.read('$dir/$i.chunk');
+      if (sealed?.length == kBlobSealedBytes) stored.add(i);
     }
     return stored;
   }

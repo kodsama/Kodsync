@@ -5,8 +5,10 @@ import 'dart:typed_data';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/api.dart';
 import 'package:kodsync/src/chain.dart';
-import 'package:kodsync/src/crypto.dart' show kKemPubBytes, kSignPubBytes;
+import 'package:kodsync/src/crypto.dart'
+    show SignKey, kKemPubBytes, kSignPubBytes;
 import 'package:kodsync/src/feed.dart';
+import 'package:kodsync/src/feed_writer.dart' show segmentSeqOf;
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 import 'package:kodsync/testing.dart'
     show FakeServer, MemoryAdapter, MemorySecretStore;
@@ -161,6 +163,28 @@ void main() {
         (await second.list('feeds/$owner')).toSet(),
         reason: 'the route that was down holds what it missed',
       );
+    });
+
+    test('junk a route plants at a segment another route holds does not stop '
+        'a member reading the honest copy', () async {
+      final first = _Share();
+      final second = _Share();
+      final g = await folderGroup(2, folder: first);
+      await g.owner.addRoute(PoolRoute.folder(folderDescriptor(second)));
+      await g.syncAll();
+
+      final owner = g.owner.device.id;
+      g.ownerAdapter.put('notes', 'n2', 'v2', modifiedMs: 2);
+      await g.owner.sync(g.ownerAdapter);
+      final latest = (await second.list('feeds/$owner'))
+          .map((n) => segmentSeqOf(n)!)
+          .reduce(max);
+      first.files['feeds/$owner/$latest.seg'] = Uint8List.fromList(
+        List.filled(64, 7),
+      );
+
+      await g.devices[1].sync(g.adapters[1]);
+      expect(g.adapters[1].text('notes', 'n2'), 'v2');
     });
 
     test('a server that refuses the connection is reported down, and the '
@@ -338,6 +362,45 @@ void main() {
         isNotEmpty,
         reason: "the phone's feed reached the folder through the bridge",
       );
+    });
+
+    test('junk a route plants in the feeds does not stop a member registering '
+        'the pool on a server', () async {
+      final fake = FakeServer();
+      final first = _Share();
+      final second = _Share();
+      final g = await folderGroup(2, folder: first);
+      await g.owner.addRoute(PoolRoute.folder(folderDescriptor(second)));
+      await g.syncAll();
+
+      final owner = g.owner.device.id;
+      final signer = SignKey.fromSeed(Uint8List.fromList(List.filled(32, 5)));
+      // A segment whose chain entry does not parse, and bytes no segment reads.
+      first.files['feeds/$owner/0.seg'] = await buildSegment(
+        app: folderTestApp,
+        poolId: g.poolId,
+        deviceId: owner,
+        seq: 0,
+        prev: Uint8List(64),
+        entries: [FeedEntry(FeedKind.chain, Uint8List(3))],
+        signer: signer,
+        random: Random(1),
+      );
+      first.files['feeds/$owner/5.seg'] = Uint8List.fromList(
+        List.filled(20, 7),
+      );
+
+      final member = folderDevice(
+        'member1',
+        2,
+        secrets: g.secrets[1],
+        folder: first,
+        httpClient: fake.client,
+      );
+      await member.open();
+      await member.addRoute(const PoolRoute.server());
+      final server = fake.pools[normalizePoolId(g.poolId)]!;
+      expect(server.devices[member.device.id]!.status, 'active');
     });
 
     test('a member that did not create the pool registers it on a server, '

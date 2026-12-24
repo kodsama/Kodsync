@@ -1,8 +1,9 @@
 import 'dart:typed_data';
 
+import 'codec.dart' show constantTimeEquals;
 import 'errors.dart';
 import 'feed_archive.dart';
-import 'feed_writer.dart' show segmentPath, segmentSeqOf;
+import 'feed_writer.dart' show segmentPath, segmentSeqOf, snapshotStart;
 import 'folder_store.dart';
 import 'models.dart';
 import 'server_store.dart';
@@ -35,12 +36,14 @@ class OpenRoute {
 /// - Feeds, wraps and recovery files are read from the first route that has
 ///   them, and from the replica when none does: with a route reachable the
 ///   engine judges what the route shows, as the 1.1 folder engine did, and the
-///   replica carries the pool when every route is down. Feed segments reach
-///   the replica only once verified ([fillFrom]); a route can withhold, never
+///   replica carries the pool when every route is down. A verifier takes
+///   [copies] instead, every distinct copy, so junk on one route cannot stand
+///   in for an honest copy another store holds. Feed segments reach the
+///   replica only once verified ([fillFrom]); a route can withhold, never
 ///   plant.
 /// - Every write goes to the replica and to each route that is up. Outside a
-///   sync, a write no route took throws, so the call can be tried again; the
-///   replica keeps it either way.
+///   sync, a write or delete no route took throws, so the call can be tried
+///   again; the replica keeps it either way.
 /// - Offers, clock probes and blobs live on the routes alone: they belong to
 ///   one route's pairing or clock, or are too large to copy to every device.
 ///   A pool with no store route (peers only) keeps them in the replica, and
@@ -129,6 +132,9 @@ class PoolStore implements FolderStore {
     return names.toList()..sort();
   }
 
+  /// What the folder shows: the first route that has [path], then the replica.
+  /// A caller that checks what a route holds (a write's read-back) needs this
+  /// order. A caller that verifies bytes takes [copies] instead.
   @override
   Future<Uint8List?> read(String path) async {
     for (final r in _up.toList()) {
@@ -136,6 +142,25 @@ class PoolStore implements FolderStore {
       if (bytes != null) return bytes;
     }
     return _local(path) ? replica.read(path) : null;
+  }
+
+  /// Every distinct copy of [path] the pool holds: the replica's first, then
+  /// each route that is up, in turn. A verifier keeps the copy it accepts, so
+  /// junk on one route cannot shadow the honest copy another store holds.
+  Future<List<Uint8List>> copies(String path) async {
+    final out = <Uint8List>[];
+    void add(Uint8List? bytes) {
+      if (bytes == null) return;
+      if (out.any((o) => constantTimeEquals(o, bytes))) return;
+      out.add(bytes);
+    }
+
+    if (_local(path)) add(await replica.read(path));
+    for (final r in _up.toList()) {
+      final bytes = await _on(r, (s) => s.read(path));
+      add(bytes);
+    }
+    return out;
   }
 
   /// False when any store already held [path]: the caller compares bytes,
@@ -164,11 +189,29 @@ class PoolStore implements FolderStore {
     return wrote;
   }
 
+  /// The replica always forgets [path], since it may hold a copy of any path
+  /// (a blob chunk a member sent). Routes that fail are reported as in
+  /// [writeOnce].
   @override
   Future<void> delete(String path) async {
-    if (_local(path)) await replica.delete(path);
+    await replica.delete(path);
+    OpenRoute? failed;
+    var took = false;
     for (final r in _up.toList()) {
-      await _on(r, (s) => s.delete(path));
+      if (!syncing) r.reset();
+      final ok = await _on(r, (s) async {
+        await s.delete(path);
+        return true;
+      });
+      if (ok == null) {
+        failed ??= r;
+      } else {
+        took = true;
+      }
+    }
+    final f = failed;
+    if (f != null && !took && (!syncing || !_local(path))) {
+      Error.throwWithStackTrace(f.error!, f._stack!);
     }
   }
 
@@ -205,15 +248,17 @@ class PoolStore implements FolderStore {
   bool get hasClock => routes.isNotEmpty;
 
   /// Copies into the replica every segment the archive verified that the
-  /// replica lacks, up to [seen] per device, so the next sync reads them
-  /// with every route down.
+  /// replica lacks, from the device's newest snapshot up to [seen] per device,
+  /// so the next sync reads them with every route down. Segments below the
+  /// snapshot were compacted by their writer and are not copied back.
   Future<void> fillFrom(FeedArchive archive, Map<String, int> seen) async {
     if (routes.isEmpty) return;
     for (final MapEntry(key: device, value: high) in seen.entries) {
       final have = {
         for (final n in await replica.list('feeds/$device')) segmentSeqOf(n),
       };
-      for (var seq = 0; seq <= high; seq++) {
+      final start = await snapshotStart(archive, device);
+      for (var seq = start; seq <= high; seq++) {
         if (have.contains(seq)) continue;
         final raw = await archive.segment(device, seq);
         if (raw != null) await replica.writeOnce(segmentPath(device, seq), raw);
@@ -223,11 +268,16 @@ class PoolStore implements FolderStore {
 
   /// Pushes to each route that is up what the replica holds and it lacks:
   /// segments, and the wraps and recovery files this device wrote. A writer's
-  /// segment goes only above the lowest seq the route holds of that writer,
-  /// so a feed its writer compacted is not brought back; a route that holds
-  /// nothing of a writer gets the whole feed. This is how a route that was
-  /// down, or one added later, catches up.
-  Future<void> catchUp({bool strict = false, String? self}) async {
+  /// segment goes only from its newest snapshot on, and only above the lowest
+  /// seq the route holds of that writer, so a feed its writer compacted is not
+  /// brought back to a route, even one the replica still has the files for; a
+  /// route that holds nothing of a writer gets the rest of the feed. This is
+  /// how a route that was down, or one added later, catches up.
+  Future<void> catchUp(
+    FeedArchive archive, {
+    bool strict = false,
+    String? self,
+  }) async {
     for (final r in _up.toList()) {
       // A strict catch-up reports what this call met, not an earlier failure.
       if (strict) r.reset();
@@ -235,7 +285,7 @@ class PoolStore implements FolderStore {
       await _on(r, (s) async {
         for (final device in await replica.list('feeds')) {
           try {
-            await _catchUpFeed(s, device, self: device == self);
+            await _catchUpFeed(s, device, archive, self: device == self);
           } on KodsyncException catch (e) {
             // A feed the route refuses to list is refused by the engine too;
             // the route's other feeds still catch up.
@@ -261,10 +311,13 @@ class PoolStore implements FolderStore {
   /// segment and hides it would read as a rollback on every other device.
   Future<void> _catchUpFeed(
     FolderStore route,
-    String device, {
+    String device,
+    FeedArchive archive, {
     required bool self,
   }) async {
-    final ours = _seqs(await replica.list('feeds/$device'));
+    final start = await snapshotStart(archive, device);
+    final ours = _seqs(await replica.list('feeds/$device'))
+        .where((seq) => seq >= start);
     final theirs = _seqs(await route.list('feeds/$device'));
     final floor = theirs.isEmpty ? -1 : theirs.reduce(_min);
     final pushed = <int>[];
@@ -310,4 +363,12 @@ class PoolStore implements FolderStore {
       }
     }
   }
+}
+
+/// Every distinct copy of [path] [store] holds, for a verifier. Only a
+/// [PoolStore] has more than one; any other store has the copy it reads.
+Future<List<Uint8List>> copiesOf(FolderReader store, String path) async {
+  if (store is PoolStore) return store.copies(path);
+  final bytes = await store.read(path);
+  return [?bytes];
 }

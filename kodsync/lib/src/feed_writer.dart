@@ -20,6 +20,19 @@ int? segmentSeqOf(String name) {
   return int.tryParse(name.substring(0, name.length - '.seg'.length));
 }
 
+/// The seq of the newest snapshot in [deviceId]'s archived feed, or 0 when
+/// none. Segments below it may have been deleted by compaction, so nothing
+/// below it is written back to a folder or copied to a route.
+Future<int> snapshotStart(FeedArchive archive, String deviceId) async {
+  final high = await archive.highestSeq(deviceId);
+  if (high == null) return 0;
+  for (var seq = high; seq > 0; seq--) {
+    final segment = Segment.parse((await archive.segment(deviceId, seq))!);
+    if (segment.entries.any((e) => e.kind == FeedKind.generation)) return seq;
+  }
+  return 0;
+}
+
 /// The mark a segment write leaves until the folder confirms it. A crash
 /// between the publish and its read-back leaves the mark behind, and the next
 /// sync repairs the feed.
@@ -216,20 +229,6 @@ class FeedWriter {
     return 0;
   }
 
-  /// The seq of the newest snapshot, or 0 when none. Segments below it may
-  /// have been deleted by compaction, so repair does not write them back.
-  Future<int> _repairFrom() async {
-    final high = await archive.highestSeq(deviceId);
-    if (high == null) return 0;
-    for (var seq = high; seq > 0; seq--) {
-      final segment = Segment.parse((await archive.segment(deviceId, seq))!);
-      if (segment.entries.any((e) => e.kind == FeedKind.generation)) {
-        return seq;
-      }
-    }
-    return 0;
-  }
-
   /// Makes every archived segment of this device present in the folder, from
   /// the newest snapshot on. A missing file is written; a torn one, which is a
   /// prefix of the archived bytes, is replaced. Other bytes at a segment path
@@ -242,7 +241,7 @@ class FeedWriter {
     final high = await archive.highestSeq(deviceId);
     if (high == null) return;
     final pending = await marker.pendingSeq();
-    for (var seq = await _repairFrom(); seq <= high; seq++) {
+    for (var seq = await snapshotStart(archive, deviceId); seq <= high; seq++) {
       final raw = await archive.segment(deviceId, seq);
       if (raw == null) {
         throw IntegrityException('the archive lacks own segment $seq');

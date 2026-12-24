@@ -284,9 +284,11 @@ holds none of these as proof of membership.
 - Record inflating stops before a write passes 8 MiB, so a small record cannot allocate more. A
   backup restore has its own 256 MiB cap. Pulls read file sizes before loading them, and stop near
   8 MiB.
-- A record nobody can open is skipped and counted (`SyncReport.unreadable`), so one bad record
-  cannot stop every device. A local edit made during a sync is held against a newer remote copy and
-  settled through `resolve`. It is never overwritten unseen.
+- A head that fails under an epoch key this device holds is garbage: it is skipped and counted
+  (`SyncReport.unreadable`), and the record folds from its other heads. Any member can write such a
+  head, so one bad head cannot stop every device. A head sealed under an epoch this device lacks holds
+  its record until the key arrives, since it may open then. A local edit made during a sync is held
+  against a newer remote copy and settled through `resolve`. It is never overwritten unseen.
 - Joining stores the new keys before erasing old data. It finishes an interrupted erase before
   anything else syncs.
 - Load shedding on the server: live challenges and offers are capped per source (IPv6: per /48) and
@@ -487,8 +489,11 @@ What is not closed:
 ## Routes and pairing
 
 Each route is one place a pool's files can live: the server, a shared folder, or a peer. A pool can
-use several at once. A route can withhold, but it cannot plant data. A route cannot forge the files a
-device reads, because every file is sealed or signed. The routes have these limits:
+use several at once. A route can withhold, or plant a file that fails its checks. A device that reads a
+feed or a wrap takes every distinct copy the pool holds, its replica's and each route's, and keeps the
+one that verifies, so junk on one route does not stand in for an honest copy another store holds. A
+route cannot forge the files a device reads, because every file is sealed or signed. The routes have
+these limits:
 
 - **Hostile folder**: the folder provider and any writer can list, rename, withhold, delay or overwrite
   files, and see their names and sizes. Reads are capped, so an oversized file or listing refuses its

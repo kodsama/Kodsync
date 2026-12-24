@@ -2356,7 +2356,11 @@ void main() {
       random: _rnd,
     )).encode();
 
-    Future<FeedView> twoHeads({PoolKeys? bobKeys, int ownerAt = 5}) async {
+    Future<FeedView> twoHeads({
+      PoolKeys? ownerKeys,
+      PoolKeys? bobKeys,
+      int ownerAt = 5,
+    }) async {
       final ownerSeg = await _segment(
         device: _owner,
         signer: w.owner,
@@ -2365,7 +2369,7 @@ void main() {
         entries: [
           FeedEntry(
             FeedKind.record,
-            await sealed(w.keys, _owner, 'owner text', ownerAt),
+            await sealed(ownerKeys ?? w.keys, _owner, 'owner text', ownerAt),
           ),
         ],
       );
@@ -2502,18 +2506,18 @@ void main() {
       },
     );
 
-    test('a record with a head that does not open is held and counted, and '
-        'folds in full once the key arrives', () async {
-      final other = PoolKeys(
+    test('a record with a head sealed under an epoch this device lacks is '
+        'held and counted, and folds in full once the key arrives', () async {
+      final later = PoolKeys(
         app: _app,
         poolId: _pool,
         naming: w.keys.naming,
-        epochs: {1: Uint8List.fromList(List.filled(64, 9))},
+        epochs: {2: Uint8List.fromList(List.filled(64, 9))},
       );
       final adapter = _Adapter((l, r) => const KeepLocal());
       final held = await mergeFeedRecords(
         keys: w.keys,
-        view: await twoHeads(bobKeys: other),
+        view: await twoHeads(bobKeys: later),
         adapter: adapter,
       );
       expect(held.unreadable, 1);
@@ -2529,12 +2533,49 @@ void main() {
       expect(full.records.single.heads, hasLength(2));
     });
 
-    test('a route with a head that does not open is held too', () async {
-      final other = PoolKeys(
+    test('a head that fails under a key this device holds is garbage, and the '
+        'record folds from its readable head', () async {
+      final garbage = PoolKeys(
         app: _app,
         poolId: _pool,
         naming: w.keys.naming,
         epochs: {1: Uint8List.fromList(List.filled(64, 9))},
+      );
+      final adapter = _Adapter((l, r) => const KeepLocal());
+      final merged = await mergeFeedRecords(
+        keys: w.keys,
+        view: await twoHeads(bobKeys: garbage),
+        adapter: adapter,
+      );
+      expect(merged.unreadable, 1);
+      expect(utf8.decode(merged.records.single.body!), 'owner text');
+      expect(adapter.calls, isEmpty);
+    });
+
+    test('a record whose heads all fail under keys this device holds is left '
+        'out, and each head is counted', () async {
+      final garbage = PoolKeys(
+        app: _app,
+        poolId: _pool,
+        naming: w.keys.naming,
+        epochs: {1: Uint8List.fromList(List.filled(64, 9))},
+      );
+      final merged = await mergeFeedRecords(
+        keys: w.keys,
+        view: await twoHeads(ownerKeys: garbage, bobKeys: garbage),
+        adapter: _Adapter((l, r) => const KeepLocal()),
+      );
+      expect(merged.unreadable, 2);
+      expect(merged.records, isEmpty);
+    });
+
+    test('a route with a head sealed under an epoch this device lacks is held '
+        'too', () async {
+      final other = PoolKeys(
+        app: _app,
+        poolId: _pool,
+        naming: w.keys.naming,
+        epochs: {2: Uint8List.fromList(List.filled(64, 9))},
       );
       final ownerSeg = await _segment(
         device: _owner,

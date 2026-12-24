@@ -38,15 +38,18 @@ class BlobRef {
         sha512.length != 64) {
       throw const IntegrityException('malformed blob reference');
     }
-    if (chunks < 1 || chunks > kBlobMaxChunks || length < 0) {
+    // Checked before [dataChunks], whose sum overflows for a length near the
+    // top of the int range.
+    if (chunks < 1 ||
+        chunks > kBlobMaxChunks ||
+        length < 0 ||
+        length > kBlobMaxChunks * kBlobChunkBytes) {
       throw const IntegrityException('malformed blob reference');
     }
     // A reader walks [chunks], so a count beyond the file's size class would
     // make it fetch padding it never needs. Normal and high are the only two.
     final size = dataChunks(length);
-    if (size > kBlobMaxChunks ||
-        (chunks != size &&
-            chunks != blobChunkCount(length, Sensitivity.high))) {
+    if (chunks != size && chunks != blobChunkCount(length, Sensitivity.high)) {
       throw const IntegrityException('malformed blob reference');
     }
   }

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:kodsync/kodsync.dart' show PoolRoute;
 import 'package:kodsync/src/chain.dart';
 import 'package:kodsync/src/cms.dart';
 import 'package:kodsync/src/crypto.dart';
@@ -13,6 +14,7 @@ import 'package:kodsync/src/folder_clock.dart';
 import 'package:kodsync/src/folder_store.dart';
 import 'package:kodsync/src/envelope.dart';
 import 'package:kodsync/src/pool_keys.dart';
+import 'package:kodsync/src/pool_store.dart';
 import 'package:kodsync/src/wrap.dart';
 
 import 'support/kit_keys.dart';
@@ -427,6 +429,94 @@ void main() {
         throwsA(isA<IntegrityException>()),
       );
     });
+
+    /// Removes a member and rotates to epoch 2: the honest wrap for carol.
+    Future<({Uint8List honest, String path})> rotatedTo2() async {
+      await p.chain.add(
+        kind: ChainKind.remove,
+        actor: _owner,
+        signer: p.owner,
+        payload: ChainPayload.remove(deviceId: _bob),
+      );
+      final rot = await rotateEpoch(
+        app: _app,
+        poolId: _pool,
+        keys: PoolKeys(
+          app: _app,
+          poolId: _pool,
+          naming: await poolNaming(_app, _pool, p.key1),
+          epochs: {1: p.key1},
+        ),
+        chain: await p.view(p.chain.raw),
+        kitWrapKey: p.kit.wrapKey,
+        random: _rnd,
+      );
+      await p.chain.add(
+        kind: ChainKind.rotate,
+        actor: _owner,
+        signer: p.owner,
+        payload: ChainPayload.rotate(epoch: 2, authHash: rot.authHash),
+      );
+      final path = wrapPath(2, rot.authHash, _carol);
+      return (honest: rot.wraps[path]!, path: path);
+    }
+
+    test('a junk wrap on one route does not stop the honest wrap another route '
+        'holds', () async {
+      final r = await rotatedTo2();
+      final junk = Uint8List.fromList(List.filled(r.honest.length, 3));
+      final store = PoolStore(MemoryFolderStore(), [
+        OpenRoute(
+          const PoolRoute.peers(),
+          MemoryFolderStore()..files[r.path] = junk,
+        ),
+        OpenRoute(
+          const PoolRoute.peers(),
+          MemoryFolderStore()..files[r.path] = r.honest,
+        ),
+      ]);
+      final held = {1: p.key1};
+      await openEpochs(
+        app: _app,
+        poolId: _pool,
+        chain: await p.view(p.chain.raw),
+        store: store,
+        recipient: _carol,
+        box: p.carolBox,
+        held: held,
+      );
+      expect(held.keys, [1, 2]);
+    });
+
+    test(
+      'a wrap no copy opens is refused with the first copy\'s failure',
+      () async {
+        final r = await rotatedTo2();
+        final junk = Uint8List.fromList(List.filled(r.honest.length, 3));
+        final store = PoolStore(MemoryFolderStore(), [
+          OpenRoute(
+            const PoolRoute.peers(),
+            MemoryFolderStore()..files[r.path] = junk,
+          ),
+          OpenRoute(
+            const PoolRoute.peers(),
+            MemoryFolderStore()..files[r.path] = junk,
+          ),
+        ]);
+        await expectLater(
+          openEpochs(
+            app: _app,
+            poolId: _pool,
+            chain: await p.view(p.chain.raw),
+            store: store,
+            recipient: _carol,
+            box: p.carolBox,
+            held: {1: p.key1},
+          ),
+          throwsA(isA<IntegrityException>()),
+        );
+      },
+    );
 
     test('a tampered wrap is refused, and a wrap the chain does not vouch for '
         'is refused', () async {

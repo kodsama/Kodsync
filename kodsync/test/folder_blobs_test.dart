@@ -41,6 +41,18 @@ class _ListsStrayChunk extends _DropsOnce {
   ];
 }
 
+/// A folder that drops the first write of chunk 0 and then lists a chunk 0 the
+/// folder does not hold, as a provider can after a dropped upload.
+class _ListsUnwrittenChunk extends _DropsOnce {
+  _ListsUnwrittenChunk() : super(0);
+
+  @override
+  Future<List<String>> list(String dir) async => [
+    ...await super.list(dir),
+    if (dir.startsWith('blobs/')) '0.chunk',
+  ];
+}
+
 void main() {
   group('blobs in a folder pool', () {
     test(
@@ -117,6 +129,16 @@ void main() {
 
     test('an upload that drops on its first chunk is tried again', () async {
       final store = _DropsOnce();
+      final g = await folderGroup(2, folder: store);
+      final data = _bytes(kBlobChunkBytes + 123);
+      final ref = await g.owner.putBlob(data);
+      expect(store.dropped, isTrue);
+      expect(await g.devices[1].getBlob(ref), data);
+    });
+
+    test('a chunk the folder lists but does not hold is uploaded again on '
+        'resume', () async {
+      final store = _ListsUnwrittenChunk();
       final g = await folderGroup(2, folder: store);
       final data = _bytes(kBlobChunkBytes + 123);
       final ref = await g.owner.putBlob(data);

@@ -141,7 +141,7 @@ extension _FolderPools on Kodsync {
       report = _requirePool.peer
           ? await _syncPeer(adapter)
           : await _syncFolder(adapter);
-      await store.catchUp(self: _dev.id);
+      await store.catchUp(_requireFolder.archive, self: _dev.id);
     } on RemovalClaim catch (claim) {
       if (!await _provesRemoval(claim.entry)) {
         throw const IntegrityException(
@@ -523,44 +523,45 @@ extension _FolderPools on Kodsync {
           return false;
         }
         files++;
-        final Uint8List? raw;
+        final List<Uint8List> copies;
         try {
-          raw = await store.read('feeds/$device/$name');
+          copies = await copiesOf(store, 'feeds/$device/$name');
         } on KodsyncException {
           continue;
         }
-        if (raw == null) continue;
-        bytes += raw.length;
-        final Segment segment;
-        try {
-          segment = Segment.parse(raw);
-        } on FormatException {
-          continue;
-        }
-        for (final e in segment.entries) {
-          if (e.kind != FeedKind.chain) continue;
-          final ChainEntry entry;
-          final ChainBody body;
+        for (final raw in copies) {
+          bytes += raw.length;
+          final Segment segment;
           try {
-            entry = ChainEntry.parse(e.bytes);
-            if (entry.kind != ChainKind.delete) continue;
-            body = ChainBody.parse(entry.kind, entry.payload);
+            segment = Segment.parse(raw);
           } on FormatException {
             continue;
           }
-          final head = p.chain.head;
-          // Only the owner's delete on this chain's head is the tombstone.
-          if (entry.seq == head.nextSeq &&
-              constantTimeEquals(entry.prev, head.nextPrev) &&
-              await refuseChainEntry(
-                    app: config.appId,
-                    poolId: p.keys.poolId,
-                    entry: entry,
-                    body: body,
-                    facts: p.chain,
-                  ) ==
-                  null) {
-            return true;
+          for (final e in segment.entries) {
+            if (e.kind != FeedKind.chain) continue;
+            final ChainEntry entry;
+            final ChainBody body;
+            try {
+              entry = ChainEntry.parse(e.bytes);
+              if (entry.kind != ChainKind.delete) continue;
+              body = ChainBody.parse(entry.kind, entry.payload);
+            } on FormatException {
+              continue;
+            }
+            final head = p.chain.head;
+            // Only the owner's delete on this chain's head is the tombstone.
+            if (entry.seq == head.nextSeq &&
+                constantTimeEquals(entry.prev, head.nextPrev) &&
+                await refuseChainEntry(
+                      app: config.appId,
+                      poolId: p.keys.poolId,
+                      entry: entry,
+                      body: body,
+                      facts: p.chain,
+                    ) ==
+                    null) {
+              return true;
+            }
           }
         }
       }
@@ -708,10 +709,14 @@ extension _FolderPools on Kodsync {
             );
             continue;
           }
-          final raw = await store.read('feeds/$device/$name');
+          // Every distinct copy goes to the engine, which keeps the one that
+          // verifies: a route's junk must not stand in for the honest copy.
+          final copies = await copiesOf(store, 'feeds/$device/$name');
           files++;
-          if (raw == null) continue;
-          bytes += raw.length;
+          if (copies.isEmpty) continue;
+          for (final raw in copies) {
+            bytes += raw.length;
+          }
           if (bytes > limits.bytesPerSync) {
             throw FolderLimitException(
               'the sync read over ${limits.bytesPerSync} bytes',
@@ -724,11 +729,13 @@ extension _FolderPools on Kodsync {
           // A segment is written once, so a folder copy that differs from the
           // archive was overwritten or torn. The archived copy was verified when
           // it was stored, so it stands in for the folder's; the feed goes on.
-          if (archived != null && !constantTimeEquals(archived, raw)) {
-            feedChanged.add(seq!);
+          if (archived != null) {
+            if (copies.any((raw) => !constantTimeEquals(archived, raw))) {
+              feedChanged.add(seq!);
+            }
             feed.add(archived);
           } else {
-            feed.add(raw);
+            feed.addAll(copies);
           }
         }
       } on FolderLimitException {
@@ -1058,7 +1065,9 @@ extension _FolderPools on Kodsync {
     // A route that missed an earlier try's segment gets it first: the new
     // device reads its admission from the route it waits on.
     final store = folder.store;
-    if (store is PoolStore) await store.catchUp(strict: true, self: _dev.id);
+    if (store is PoolStore) {
+      await store.catchUp(_requireFolder.archive, strict: true, self: _dev.id);
+    }
     // A segment whose write failed is rewritten first, as a sync does, so the
     // read below does not take this device's own feed for a rollback.
     await _folderWriter(p.keys.poolId).repair();
@@ -2022,10 +2031,15 @@ extension _FolderPools on Kodsync {
       final nodes = view.heads[id] ?? const <VersionNode>[];
       final current = {for (final n in nodes) b64u(n.id)};
       final theirs = remote[id];
-      // Heads with no merged record are held: one does not open yet. An edit
-      // pushed now would replace a version nobody here has read, so it waits,
-      // still dirty, until the key arrives and resolve can see both.
-      if (nodes.isNotEmpty && theirs == null) continue;
+      // A head under an epoch this device lacks holds the record: it may open
+      // once the key arrives. An edit pushed now would replace a version nobody
+      // here has read, so it waits, still dirty, until then. Heads that fail
+      // under a key held here are garbage and do not hold it.
+      if (nodes.any(
+        (n) => sealedUnderMissingEpoch(p.keys, n.version.envelope),
+      )) {
+        continue;
+      }
       var body = c.body;
       var modifiedMs = c.modifiedMs;
       // A crash after the segment append but before the bases write leaves
@@ -2040,7 +2054,7 @@ extension _FolderPools on Kodsync {
           !_sameHeads(current, bases[id] ?? const {})) {
         conflicts++;
         final choice = await runAppCallback(
-          () => adapter.resolve(c, _incoming(theirs)),
+          () => adapter.resolve(_ownWrite(c), _incoming(theirs)),
         );
         switch (choice) {
           case KeepRemote():
@@ -2076,7 +2090,10 @@ extension _FolderPools on Kodsync {
           modifiedMs: modifiedMs,
           schema: c.schema,
           sensitivity: c.sensitivity,
-          parents: [for (final n in nodes) n.id],
+          parents: [
+            for (final n in nodes)
+              if (await _opens(p.keys, id, n)) n.id,
+          ],
         );
       } on RecordTooLargeException {
         // The row stays dirty and is reported; the rest of the batch goes out.
@@ -2099,6 +2116,36 @@ extension _FolderPools on Kodsync {
     await _writeFolderBases(bases);
     return (pushed: done.length, conflicts: conflicts);
   }
+
+  /// Whether the head [node] of record [recordId] opens with [keys]. A head that
+  /// does not is left standing by a local edit: naming it as a parent would
+  /// supersede a version this device cannot read, which may be honest under a
+  /// key this device has lost.
+  Future<bool> _opens(PoolKeys keys, String recordId, VersionNode node) async {
+    try {
+      await openRecordData(
+        keys: keys,
+        recordId: recordId,
+        data: node.version.envelope,
+      );
+      return true;
+    } on IntegrityException {
+      return false;
+    }
+  }
+
+  /// A pending local change as [SyncAdapter.resolve] sees it. This device wrote
+  /// it, so it names itself: a tie in [lastWriterWins] then breaks the same way
+  /// on every device, whatever the app passes as the local device id.
+  OutgoingChange _ownWrite(OutgoingChange c) => OutgoingChange(
+    collection: c.collection,
+    id: c.id,
+    body: c.body,
+    modifiedMs: c.modifiedMs,
+    schema: c.schema,
+    sensitivity: c.sensitivity,
+    writerDeviceId: _dev.id,
+  );
 
   IncomingChange _incoming(MergedRecord m, {int? settles}) => IncomingChange(
     collection: m.collection,
@@ -3021,7 +3068,7 @@ extension _FolderPools on Kodsync {
     final store = _requireFolder.store as PoolStore;
     if (store.routes.isNotEmpty) {
       store.reset();
-      await store.catchUp(self: _dev.id);
+      await store.catchUp(_requireFolder.archive, self: _dev.id);
       store.requireOneRoute();
     }
     _members.remove(_dev.id);
@@ -3090,7 +3137,7 @@ extension _FolderPools on Kodsync {
     // this device forgets the pool right after.
     final store = folder.store as PoolStore;
     if (store.routes.isNotEmpty) {
-      await store.catchUp(strict: true, self: _dev.id);
+      await store.catchUp(_requireFolder.archive, strict: true, self: _dev.id);
     }
     final at = await nextPosition(folder.archive, _dev.id);
     await _folderWriter(poolId).append([

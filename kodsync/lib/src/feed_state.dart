@@ -1862,11 +1862,21 @@ class MergedRecord {
   final int schema;
   final String writerDeviceId;
 
-  /// Ids of every head this value came from. A local edit names them as
+  /// Ids of every head the record had when it was read, readable or not, so a
+  /// later read compares the same set. A local edit names the ones it opens as
   /// parents, which ends the conflict.
   final List<Uint8List> heads;
 
   bool get deleted => body == null;
+}
+
+/// Whether [envelope] is sealed under an epoch [keys] does not hold. Such a
+/// head may open once the key arrives, so it holds its record. A head that
+/// fails under a held epoch, or has no epoch at all, is garbage: any member can
+/// write one, and it must not freeze the record for the pool.
+bool sealedUnderMissingEpoch(PoolKeys keys, Uint8List envelope) {
+  final epoch = peekEpoch(envelope);
+  return epoch != null && !keys.epochs.containsKey(epoch);
 }
 
 /// Opens each record's heads and folds concurrent ones through the app's
@@ -1874,11 +1884,13 @@ class MergedRecord {
 /// sequence and gets the same value. The fold writes nothing: only a later
 /// edit ends a conflict.
 ///
-/// A head that does not open with [keys] holds its record: the record is left
-/// out of the result, so the app keeps its value and the base does not move,
-/// until the key arrives. Each such head is counted in [unreadable]. A fold of
-/// the readable heads alone would be a value no device that reads them all
-/// ever folds.
+/// A head sealed under an epoch [keys] lacks holds its record: the record is
+/// left out of the result, so the app keeps its value and the base does not
+/// move, until the key arrives. A head that fails under a held epoch is
+/// skipped, and the record folds from its other heads, so a member cannot
+/// freeze a record for everyone with garbage. Every head that fails is counted
+/// in [unreadable]. A record with a held head never folds from its readable
+/// heads alone: a device that reads them all would fold a different value.
 ///
 /// [routes] holds each route record by its id, with its body, or null once
 /// deleted. Concurrent heads settle on the newest write, a delete winning a
@@ -1897,6 +1909,7 @@ mergeFeedRecords({
   for (final entry in view.heads.entries) {
     final heads = [...entry.value]..sort((a, b) => _compare(a.id, b.id));
     final opened = <({VersionNode node, OpenedRecord rec})>[];
+    var held = false;
     for (final h in heads) {
       try {
         final rec = await openRecordData(
@@ -1907,9 +1920,10 @@ mergeFeedRecords({
         opened.add((node: h, rec: rec));
       } on IntegrityException {
         unreadable++;
+        if (sealedUnderMissingEpoch(keys, h.version.envelope)) held = true;
       }
     }
-    if (opened.length < heads.length) continue;
+    if (held || opened.isEmpty) continue;
     if (opened.first.rec.collection == kRouteCollection) {
       final newest = opened
           .map((o) => o.rec)

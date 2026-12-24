@@ -9,6 +9,7 @@ import 'errors.dart';
 import 'feed_state.dart';
 import 'folder_store.dart';
 import 'pool_keys.dart';
+import 'pool_store.dart' show copiesOf;
 import 'wrap.dart';
 
 /// Epoch wraps, and the kit's keys. They are files beside the feeds, written
@@ -236,21 +237,25 @@ Future<Uint8List?> openEpochs({
     if (epoch > 1 && binding == null) {
       throw IntegrityException('the chain has no rotation to epoch $epoch');
     }
-    final blob = await store.read(
+    final blobs = await copiesOf(
+      store,
       wrapPath(epoch, binding?.authHash, recipient),
     );
-    if (blob == null) return seenNaming;
-    var wrap = await unwrapEpochKey(
-      app: app,
-      poolId: poolId,
-      recipient: recipient,
-      box: box,
-      chain: isKitRecipient(recipient)
-          ? (kitWrapKey ?? (throw ArgumentError.notNull('kitWrapKey')))
-          : held[epoch - 1] ??
-                (throw IntegrityException('no key for epoch ${epoch - 1}')),
-      epoch: epoch,
-      blob: blob,
+    if (blobs.isEmpty) return seenNaming;
+    var wrap = await _firstOpening(
+      blobs,
+      (blob) => unwrapEpochKey(
+        app: app,
+        poolId: poolId,
+        recipient: recipient,
+        box: box,
+        chain: isKitRecipient(recipient)
+            ? (kitWrapKey ?? (throw ArgumentError.notNull('kitWrapKey')))
+            : held[epoch - 1] ??
+                  (throw IntegrityException('no key for epoch ${epoch - 1}')),
+        epoch: epoch,
+        blob: blob,
+      ),
     );
     if (epoch == 1 && isKitRecipient(recipient)) {
       final expected = await recoveryEpochAuth(
@@ -293,6 +298,24 @@ Future<Uint8List?> openEpochs({
     epoch++;
   }
   return seenNaming;
+}
+
+/// The result of [open] on the first of [copies] it accepts. A copy that does
+/// not open is junk a store planted under the same name, or a torn write, so
+/// the next copy is tried; when none opens, the first failure stands.
+Future<T> _firstOpening<T>(
+  List<Uint8List> copies,
+  Future<T> Function(Uint8List copy) open,
+) async {
+  IntegrityException? first;
+  for (final copy in copies) {
+    try {
+      return await open(copy);
+    } on IntegrityException catch (e) {
+      first ??= e;
+    }
+  }
+  throw first!;
 }
 
 /// How long a recovery waits before a member countersigns it, counted on that
