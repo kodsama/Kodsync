@@ -18,4 +18,5 @@ export 'src/folder_store.dart'
         FolderStore,
         RouteUnavailableException;
 export 'src/models.dart' hide OfferRoute, ServerRoute, FolderRoute, PeerRoute;
+export 'src/offers.dart' show Welcome;
 export 'src/tls/openssl.dart' show OpenSslFailure, TlsFailure;
