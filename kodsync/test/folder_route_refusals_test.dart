@@ -7,12 +7,14 @@ import 'package:test/test.dart';
 import 'support/folder_group.dart';
 import 'support/memory_feed_archive.dart';
 
-import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
+import 'package:kodsync/src/folder_store.dart'
+    show MalformedListingException, MemoryFolderStore;
 
 /// A folder whose root listing of `feeds/` is refused while [refuseFeeds] is
 /// set, as a provider over its listing cap refuses it.
 class _RootRefusingFolder extends MemoryFolderStore {
   bool refuseFeeds = false;
+  bool garbleFeeds = false;
   bool refuseNextFeedsListing = false;
 
   @override
@@ -21,6 +23,9 @@ class _RootRefusingFolder extends MemoryFolderStore {
       throw const FolderLimitException(
         'feeds lists more names than a sync reads',
       );
+    }
+    if (garbleFeeds && dir == 'feeds') {
+      throw const MalformedListingException('the listing is not UTF-8');
     }
     if (refuseNextFeedsListing && dir == 'feeds') {
       refuseNextFeedsListing = false;
@@ -68,6 +73,22 @@ void main() {
       expect(g.adapters[1].text('notes', 'n2'), 'v2');
     });
   });
+
+  test(
+    'a root listing that cannot be read as names takes the route down',
+    () async {
+      final folder = _RootRefusingFolder();
+      final g = await folderGroup(2, folder: folder);
+      await g.syncAll();
+
+      folder.garbleFeeds = true;
+      g.ownerAdapter.put('notes', 'n1', 'v1', modifiedMs: 1);
+      final report = await g.owner.sync(g.ownerAdapter);
+
+      expect(report.routes.single.error, isA<MalformedListingException>());
+      expect(report.pushed, 1);
+    },
+  );
 
   group('an unqueued read beside a sync', () {
     test('does not mark the route of the running sync', () async {

@@ -133,7 +133,7 @@ class WebDavStore implements FolderStore {
     try {
       return utf8.decode(bytes);
     } on FormatException {
-      throw KodsyncException('the PROPFIND answer is not UTF-8');
+      throw const MalformedListingException('the PROPFIND answer is not UTF-8');
     }
   }
 

@@ -4,8 +4,13 @@ part of 'client.dart';
 /// chain and epoch wraps live in its replica and routes as signed device feeds
 /// (`docs/modes.md`).
 extension _FolderPools on Kodsync {
+  // A pool that was left or removed has no folder either, and the caller
+  // learns that as a missing pool rather than a programming error.
   FolderMode get _requireFolder =>
-      _folder ?? (throw StateError('the folder of this pool is not open'));
+      _folder ??
+      (_pool == null
+          ? throw const NotInPoolException()
+          : throw StateError('the folder of this pool is not open'));
 
   /// The shared folder [descriptor] names, opened by the app's [OpenFolder].
   Future<FolderMode> _openSharedFolder(Map<String, Object?> descriptor) async {
@@ -869,12 +874,11 @@ extension _FolderPools on Kodsync {
   /// so it cannot mark the routes of a running sync. The route failures this
   /// read met come back with the view, since the poll reports them.
   Future<(FeedView, Object?)> _pollFolderView() => _exclusive(() async {
-    final store = _requireFolder.store as PoolStore;
+    final folder = _requireFolder;
+    final poolId = _requirePool.keys.poolId;
+    final store = folder.store as PoolStore;
     store.reset();
-    final view = await _readFolderView(
-      _requireFolder,
-      _requirePool.keys.poolId,
-    );
+    final view = await _readFolderView(folder, poolId);
     final failed = store.routes.map((r) => r.error).nonNulls.firstOrNull;
     return (view, failed);
   });
@@ -1413,10 +1417,11 @@ extension _FolderPools on Kodsync {
             handled,
             oversized,
           );
+    var unapplied = const <String, ({Set<String> heads, String sealed})>{};
     if (!holding) {
       // Records a rotation left under an older epoch are sealed again first, so
       // the incoming pass below sees them as this device's own.
-      await _resealFolder(view, handled, bases);
+      unapplied = await _resealFolder(view, handled, bases);
     }
     // Held devices still read. Only an unpushed local edit blocks the incoming
     // pass, since a remote version applied over it would replace that edit.
@@ -1429,6 +1434,13 @@ extension _FolderPools on Kodsync {
     var pulled = 0;
     if (!editWaits) {
       pulled = await _applyHeadChanges(adapter, view, remote, bases, handled);
+    }
+    // A re-sealed record the incoming pass applied is based on its new
+    // version, so the next read does not apply the same content again.
+    for (final MapEntry(:key, :value) in unapplied.entries) {
+      if (_sameHeads(bases[key] ?? const {}, value.heads)) {
+        bases[key] = {value.sealed};
+      }
     }
     await _writeFolderBases(bases);
     if (!stale) {
@@ -1587,7 +1599,11 @@ extension _FolderPools on Kodsync {
   /// it. A library record with several heads (a member record the owner and
   /// the member both wrote at the join) is folded by the owner alone, to the
   /// head that sorts first. Any other conflict is left for a local edit.
-  Future<void> _resealFolder(
+  ///
+  /// Returns the re-sealed records another device authored whose heads the app
+  /// has not applied yet, with those heads and the new version's id: the
+  /// incoming pass still applies them.
+  Future<Map<String, ({Set<String> heads, String sealed})>> _resealFolder(
     FeedView view,
     Set<String> handled,
     Map<String, Set<String>> bases,
@@ -1596,6 +1612,7 @@ extension _FolderPools on Kodsync {
     final current = p.keys.currentEpoch;
     final isOwner = view.chain.owner == _dev.id;
     final entries = <FeedEntry>[];
+    final unapplied = <String, ({Set<String> heads, String sealed})>{};
     for (final e in view.heads.entries) {
       if (handled.contains(e.key)) continue;
       final heads = [...e.value]..sort((x, y) => compareDerBytes(x.id, y.id));
@@ -1635,10 +1652,18 @@ extension _FolderPools on Kodsync {
         parents: [for (final h in heads) h.id],
       );
       entries.add(FeedEntry(FeedKind.record, version.encode()));
-      bases[e.key] = {b64u(await version.id())};
+      final sealed = b64u(await version.id());
+      final headIds = {for (final h in heads) b64u(h.id)};
+      if (o.writerDeviceId != _dev.id &&
+          !_sameHeads(headIds, bases[e.key] ?? const {})) {
+        unapplied[e.key] = (heads: headIds, sealed: sealed);
+        continue;
+      }
+      bases[e.key] = {sealed};
       handled.add(e.key);
     }
     await _appendFolderEntries(entries);
+    return unapplied;
   }
 
   /// Appends [entries] as one or more segments, each within the byte budget and

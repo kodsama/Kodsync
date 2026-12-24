@@ -275,7 +275,16 @@ void main() {
 
       phone.put('notes', 'p1', 'from the phone', modifiedMs: 1);
       final report = await serverOnly.sync(phone);
-      expect(report.routes.single.route, isA<ServerPoolRoute>());
+      // The phone cannot open the shared folder, so that route is reported
+      // with its error and the server route carries the sync.
+      expect(
+        report.routes.where((r) => r.error == null).single.route,
+        isA<ServerPoolRoute>(),
+      );
+      expect(
+        report.routes.where((r) => r.error != null).single.route,
+        isA<FolderPoolRoute>(),
+      );
 
       // The bridge reads the server and writes the folder.
       final bridgeAdapter = MemoryAdapter();

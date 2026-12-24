@@ -145,6 +145,25 @@ void main() {
       },
     );
 
+    test('a removed member\'s record the owner never pulled reaches the '
+        'owner\'s app when the owner seals it again', () async {
+      final g = await folderGroup(3);
+      final removed = g.devices[2];
+      g.adapters[2].put('notes', 'c1', 'unread by the owner', modifiedMs: 1);
+      await removed.sync(g.adapters[2]);
+
+      await g.owner.removeDevice(removed.device.id);
+      await g.owner.sync(g.ownerAdapter);
+
+      expect(lastRecordEpochs(g.folder, g.owner.device.id), everyElement(2));
+      expect(g.ownerAdapter.text('notes', 'c1'), 'unread by the owner');
+      // The next sync reads the re-sealed version as already applied.
+      g.ownerAdapter.put('notes', 'c1', 'edited by the owner', modifiedMs: 5);
+      await g.owner.sync(g.ownerAdapter);
+      await g.devices[1].sync(g.adapters[1]);
+      expect(g.adapters[1].text('notes', 'c1'), 'edited by the owner');
+    });
+
     test('a removed member\'s record that does not open under its epoch key is '
         'left unsealed, and the owner\'s sync goes on', () async {
       final root = Directory.systemTemp.createTempSync('kodsync-reseal-');

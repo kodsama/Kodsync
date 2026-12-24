@@ -96,12 +96,19 @@ class PoolStore implements FolderStore {
       // A refusal of one file or listing goes to the engine, which refuses
       // that feed alone, as with one folder. A transport failure that a store
       // let through still means the route is down.
-      if (root || isRouteFailure(e)) return _down(r, e, st);
+      if (isRouteFailure(e) || (root && _refusedListing(e))) {
+        return _down(r, e, st);
+      }
       rethrow;
     } on Object catch (e, st) {
       return _down(r, e, st);
     }
   }
+
+  // Only a listing the store refused takes the route down: a sign-in answer
+  // such as a removal or a protocol refusal still reaches the caller.
+  static bool _refusedListing(Object e) =>
+      e is FolderLimitException || e is MalformedListingException;
 
   T? _down<T>(OpenRoute r, Object e, StackTrace st) {
     if (r.error == null) {

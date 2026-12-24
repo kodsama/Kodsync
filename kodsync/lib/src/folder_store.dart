@@ -121,6 +121,13 @@ class FolderLimitException extends KodsyncException {
   const FolderLimitException(super.message);
 }
 
+/// Raised by a store whose listing cannot be read as names. Like
+/// [FolderLimitException], it refuses the feed being listed, and a top-level
+/// listing that raises it takes its route down.
+class MalformedListingException extends KodsyncException {
+  const MalformedListingException(super.message);
+}
+
 /// Raised by a store that could not be reached or refused the request as a
 /// whole, such as an HTTP error from its provider. A sync then skips that
 /// route and goes on through the others; a refusal of one file or of a feed's
