@@ -345,6 +345,68 @@ extension _FolderPools on Kodsync {
     random: _random,
   );
 
+  /// Registers a new pool with each server route. A server takes files only
+  /// for a pool it knows, from the genesis entry that names who may write.
+  Future<void> _registerFeedPool(
+    List<PoolRoute> routes,
+    String poolId,
+    Uint8List genesis,
+    Future<String> Function(String poolId, String origin)? entitlement,
+  ) async {
+    for (final r in routes.whereType<ServerPoolRoute>()) {
+      final origin = r.origin!;
+      final token = await entitlement?.call(poolId, origin.origin);
+      await reachRoute(
+        'the server',
+        () => _apiFor(origin).createFeedPool(
+          poolId: poolId,
+          app: config.appId,
+          protocol: kProtocolVersion,
+          device: _deviceIn(_descriptor),
+          chain: genesis,
+          entitlement: token,
+        ),
+      );
+    }
+  }
+
+  /// The entries of a new pool's first segment: the genesis, the kit record,
+  /// this device's member record and one record per route.
+  Future<List<FeedEntry>> _firstSegment(
+    PoolKeys keys,
+    _Kit kit,
+    List<PoolRoute> routes,
+    Uint8List genesis,
+  ) async => [
+    FeedEntry(FeedKind.chain, genesis),
+    await _folderRecord(
+      keys,
+      kRecoveryCollection,
+      kRecoveryId,
+      _json({
+        'kitId': b64u(kit.kitId),
+        'signPub': b64u(kit.signPub),
+        'boxPub': b64u(kit.boxPub),
+        'wrapKey': b64u(kit.wrapKey),
+        'madeBy': _dev.id,
+        'madeAtMs': _nowMs,
+      }),
+    ),
+    await _folderRecord(
+      keys,
+      kMemberCollection,
+      _dev.id,
+      _json(_ownRecord().toJson()),
+    ),
+    for (final route in routes)
+      await _folderRecord(
+        keys,
+        kRouteCollection,
+        await _routeId(route),
+        _json(route.toJson()),
+      ),
+  ];
+
   /// Makes a pool with this device as its first member: the kit's
   /// epoch-1 wrap first, then the genesis entry, the member record and the kit
   /// record in this device's first segment. The wrap is written before any
@@ -372,23 +434,7 @@ extension _FolderPools on Kodsync {
     );
     final kit = recovery.kit;
     final genesis = await _genesisEntry(poolId, kit, recovery.package);
-    // A server takes files only for a pool it knows, from the genesis entry
-    // that names who may write.
-    for (final r in routes.whereType<ServerPoolRoute>()) {
-      final origin = r.origin!;
-      final token = await entitlement?.call(poolId, origin.origin);
-      await reachRoute(
-        'the server',
-        () => _apiFor(origin).createFeedPool(
-          poolId: poolId,
-          app: config.appId,
-          protocol: kProtocolVersion,
-          device: _deviceIn(_descriptor),
-          chain: genesis,
-          entitlement: token,
-        ),
-      );
-    }
+    await _registerFeedPool(routes, poolId, genesis, entitlement);
     final kitWrap = recovery.wraps.single;
     if (!await folder.store.writeOnce(
       wrapPath(kitWrap.epoch, null, kRecoveryRecipient),
@@ -418,35 +464,8 @@ extension _FolderPools on Kodsync {
     // forgets the pool here, so a retry makes a new one instead of finding a
     // pool that has no kit.
     try {
-      await _folderWriter(poolId).append([
-        FeedEntry(FeedKind.chain, genesis),
-        await _folderRecord(
-          keys,
-          kRecoveryCollection,
-          kRecoveryId,
-          _json({
-            'kitId': b64u(kit.kitId),
-            'signPub': b64u(kit.signPub),
-            'boxPub': b64u(kit.boxPub),
-            'wrapKey': b64u(kit.wrapKey),
-            'madeBy': _dev.id,
-            'madeAtMs': _nowMs,
-          }),
-        ),
-        await _folderRecord(
-          keys,
-          kMemberCollection,
-          _dev.id,
-          _json(_ownRecord().toJson()),
-        ),
-        for (final route in routes)
-          await _folderRecord(
-            keys,
-            kRouteCollection,
-            await _routeId(route),
-            _json(route.toJson()),
-          ),
-      ]);
+      await _folderWriter(poolId)
+          .append(await _firstSegment(keys, kit, routes, genesis));
     } on Object {
       await _forget();
       rethrow;
@@ -1392,18 +1411,60 @@ extension _FolderPools on Kodsync {
     if (await _adoptRoutes(merged.routes)) _routesMoved = true;
     if (!stale) _members = await _folderMembers(view);
     await _persistPool();
-    final remote = <String, MergedRecord>{};
-    for (final m in merged.records) {
-      remote[await p.keys.recordId(m.collection, m.localId)] = m;
-    }
-    final bases = await _readFolderBases();
-    final handled = <String>{};
-    final oversized = <({String collection, String id})>[];
     // From the moment the chain says a rotation is due until the rotate entry
     // lands, a record sealed now would sit under a key a removed device may
     // still hold. A refused read holds writes the same way. Local edits wait in
     // the adapter.
     final holding = stale || p.chain.rotationDue;
+    final (:pushed, :conflicts, :pulled, :oversized) =
+        await _exchangeFolderRecords(adapter, view, merged.records, holding);
+    if (!stale) {
+      // The seen vector follows the re-seal, so a member that reads it has
+      // already re-sealed what it authored under the rotation it passed.
+      await _publishFolderSeen(view);
+      await _dropFolderKeys(view, written.lapsed);
+      await _compactFolder();
+      p.lastFullSyncMs = _nowMs;
+      await _persistPool();
+    }
+    return SyncReport(
+      pushed: pushed,
+      pulled: pulled,
+      conflicts: conflicts,
+      rotated: written.rotated,
+      unreadable: merged.unreadable,
+      oversized: oversized,
+      changedSegments: view.changedSegments,
+      refusals: view.refusals,
+      writesHeld: holding,
+    );
+  }
+
+  /// Pushes this device's edits, re-seals what a rotation left behind and
+  /// applies what the folder changed, unless [holding] keeps writes back. A
+  /// held device still reads, unless an unpushed edit would be replaced.
+  Future<
+    ({
+      int pushed,
+      int conflicts,
+      int pulled,
+      List<({String collection, String id})> oversized,
+    })
+  >
+  _exchangeFolderRecords(
+    SyncAdapter adapter,
+    FeedView view,
+    List<MergedRecord> records,
+    bool holding,
+  ) async {
+    final p = _requirePool;
+    final remote = <String, MergedRecord>{};
+    for (final m in records) {
+      remote[await p.keys.recordId(m.collection, m.localId)] = m;
+    }
+    final bases = await _readFolderBases();
+    final handled = <String>{};
+    final oversized = <({String collection, String id})>[];
     final (:pushed, :conflicts) = holding
         ? (pushed: 0, conflicts: 0)
         : await _pushFolderChanges(
@@ -1440,25 +1501,11 @@ extension _FolderPools on Kodsync {
       }
     }
     await _writeFolderBases(bases);
-    if (!stale) {
-      // The seen vector follows the re-seal, so a member that reads it has
-      // already re-sealed what it authored under the rotation it passed.
-      await _publishFolderSeen(view);
-      await _dropFolderKeys(view, written.lapsed);
-      await _compactFolder();
-      p.lastFullSyncMs = _nowMs;
-      await _persistPool();
-    }
-    return SyncReport(
+    return (
       pushed: pushed,
-      pulled: pulled,
       conflicts: conflicts,
-      rotated: written.rotated,
-      unreadable: merged.unreadable,
+      pulled: pulled,
       oversized: oversized,
-      changedSegments: view.changedSegments,
-      refusals: view.refusals,
-      writesHeld: holding,
     );
   }
 
