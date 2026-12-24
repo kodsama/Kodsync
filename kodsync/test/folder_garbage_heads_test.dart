@@ -134,13 +134,15 @@ void main() {
     },
   );
 
-  test('a head sealed under an epoch this device lacks holds a local edit to '
+  test('a garbage head under an epoch the chain has not reached does not hold '
       'the record', () async {
     final archive = MemoryFeedArchive();
     final g = await folderGroup(1, ownerArchive: archive);
     g.ownerAdapter.put('notes', 'n1', 'v1', modifiedMs: 1);
     await g.owner.sync(g.ownerAdapter);
 
+    // No member holds a key for the next epoch, so nothing sealed under it
+    // can ever open: waiting for it would freeze the record for good.
     final keys = await _ownerKeys(g);
     await _writeAsOwner(
       g,
@@ -151,6 +153,35 @@ void main() {
 
     g.ownerAdapter.put('notes', 'n1', 'v2', modifiedMs: 2);
     final report = await g.owner.sync(g.ownerAdapter);
+    expect(report.unreadable, 1);
+    expect(report.pushed, 1);
+    expect(await g.ownerAdapter.pendingChanges(limit: 10), isEmpty);
+  });
+
+  test('a head sealed under an epoch the chain reached but this device lacks '
+      'holds a local edit to the record', () async {
+    final archive = MemoryFeedArchive();
+    final g = await folderGroup(2, ownerArchive: archive);
+    g.adapters[1].put('notes', 'n1', 'from the member', modifiedMs: 1);
+    await g.syncAll();
+    // The removal rotates the pool to epoch 2; the member's head stays under
+    // epoch 1, which the owner then loses before it can seal it again.
+    await g.owner.removeDevice(g.devices[1].device.id);
+    final pool = await storedPoolJson(g.secrets[0]);
+    (pool['epochs']! as Map<String, Object?>).remove('1');
+    (pool['auths']! as Map<String, Object?>).remove('1');
+    await writeStoredPoolJson(g.secrets[0], pool);
+    final owner = folderDevice(
+      'owner',
+      1,
+      secrets: g.secrets[0],
+      folder: g.folder,
+      archive: archive,
+    );
+    await owner.open();
+
+    g.ownerAdapter.put('notes', 'n1', 'edited blind', modifiedMs: 5);
+    final report = await owner.sync(g.ownerAdapter);
     expect(report.pushed, 0);
     expect(await g.ownerAdapter.pendingChanges(limit: 10), hasLength(1));
   });

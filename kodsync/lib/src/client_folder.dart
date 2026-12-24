@@ -2036,7 +2036,11 @@ extension _FolderPools on Kodsync {
       // here has read, so it waits, still dirty, until then. Heads that fail
       // under a key held here are garbage and do not hold it.
       if (nodes.any(
-        (n) => sealedUnderMissingEpoch(p.keys, n.version.envelope),
+        (n) => sealedUnderMissingEpoch(
+          p.keys,
+          n.version.envelope,
+          chainEpoch: view.chain.epoch,
+        ),
       )) {
         continue;
       }

@@ -1874,9 +1874,19 @@ class MergedRecord {
 /// head may open once the key arrives, so it holds its record. A head that
 /// fails under a held epoch, or has no epoch at all, is garbage: any member can
 /// write one, and it must not freeze the record for the pool.
-bool sealedUnderMissingEpoch(PoolKeys keys, Uint8List envelope) {
+///
+/// Only an epoch the chain has reached can be waited for: a head naming a later
+/// one was sealed under no key any member holds, so it is garbage, and holding
+/// its record would let one member freeze it for everyone.
+bool sealedUnderMissingEpoch(
+  PoolKeys keys,
+  Uint8List envelope, {
+  required int chainEpoch,
+}) {
   final epoch = peekEpoch(envelope);
-  return epoch != null && !keys.epochs.containsKey(epoch);
+  return epoch != null &&
+      epoch <= chainEpoch &&
+      !keys.epochs.containsKey(epoch);
 }
 
 /// Opens each record's heads and folds concurrent ones through the app's
@@ -1920,7 +1930,13 @@ mergeFeedRecords({
         opened.add((node: h, rec: rec));
       } on IntegrityException {
         unreadable++;
-        if (sealedUnderMissingEpoch(keys, h.version.envelope)) held = true;
+        if (sealedUnderMissingEpoch(
+          keys,
+          h.version.envelope,
+          chainEpoch: view.chain.epoch,
+        )) {
+          held = true;
+        }
       }
     }
     if (held || opened.isEmpty) continue;

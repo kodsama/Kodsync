@@ -2508,7 +2508,9 @@ void main() {
 
     test('a record with a head sealed under an epoch this device lacks is '
         'held and counted, and folds in full once the key arrives', () async {
-      final later = PoolKeys(
+      // A device that holds epoch 2 alone lacks epoch 1, which the chain has
+      // reached: both heads are sealed under it, so the record waits.
+      final lacking = PoolKeys(
         app: _app,
         poolId: _pool,
         naming: w.keys.naming,
@@ -2516,11 +2518,11 @@ void main() {
       );
       final adapter = _Adapter((l, r) => const KeepLocal());
       final held = await mergeFeedRecords(
-        keys: w.keys,
-        view: await twoHeads(bobKeys: later),
+        keys: lacking,
+        view: await twoHeads(),
         adapter: adapter,
       );
-      expect(held.unreadable, 1);
+      expect(held.unreadable, 2);
       expect(held.records, isEmpty);
       expect(adapter.calls, isEmpty);
 
@@ -2609,7 +2611,7 @@ void main() {
           FeedEntry(
             FeedKind.record,
             (await sealRecordVersion(
-              keys: other,
+              keys: w.keys,
               writerHead: ChainHead(0, ChainHead.zeroHash),
               collection: kRouteCollection,
               localId: 'r',
@@ -2623,8 +2625,10 @@ void main() {
           ),
         ],
       );
+      // The device holds epoch 2 alone, and both route heads are sealed under
+      // epoch 1, which the chain has reached.
       final merged = await mergeFeedRecords(
-        keys: w.keys,
+        keys: other,
         view: await readFeeds(
           signatures: SignatureCache(),
           app: _app,
@@ -2634,7 +2638,7 @@ void main() {
         ),
         adapter: _Adapter((l, r) => const KeepLocal()),
       );
-      expect(merged.unreadable, 1);
+      expect(merged.unreadable, 2);
       expect(merged.routes, isEmpty);
     });
 

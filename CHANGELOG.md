@@ -11,6 +11,7 @@ the release pipeline.
 
 ### Breaking
 
+- Server: past `KODSYNC_MAX_DEVICES_PER_POOL` (default 32) a pool admits no new device.
 - `SyncAdapter.applyRemote` must leave a row with an unpushed local edit untouched, unless the
   change's new `IncomingChange.settles` equals the row's `modifiedMs`: check and write in one
   transaction. `hasPendingChange` is asked before and after `applyRemote`.
@@ -38,12 +39,26 @@ the release pipeline.
 
 ### Added
 
+- `BackupKey.dispose()` wipes the backup key.
 - `Welcome` is exported: it is the type of `IncomingWelcome.welcome`.
 - `MalformedListingException`: a store raises it for a listing it cannot read as names. At a
   top-level listing it takes the route down, as `FolderLimitException` does.
 
 ### Security
 
+- A head that fails to open under a key this device holds, or names an epoch the chain has not
+  reached, is garbage: it is skipped and counted, so a member cannot freeze a record for the pool.
+  Only a head under an epoch the chain reached and this device lacks holds its record until the key
+  arrives. A local edit names as parents only the heads it opens.
+- A route's junk copy no longer shadows the honest copies of a feed segment or wrap that the
+  replica or another route holds: every copy is tried until one verifies. Compacted segments are no
+  longer copied back to the replica or to a new route.
+- A recovered device is admitted only after the kit's keys open from the folder, and a retry after
+  a failed store finishes the join. A welcome is spent only after the old pool is left.
+- Server: a pool holds at most 32 devices by default (`KODSYNC_MAX_DEVICES_PER_POOL`); only an
+  owner's removal of a device still in the pool is exempt from the byte budget; junk chain entries
+  earn no write limit and are never parked; parked entries are capped at 64 per pool
+  (`507 pending_full`) and go with their segment.
 - Server: a removed device can no longer become the owner through recovery, an owner entry that
   arrives before the device it names is kept and applied when that device lands, and a new device
   cannot take a key any device of the pool has held. Feed segments count against their writer's
@@ -115,6 +130,12 @@ the release pipeline.
 
 ### Fixed
 
+- The peer exchange sends and receives at once, so two members with large backlogs no longer stall
+  each other. Local-network adverts cannot push a member's presence endpoints out of the dial cap.
+  An exchange sends at most 256 wraps; a peer recovery stages at most 64 MiB.
+- `forgetPool` clears every pool-scoped key. `PoolStore.delete` reports a delete no route took.
+  Blob resume reads back the chunks a route lists. `BlobRef` refuses lengths past 4 GiB. Offers a
+  server refuses by address share take no offer slot.
 - Bases move only after `applyRemote` and `markPushed` return, so a crash between them no longer
   undoes a settled conflict. An edit made while a pull or a resolve runs is kept.
 - Compaction keeps a version another device's version names as parent, so a record never loses its
