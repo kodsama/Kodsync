@@ -357,6 +357,30 @@ void main() {
       expect(s.adA.text('notes', 'n1'), 'typed');
     });
 
+    test('an edit typed while resolve settles a conflict is kept, though '
+        'resolve chose the remote value', () async {
+      late _HookedAdapter adB;
+      adB = _HookedAdapter(
+        resolver: (local, remote) {
+          // The person types again while the conflict is being settled.
+          adB.put('notes', 'n1', 'typed later', modifiedMs: 9);
+          return const KeepRemote();
+        },
+      );
+      final s = await _paired(adapterB: adB);
+      s.adA.put('notes', 'n1', 'v1', modifiedMs: 1);
+      await s.a.sync(s.adA);
+      await s.b.sync(s.adB);
+      s.adA.put('notes', 'n1', 'from A', modifiedMs: 2);
+      s.adB.put('notes', 'n1', 'from B', modifiedMs: 3);
+      await s.a.sync(s.adA);
+
+      final settled = await s.b.sync(s.adB);
+      expect(settled.conflicts, 1);
+      expect(s.adB.text('notes', 'n1'), 'typed later');
+      expect(await s.adB.hasPendingChange('notes', 'n1'), isTrue);
+    });
+
     test('a record written on one device reaches the other', () async {
       final s = await _paired();
       s.adA.put('notes', 'n1', 'hello', modifiedMs: 1);

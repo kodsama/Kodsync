@@ -41,9 +41,6 @@ class MemoryAdapter implements SyncAdapter {
   /// Runs after each [markPushed], as a person editing mid-sync would.
   void Function()? onMarkPushed;
 
-  /// The modifiedMs of each row the last [pendingChanges] call returned.
-  final Map<String, int> _handedOut = {};
-
   /// The row key for [collection] and [id].
   static String key(String collection, String id) => '$collection/$id';
 
@@ -94,9 +91,6 @@ class MemoryAdapter implements SyncAdapter {
             sensitivity: e.value.sensitivity,
           ),
     ].take(limit).toList();
-    _handedOut
-      ..clear()
-      ..addAll({for (final c in out) key(c.collection, c.id): c.modifiedMs});
     return out;
   }
 
@@ -124,7 +118,7 @@ class MemoryAdapter implements SyncAdapter {
     for (final c in changes) {
       final k = key(c.collection, c.id);
       final row = rows[k];
-      if (row != null && row.dirty && _handedOut[k] != row.modifiedMs) continue;
+      if (row != null && row.dirty && c.settles != row.modifiedMs) continue;
       if (c.deleted) {
         rows.remove(k);
       } else {

@@ -2035,7 +2035,7 @@ extension _FolderPools on Kodsync {
         );
         switch (choice) {
           case KeepRemote():
-            applied.add(_incoming(theirs));
+            applied.add(_incoming(theirs, settles: c.modifiedMs));
             remoteWins.add((id: id, record: theirs, heads: current));
             continue;
           case KeepLocal():
@@ -2052,6 +2052,7 @@ extension _FolderPools on Kodsync {
                 modifiedMs: modifiedMs,
                 schema: c.schema,
                 writerDeviceId: _dev.id,
+                settles: c.modifiedMs,
               ),
             );
         }
@@ -2090,7 +2091,7 @@ extension _FolderPools on Kodsync {
     return (pushed: done.length, conflicts: conflicts);
   }
 
-  IncomingChange _incoming(MergedRecord m) => IncomingChange(
+  IncomingChange _incoming(MergedRecord m, {int? settles}) => IncomingChange(
     collection: m.collection,
     id: m.localId,
     body: m.body,
@@ -2098,6 +2099,7 @@ extension _FolderPools on Kodsync {
     modifiedMs: m.modifiedMs,
     schema: m.schema,
     writerDeviceId: m.writerDeviceId,
+    settles: settles,
   );
 
   /// Applies the records whose folder heads changed since [bases] and that are

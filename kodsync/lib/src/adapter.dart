@@ -60,6 +60,7 @@ class IncomingChange {
     required this.modifiedMs,
     required this.schema,
     required this.writerDeviceId,
+    this.settles,
   });
 
   /// The collection, as in [OutgoingChange.collection].
@@ -82,6 +83,13 @@ class IncomingChange {
 
   /// The id of the device that wrote the change.
   final String writerDeviceId;
+
+  /// Set when this change settles a conflict with a local edit: the
+  /// `modifiedMs` of the [OutgoingChange] that [SyncAdapter.resolve] was asked
+  /// about. [SyncAdapter.applyRemote] writes over a dirty row only when the
+  /// row still carries this `modifiedMs`; a later edit has another and is
+  /// kept. Null for a plain pull.
+  final int? settles;
 }
 
 /// How to settle a pulled change that meets a pending local change.
@@ -144,13 +152,13 @@ abstract interface class SyncAdapter {
   /// Stores remote changes, and clears the dirty mark of each row it writes.
   ///
   /// A row with a local change not yet pushed is left untouched, so an edit
-  /// made during a sync is never overwritten. The one exception is the change
-  /// the library is settling: a row that the most recent [pendingChanges] call
-  /// returned, with the same `modifiedMs` as then, is written, since [resolve]
-  /// chose the remote value or a merge for it. Check the row and write it in
-  /// one step, such as one database transaction, so an edit made between the
-  /// check and the write is kept. A row left untouched keeps its dirty mark,
-  /// and the next sync resolves it.
+  /// made during a sync is never overwritten. The one exception is a change
+  /// whose [IncomingChange.settles] equals the row's current `modifiedMs`: the
+  /// library settled exactly that edit through [resolve], which chose the
+  /// remote value or a merge. Check the row and write it in one step, such as
+  /// one database transaction, so an edit made between the check and the write
+  /// is kept. A row left untouched keeps its dirty mark, and the next sync
+  /// resolves it.
   Future<void> applyRemote(List<IncomingChange> changes);
 
   /// Decides between the pending [local] change and the pulled [remote] one.
