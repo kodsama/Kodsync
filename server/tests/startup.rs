@@ -225,7 +225,14 @@ fn open_pool_creation_is_reported_open() {
 #[test]
 fn a_trusted_proxy_on_a_public_address_is_warned_about() {
     let dir = TempDir::new().expect("temp dir");
-    let running = serve(&dir, "0.0.0.0", &[("KODSYNC_TRUST_PROXY", "true")]);
+    let running = serve(
+        &dir,
+        "0.0.0.0",
+        &[
+            ("KODSYNC_TRUST_PROXY", "true"),
+            ("KODSYNC_PUBLIC_ORIGIN", "https://sync.example.com"),
+        ],
+    );
     let log = stop(running);
 
     assert!(log.contains("trusted proxy"), "log: {log}");

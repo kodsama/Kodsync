@@ -33,13 +33,6 @@ pub fn now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// Unix time in milliseconds: the store clock a pool's files carry.
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
 /// The UTC day of a unix time, `YYYY-MM-DD`. Activity is kept as days, never times.
 pub fn day(unix_secs: i64) -> String {
     time::OffsetDateTime::from_unix_timestamp(unix_secs)
