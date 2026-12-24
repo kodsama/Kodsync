@@ -245,6 +245,35 @@ void main() {
       }
     });
 
+    test('a local edit to a record whose head does not open waits, and '
+        'replaces nothing it has not read', () async {
+      final g = await folderGroup(2);
+      g.ownerAdapter.put('notes', 'n1', 'from the owner', modifiedMs: 1);
+      await g.syncAll();
+
+      // The member's copy of epoch 1 is damaged, so the owner's head no
+      // longer opens there. It restarts to load the damaged copy.
+      final pool = await storedPoolJson(g.secrets[1]);
+      (pool['epochs']! as Map<String, Object?>)['1'] = b64u(Uint8List(32));
+      await writeStoredPoolJson(g.secrets[1], pool);
+      final member = folderDevice(
+        'member1',
+        2,
+        secrets: g.secrets[1],
+        folder: g.folder,
+      );
+      await member.open();
+      final adapter = g.adapters[1]
+        ..put('notes', 'n1', 'edited blind', modifiedMs: 5);
+
+      final report = await member.sync(adapter);
+      expect(report.pushed, 0);
+      expect(report.unreadable, greaterThan(0));
+      expect(await adapter.hasPendingChange('notes', 'n1'), isTrue);
+      await g.owner.sync(g.ownerAdapter);
+      expect(g.ownerAdapter.text('notes', 'n1'), 'from the owner');
+    });
+
     test('a removed member\'s record that does not open under its epoch key is '
         'left unsealed, and the owner\'s sync goes on', () async {
       final root = Directory.systemTemp.createTempSync('kodsync-reseal-');

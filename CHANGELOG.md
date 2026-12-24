@@ -100,6 +100,8 @@ the release pipeline.
 
 ### Fixed
 
+- A local edit to a record with a head this device cannot open yet waits, dirty, instead of
+  replacing a version nobody on the device has read.
 - The server lists each folder once, and lists and deletes by path prefix instead of a full scan.
 - A countersigned recovery completion is no longer refused whole by the server.
 - A malformed owner token answers `401`, as documented. The proxy keeps idle connections 10 s.

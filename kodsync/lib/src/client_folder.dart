@@ -2021,6 +2021,10 @@ extension _FolderPools on Kodsync {
       final nodes = view.heads[id] ?? const <VersionNode>[];
       final current = {for (final n in nodes) b64u(n.id)};
       final theirs = remote[id];
+      // Heads with no merged record are held: one does not open yet. An edit
+      // pushed now would replace a version nobody here has read, so it waits,
+      // still dirty, until the key arrives and resolve can see both.
+      if (nodes.isNotEmpty && theirs == null) continue;
       var body = c.body;
       var modifiedMs = c.modifiedMs;
       // A crash after the segment append but before the bases write leaves
