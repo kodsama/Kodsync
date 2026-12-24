@@ -1592,6 +1592,133 @@ void main() {
       );
     });
 
+    group('own segments planted by a folder writer', () {
+      // The owner's genesis and Bob's add sit in its segment 0, Carol's add in
+      // segment 1. The forger plants [forged] segments in the owner's feed, each
+      // carrying an add at the seq after Bob's, signed by a key that is not the
+      // owner's.
+      Future<
+        ({List<({Uint8List raw, Segment carrier})> carried, Uint8List real})
+      >
+      withPlanted(int forged) async {
+        final chain = _Chain();
+        final genesis = await chain.add(
+          kind: ChainKind.genesis,
+          actor: _owner,
+          signer: w.owner,
+          payload: ChainPayload.genesis(
+            kitPackage: Uint8List(366),
+            kitWrapCommit: Uint8List(64),
+            deviceId: _owner,
+            signPub: w.owner.publicKey,
+            boxPub: _boxFor(w.owner.publicKey),
+            kitSignPub: Uint8List(kSignPubBytes),
+            kitId: Uint8List(32),
+            kitBoxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+        final addBob = await chain.add(
+          kind: ChainKind.add,
+          actor: _owner,
+          signer: w.owner,
+          payload: ChainPayload.add(
+            deviceId: _bob,
+            signPub: w.bob.publicKey,
+            boxPub: _boxFor(w.bob.publicKey),
+          ),
+        );
+        final head = chain.head;
+        final real = await chain.add(
+          kind: ChainKind.add,
+          actor: _owner,
+          signer: w.owner,
+          payload: ChainPayload.add(
+            deviceId: _carol,
+            signPub: w.carol.publicKey,
+            boxPub: _boxFor(w.carol.publicKey),
+          ),
+        );
+        final seg0 = await _segment(
+          device: _owner,
+          signer: w.owner,
+          seq: 0,
+          prev: _zeros(64),
+          entries: [_chainEntry(genesis), _chainEntry(addBob)],
+        );
+        final seg1 = await _segment(
+          device: _owner,
+          signer: w.owner,
+          seq: 1,
+          prev: await sha512(seg0),
+          entries: [_chainEntry(real)],
+        );
+        final forger = _key(9);
+        final carried = <({Uint8List raw, Segment carrier})>[
+          (raw: genesis, carrier: Segment.parse(seg0)),
+          (raw: addBob, carrier: Segment.parse(seg0)),
+          (raw: real, carrier: Segment.parse(seg1)),
+        ];
+        for (var i = 0; i < forged; i++) {
+          final bogus = await buildChainEntry(
+            app: _app,
+            poolId: _pool,
+            seq: 2,
+            prev: head,
+            kind: ChainKind.add,
+            actor: _owner,
+            payload: ChainPayload.add(
+              deviceId: 'bogus-$i',
+              signPub: Uint8List(kSignPubBytes),
+              boxPub: _boxFor(Uint8List(kSignPubBytes)),
+            ),
+            signer: forger,
+            random: _rnd,
+          );
+          final planted = await _segment(
+            device: _owner,
+            signer: forger,
+            seq: 2 + i,
+            prev: _zeros(64),
+            entries: [_chainEntry(bogus)],
+          );
+          carried.add((raw: bogus, carrier: Segment.parse(planted)));
+        }
+        return (carried: carried, real: real);
+      }
+
+      test('a feed planted with forged segments costs one signature check '
+          'before its forgery, and the genuine entry still applies', () async {
+        final planted = await withPlanted(40);
+        final signatures = SignatureCache();
+        final view = await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: const [],
+          carried: planted.carried,
+          signatures: signatures,
+        );
+        expect(view.head!.hash, await sha512(planted.real));
+        // Segment 0, segment 1, then the first forgery ends the feed.
+        expect(signatures.verifications, 3);
+      });
+
+      test('past the read budget no own segment is taken, and the genuine '
+          'entry still applies on its own signature', () async {
+        final planted = await withPlanted(2);
+        final signatures = SignatureCache();
+        final view = await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: const [],
+          carried: planted.carried,
+          signatures: signatures,
+          ownSegmentChecks: 1,
+        );
+        expect(view.head!.hash, await sha512(planted.real));
+        expect(signatures.verifications, 1);
+      });
+    });
+
     test('a genesis whose payload does not parse starts no chain', () async {
       final signed = await buildChainEntry(
         app: _app,
@@ -1714,6 +1841,7 @@ void main() {
       Future<
         ({
           Uint8List ownerSeg,
+          Uint8List ownerCarrying,
           Uint8List bobSeg,
           SignKey next,
           Uint8List? ownerRemoval,
@@ -1790,6 +1918,17 @@ void main() {
         }
         return (
           ownerSeg: ownerSeg,
+          ownerCarrying: await _segment(
+            device: _owner,
+            signer: w.owner,
+            seq: 0,
+            prev: _zeros(64),
+            entries: [
+              _chainEntry(genesis),
+              _chainEntry(addBob),
+              _chainEntry(rekey),
+            ],
+          ),
           bobSeg: await _segment(
             device: _bob,
             signer: w.bob,
@@ -1805,6 +1944,7 @@ void main() {
       Future<FeedView> read(
         ({
           Uint8List ownerSeg,
+          Uint8List ownerCarrying,
           Uint8List bobSeg,
           SignKey next,
           Uint8List? ownerRemoval,
@@ -1823,6 +1963,19 @@ void main() {
         final r = await rekeyed(1);
         final view = await read(r);
         expect(view.chain.members[_bob]!.signPub, r.next.publicKey);
+      });
+
+      test('a rekey copied into another device\'s segment does not start the '
+          'new key', () async {
+        final r = await rekeyed(1);
+        final view = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [r.ownerCarrying],
+          archive: MemoryFeedArchive(),
+        );
+        expect(view.chain.members[_bob]!.signPub, w.bob.publicKey);
       });
 
       test('a new key that starts beyond its carrier is refused, and the '

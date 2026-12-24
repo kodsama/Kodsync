@@ -368,6 +368,12 @@ const int kChainCandidatesPerSeq = 32;
 /// and only costs its own budget, so it never stops a verified entry.
 const int kChainAttemptsPerActor = 4;
 
+/// Most own-segment signatures one read checks. A feed's segments are checked in
+/// seq order and the first forgery ends that feed, so planted segments cost one
+/// check per feed. This also bounds the genuine segments of a long history. Past
+/// it, no own segment is taken, and its entries are judged as any other candidate.
+const int kChainOwnSegmentChecksMax = 2048;
+
 /// The inputs of one chain evaluation: what it verifies against, the outside
 /// clocks, and the verdicts it shares with the other passes of the read.
 class _ChainReader {
@@ -376,6 +382,7 @@ class _ChainReader {
     required this.poolId,
     required this.verdicts,
     required this.signatures,
+    required this.own,
     this.recoveryElapsed,
     this.recoveryContested,
   });
@@ -384,8 +391,59 @@ class _ChainReader {
   final String poolId;
   final SignatureCache signatures;
   final ChainVerdicts verdicts;
+  final _OwnCarriers own;
   final RecoveryElapsed? recoveryElapsed;
   final RecoveryContested? recoveryContested;
+}
+
+/// The segments that carry a candidate in their own actor's feed, by feed and
+/// in seq order, with the signature checks one read has spent on them.
+class _OwnCarriers {
+  _OwnCarriers(
+    Iterable<Segment> segments, {
+    this.maxChecks = kChainOwnSegmentChecksMax,
+  }) {
+    final seen = <Segment>{};
+    for (final s in segments) {
+      if (seen.add(s)) {
+        (_feeds[s.deviceId] ??= []).add(s);
+      }
+    }
+    for (final feed in _feeds.values) {
+      feed.sort((a, b) => a.seq.compareTo(b.seq));
+    }
+  }
+
+  final int maxChecks;
+  final Map<String, List<Segment>> _feeds = {};
+  final Map<Segment, ({FeedMember member, bool verdict})> _verdicts = {};
+  int _checks = 0;
+
+  /// Whether [carrier] verifies under [member], the key its feed's device held
+  /// at its seq. Every earlier segment of the feed verifies first, so a forgery
+  /// ends the feed: nothing after it is checked, and nothing after it is taken.
+  Future<bool> signed(
+    Segment carrier,
+    FeedMember member,
+    SignatureCache signatures,
+  ) async {
+    for (final s in _feeds[carrier.deviceId]!) {
+      final known = _verdicts[s];
+      if (known != null && identical(known.member, member)) {
+        if (!known.verdict) return false;
+      } else {
+        if (_checks >= maxChecks) return false;
+        _checks++;
+        final ok = await _signedByMember(s, member, signatures);
+        _verdicts[s] = (member: member, verdict: ok);
+        if (!ok) return false;
+      }
+      if (identical(s, carrier)) return true;
+    }
+    // Unreachable: the carrier is in its feed's list, so the loop returns first.
+    // coverage:ignore-line
+    return false;
+  }
 }
 
 /// Builds the chain from every entry in [raw] and [carried] that verifies and
@@ -413,19 +471,26 @@ Future<ChainView> evaluateChain({
   RecoveryContested? recoveryContested,
   ChainVerdicts? verdicts,
   SignatureCache? signatures,
+  int ownSegmentChecks = kChainOwnSegmentChecksMax,
 }) async {
+  final bySeq = await _candidatesBySeq([
+    for (final c in carried) (raw: c.raw, carrier: c.carrier),
+    for (final r in raw) (raw: r, carrier: null),
+  ]);
   final reader = _ChainReader(
     app: app,
     poolId: poolId,
     verdicts: verdicts ?? ChainVerdicts(),
     signatures: signatures ?? SignatureCache(),
+    own: _OwnCarriers([
+      for (final cands in bySeq.values)
+        for (final c in cands)
+          for (final carrier in c.carriers)
+            if (carrier.deviceId == c.entry.actor) carrier,
+    ], maxChecks: ownSegmentChecks),
     recoveryElapsed: recoveryElapsed,
     recoveryContested: recoveryContested,
   );
-  final bySeq = await _candidatesBySeq([
-    for (final c in carried) (raw: c.raw, carrier: c.carrier),
-    for (final r in raw) (raw: r, carrier: null),
-  ]);
   _ChainState? state;
   var headSeq = -1;
   var headHash = ChainHead.zeroHash;
@@ -514,7 +579,7 @@ Future<List<_Contender>> _contenders(
   final rest = <_Candidate>[];
   for (final c in candidates) {
     if (!_same(c.entry.prev, headHash)) continue;
-    if (await _signedInOwnSegment(c, state, reader.signatures)) {
+    if (await _signedInOwnSegment(c, state, reader)) {
       ownFirst.add(c);
     } else {
       rest.add(c);
@@ -564,14 +629,16 @@ Future<List<_Contender>> _contenders(
 Future<bool> _signedInOwnSegment(
   _Candidate c,
   _ChainState? s,
-  SignatureCache signatures,
+  _ChainReader reader,
 ) async {
   if (s == null) return false;
   final member = s.members[c.entry.actor];
   if (member == null) return false;
   for (final carrier in c.carriers) {
     if (carrier.deviceId != c.entry.actor) continue;
-    if (await _signedByMember(carrier, member, signatures)) return true;
+    if (await reader.own.signed(carrier, member, reader.signatures)) {
+      return true;
+    }
   }
   return false;
 }
@@ -1336,7 +1403,11 @@ class _FeedRead {
         // The segment's entries parsed when it was read (see _entriesParse).
         if (e.kind != FeedKind.chain) continue;
         final entry = ChainEntry.parse(e.bytes);
-        if (entry.kind != ChainKind.rekey) continue;
+        // A rekey copied into another device's segment is not backed by it: the
+        // key holder must carry its own rekey, or the new key is not applied.
+        if (entry.kind != ChainKind.rekey || entry.actor != s.deviceId) {
+          continue;
+        }
         final key = b64u(await entry.hash());
         reach[key] = max(reach[key] ?? -1, s.seq + 1);
       }
@@ -1657,6 +1728,12 @@ bool _entriesParse(Segment s) {
 class SignatureCache {
   final Map<String, bool> _verdicts = {};
 
+  int _verifications = 0;
+
+  /// Signatures checked, not answered from the cache.
+  @visibleForTesting
+  int get verifications => _verifications;
+
   /// Characters of key text held. A key is the digest of the signer, not the
   /// signer: a public key is 2592 bytes, and a hostile host can plant many
   /// bogus segments, so each entry stays small.
@@ -1669,6 +1746,7 @@ class SignatureCache {
     final known = _verdicts[key];
     if (known != null) return known;
     if (_verdicts.length >= kSignatureCacheMax) _verdicts.clear();
+    _verifications++;
     final verdict = await s.verify(signPub);
     _verdicts[key] = verdict;
     return verdict;
