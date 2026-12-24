@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
-import 'package:kodsync/src/client.dart' show encodePeerVector;
+import 'package:kodsync/src/client.dart' show encodePeerVector, kPeerWrapsMax;
 import 'package:kodsync/src/peer_session.dart';
 import 'package:kodsync/src/peer_socket_io.dart';
 import 'package:kodsync/testing.dart' show MemoryAdapter, MemorySecretStore;
@@ -365,6 +365,15 @@ void main() {
       expect(ra, isA<PeerSession>());
       expect(rb, isA<PeerException>());
       expect((rb as PeerException).message, 'wrap over its cap');
+    });
+
+    test('an answer over the wrap cap closes the exchange', () async {
+      final p = await _pair();
+      final (_, rb) = await _rawWraps(p, [
+        for (var e = 2; e <= kPeerWrapsMax + 2; e++) (e, 16),
+      ]);
+      expect(rb, isA<PeerException>());
+      expect((rb as PeerException).message, 'answer over the wrap cap');
     });
 
     test('an answer that repeats an epoch wrap closes the exchange', () async {

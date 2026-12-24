@@ -791,12 +791,21 @@ class Kodsync {
   /// slots this deletes.
   Future<void> _forget() => _queuePoolWrite(_forgetNow);
 
+  /// The keys that belong to one pool on this device: its body and slots, and
+  /// the state kept beside it. [resetDevice] clears them with the device key.
+  List<String> get _poolScopedKeys => [
+    _poolKey,
+    '$_poolKey.a',
+    '$_poolKey.b',
+    _folderBasesKey,
+    _folderPublishKey,
+    _admissionKey,
+    _recoverSeenKey,
+  ];
+
   Future<void> _forgetNow() async {
-    await _secrets.delete(_poolKey);
-    await _deleteSlots(keep: null);
-    _poolSlot = null;
-    await _secrets.delete(_folderBasesKey);
-    await _secrets.delete(_admissionKey);
+    // Dropped before the first delete: a failed delete then leaves no pool in
+    // memory to write back over what the delete removed.
     _pool?.keys.dispose();
     _pool = null;
     _folder = null;
@@ -804,6 +813,10 @@ class Kodsync {
     _recoveryKit = null;
     _recoveryUnsent = false;
     _dropPendingEntropy();
+    _poolSlot = null;
+    for (final name in _poolScopedKeys) {
+      await _secrets.delete(name);
+    }
   }
 
   /// Maps the server's protocol refusal to [IncompatibleProtocolException], so
@@ -2185,8 +2198,11 @@ class Kodsync {
   }) => _exclusive(() async {
     if (_welcomeSpent[welcome] ?? false) {
       throw StateError(
-        'This welcome was already accepted. Call sync to finish a join that '
-        'landed, or make a new offer.',
+        _pool?.keys.poolId == welcome.welcome.poolId
+            ? 'This welcome was already accepted. Call sync to finish a join '
+                  'that landed.'
+            : 'This welcome was already accepted and its join did not land. '
+                  'Make a new offer.',
       );
     }
     // Six digits give about 20 bits, so a second guess at the same offer would
@@ -2476,17 +2492,7 @@ class Kodsync {
     // identity with no pool, never a pool that a fresh identity would load.
     // Behind any pool write in flight, which would otherwise restore the slots.
     await _queuePoolWrite(() async {
-      for (final name in [
-        _poolKey,
-        '$_poolKey.a',
-        '$_poolKey.b',
-        _folderBasesKey,
-        _folderPublishKey,
-        _admissionKey,
-        _peerPortKey,
-        _recoverSeenKey,
-        _deviceKey,
-      ]) {
+      for (final name in [..._poolScopedKeys, _peerPortKey, _deviceKey]) {
         await _secrets.delete(name);
       }
       _pool?.keys.dispose();

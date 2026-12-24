@@ -6,6 +6,19 @@ import 'package:test/test.dart';
 import 'support/folder_group.dart';
 import 'support/scenarios.dart';
 
+/// Secrets that record each delete, and whose deletes can be made to fail.
+class _DeleteRecorder extends MemorySecretStore {
+  final List<String> deleted = [];
+  bool failDeletes = false;
+
+  @override
+  Future<void> delete(String key) async {
+    if (failDeletes) throw StateError('the secret store is locked');
+    deleted.add(key);
+    await super.delete(key);
+  }
+}
+
 void main() {
   group('a pool whose only server is gone', () {
     late FakeServer server;
@@ -51,6 +64,48 @@ void main() {
         a.sync.forgetPool(adapter: a.adapter),
         throwsA(isA<NotInPoolException>()),
       );
+    });
+  });
+
+  group('forgetting a pool on this device', () {
+    late FakeServer server;
+    late Env env;
+
+    setUp(() {
+      server = FakeServer();
+      env = Env(Uri.parse('https://sync.test'), server.client);
+    });
+
+    test(
+      'clears the folder marker and the recovery marks with the pool',
+      () async {
+        final secrets = _DeleteRecorder();
+        final a = await TestDevice.create(env, 'A', secrets: secrets);
+        await a.sync.createPool();
+
+        await a.sync.forgetPool(adapter: a.adapter);
+
+        expect(
+          secrets.deleted,
+          containsAll([
+            'kodsync.notes.folder-publish',
+            'kodsync.notes.recover-seen',
+          ]),
+        );
+      },
+    );
+
+    test('drops the pool from memory before a failing delete', () async {
+      final secrets = _DeleteRecorder();
+      final a = await TestDevice.create(env, 'A', secrets: secrets);
+      await a.sync.createPool();
+      secrets.failDeletes = true;
+
+      await expectLater(
+        a.sync.forgetPool(adapter: a.adapter),
+        throwsA(isA<StateError>()),
+      );
+      expect(a.sync.pool, isNull);
     });
   });
 

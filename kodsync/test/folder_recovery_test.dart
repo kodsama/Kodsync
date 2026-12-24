@@ -7,6 +7,8 @@ import 'support/folder_group.dart';
 
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 
+import 'support/memory_feed_archive.dart';
+
 import 'package:kodsync/testing.dart';
 
 // A completed recovery spends the kit, so each test makes its own pool.
@@ -52,6 +54,20 @@ class _RefusingFolder extends MemoryFolderStore {
       return false;
     }
     return super.writeOnce(path, bytes);
+  }
+}
+
+/// A secret store whose next write fails, as a locked keychain would.
+class _FailOnceSecrets extends MemorySecretStore {
+  bool failNext = false;
+
+  @override
+  Future<void> write(String key, Uint8List value) async {
+    if (failNext) {
+      failNext = false;
+      throw StateError('the secret store is locked');
+    }
+    await super.write(key, value);
   }
 }
 
@@ -162,6 +178,53 @@ void main() {
       },
     );
 
+    test('a store that fails after admission leaves a retry that finishes '
+        'the join', () async {
+      final secrets = _FailOnceSecrets();
+      final deviceFolder = FolderMode(
+        store: MemoryFolderStore(),
+        archive: MemoryFeedArchive(),
+      );
+      final r = folderDevice(
+        'recovering',
+        9,
+        clock: clock.call,
+        secrets: secrets,
+        deviceFolder: deviceFolder,
+      );
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        route: PoolRoute.folder(_folderOf(g)),
+      );
+      await _memberCountersigns(g, clock);
+
+      // The first secret write of completeRecovery keeps the pool, after the
+      // complete is in the folder.
+      secrets.failNext = true;
+      await expectLater(
+        r.completeRecovery(
+          poolId: g.poolId,
+          words: g.wordsText,
+          adapter: MemoryAdapter(),
+          route: PoolRoute.folder(_folderOf(g)),
+        ),
+        throwsStateError,
+      );
+      expect(r.pool, isNull);
+
+      await r.completeRecovery(
+        poolId: g.poolId,
+        words: g.wordsText,
+        adapter: MemoryAdapter(),
+        route: PoolRoute.folder(_folderOf(g)),
+      );
+      expect(r.pool, isNotNull);
+      expect((await r.status()).isOwner, isTrue);
+      expect((await r.sync(MemoryAdapter())).unreadable, 0);
+    });
+
     test('a recovery does not complete before the minimum wait', () async {
       final r = folderDevice('recovering', 10, clock: clock.call);
       await r.open();
@@ -251,6 +314,11 @@ void main() {
         throwsA(isA<IntegrityException>()),
       );
       expect(r.pool, isNull);
+      expect(
+        g.folder.files.keys.where((k) => k.endsWith('.complete')),
+        isEmpty,
+        reason: 'a kit that does not open admits no device',
+      );
     });
 
     test('a veto of a device that has no recovery open is refused', () async {

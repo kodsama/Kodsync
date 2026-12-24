@@ -1375,9 +1375,9 @@ extension _FolderPools on Kodsync {
   /// New device: admitted by the folder's chain with the keys it holds, and
   /// the welcome's epochs bound to that chain. Only then is the pool kept.
   ///
-  /// The first step that changes this device marks the welcome spent: from
-  /// there a failure leaves the join partly done, and [acceptWelcome] refuses
-  /// the welcome again.
+  /// The welcome is spent once the old pool is left: from there a failure
+  /// leaves the join partly done, and [acceptWelcome] refuses the welcome
+  /// again. A failed leave comes before that and leaves the welcome usable.
   Future<void> _acceptFolderWelcome(
     IncomingWelcome incoming, {
     required SyncAdapter adapter,
@@ -1390,12 +1390,13 @@ extension _FolderPools on Kodsync {
     // Opening the folder for real moves the offer's files, so it waits for the
     // checks above.
     final folder = await incoming.open!();
-    _welcomeSpent[incoming] = true;
     final replaced = _pool;
     if (replaced != null) {
-      // Leaves the old pool before this one is kept.
+      // Leaves the old pool before this one is kept. A failed leave keeps the
+      // welcome usable, so the join can be retried.
       await _leaveFolderPool(deleteIfLast: deleteOldPoolIfLast);
     }
+    _welcomeSpent[incoming] = true;
     _folder = folder;
     _members = {};
     _recoveryKit = null;
@@ -2773,7 +2774,14 @@ extension _FolderPools on Kodsync {
     bool peer = false,
     required List<PoolRoute> routes,
   }) async {
-    await _writeRecoveryComplete(poolId, kit, folder, peer: peer);
+    // The kit must open before the chain admits this device: a device admitted
+    // with no keys has no way back in. A retry after an admission that did not
+    // reach the stored pool skips the complete, which the chain already holds.
+    final before = await _readFolderView(folder, poolId, peer: peer);
+    if (!before.chain.isActive(_dev.id) || !before.chain.kitSpent) {
+      await _openKitEpochs(poolId, kit, before.chain, folder);
+      await _writeRecoveryComplete(poolId, kit, folder, peer: peer);
+    }
     return _openRecoveredFolder(
       poolId,
       kit,
@@ -2863,6 +2871,55 @@ extension _FolderPools on Kodsync {
     );
   }
 
+  /// The epochs the kit's wraps open to under [chain], up to its epoch. A wrap
+  /// that is missing, does not open or names another pool key throws, so the
+  /// caller can refuse the recovery before the chain admits this device.
+  Future<
+    ({Map<int, Uint8List> auths, Uint8List naming, Map<int, Uint8List> held})
+  >
+  _openKitEpochs(
+    String poolId,
+    _KitKeyRecord kit,
+    ChainView chain,
+    FolderMode folder,
+  ) async {
+    final name = await currentKitRecipient(folder.store, kit.sign.publicKey);
+    // The kit made at pool creation covers epoch 1. A withheld first wrap
+    // would otherwise start the chain at a later epoch, with epoch 1 silently
+    // missing. A kit made later starts at its floor, which the chain does not
+    // record, so only the first kit's cover is checked here.
+    int? from;
+    for (var e = 1; e <= chain.epoch && from == null; e++) {
+      final authHash = e == 1 ? null : chain.rotations[e]?.authHash;
+      if (e > 1 && authHash == null) continue;
+      if (await folder.store.read(wrapPath(e, authHash, name)) != null) {
+        from = e;
+      }
+    }
+    if (from == null || (name == kRecoveryRecipient && from != 1)) {
+      throw const IntegrityException('recovery wraps are incomplete');
+    }
+    final held = <int, Uint8List>{};
+    final auths = <int, Uint8List>{};
+    final naming = await openEpochs(
+      app: config.appId,
+      poolId: poolId,
+      chain: chain,
+      store: folder.store,
+      recipient: name,
+      box: kit.box,
+      held: held,
+      auths: auths,
+      kitWrapKey: kit.wrapKey,
+      kitRoot: kit.sign.seed,
+      from: from,
+    );
+    if (naming == null || !held.containsKey(chain.epoch)) {
+      throw const IntegrityException('recovery wraps are incomplete');
+    }
+    return (held: held, auths: auths, naming: naming);
+  }
+
   /// Opens the kit's wraps from the folder once the chain admits this device,
   /// and makes the pool this device's.
   Future<PoolMembership> _openRecoveredFolder(
@@ -2880,51 +2937,18 @@ extension _FolderPools on Kodsync {
         'the folder chain does not admit this device',
       );
     }
-    final name = await currentKitRecipient(folder.store, kit.sign.publicKey);
-    // The kit made at pool creation covers epoch 1. A withheld first wrap
-    // would otherwise start the chain at a later epoch, with epoch 1 silently
-    // missing. A kit made later starts at its floor, which the chain does not
-    // record, so only the first kit's cover is checked here.
-    int? from;
-    for (var e = 1; e <= after.chain.epoch && from == null; e++) {
-      final authHash = e == 1 ? null : after.chain.rotations[e]?.authHash;
-      if (e > 1 && authHash == null) continue;
-      if (await folder.store.read(wrapPath(e, authHash, name)) != null) {
-        from = e;
-      }
-    }
-    if (from == null || (name == kRecoveryRecipient && from != 1)) {
-      throw const IntegrityException('recovery wraps are incomplete');
-    }
-    final held = <int, Uint8List>{};
-    final auths = <int, Uint8List>{};
-    final naming = await openEpochs(
+    final opened = await _openKitEpochs(poolId, kit, after.chain, folder);
+    final keys = PoolKeys(
       app: config.appId,
       poolId: poolId,
-      chain: after.chain,
-      store: folder.store,
-      recipient: name,
-      box: kit.box,
-      held: held,
-      auths: auths,
-      kitWrapKey: kit.wrapKey,
-      kitRoot: kit.sign.seed,
-      from: from,
+      naming: opened.naming,
+      epochs: opened.held,
+      auths: opened.auths,
     );
-    if (naming == null || !held.containsKey(after.chain.epoch)) {
-      throw const IntegrityException('recovery wraps are incomplete');
-    }
     // Admitted: from here this device writes as itself, not as the kit.
     final store = folder.store;
     if (store is PoolStore) store.renewSessions();
     _folder = folder;
-    final keys = PoolKeys(
-      app: config.appId,
-      poolId: poolId,
-      naming: naming,
-      epochs: held,
-      auths: auths,
-    );
     _members = {};
     _recoveryKit = null;
     _recoveryUnsent = false;
@@ -2945,7 +2969,15 @@ extension _FolderPools on Kodsync {
           )
           ..routes = routes
           ..wipePending = true;
-    await _persistPool();
+    try {
+      await _persistPool();
+    } on Object {
+      // Not kept here, so a retry can admit it again from the chain.
+      _pool?.keys.dispose();
+      _pool = null;
+      _folder = null;
+      rethrow;
+    }
     await _finishWipe(adapter);
     await _writeOwnFolderMember();
     return _requirePool.membershipOf(_dev.id);

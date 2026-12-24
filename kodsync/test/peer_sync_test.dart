@@ -1,9 +1,14 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/client.dart' show KodsyncPeerSteps;
+import 'package:kodsync/src/peer_session.dart';
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
@@ -50,6 +55,80 @@ class _TruncArchive implements FeedArchive {
 }
 
 /// B joins A's peer pool over loopback, as the new device joins a pool.
+
+/// One direction of an in-memory link. A write waits while [window] bytes sit
+/// unread, as a socket does once its buffers fill, and gives up after
+/// [stall]: a link that stalls both ways fails the exchange instead of hanging.
+class _Wire {
+  _Wire(this._window);
+
+  final int _window;
+  static const Duration _stall = Duration(seconds: 10);
+  final Queue<Uint8List> _chunks = Queue<Uint8List>();
+  int _offset = 0;
+  int _queued = 0;
+  Completer<void>? _readable;
+  Completer<void>? _drained;
+
+  Future<void> write(Uint8List bytes) async {
+    while (_queued >= _window) {
+      final drained = _drained = Completer<void>();
+      await drained.future.timeout(
+        _stall,
+        onTimeout: () => throw const PeerException('the peer stopped reading'),
+      );
+    }
+    _chunks.add(bytes);
+    _queued += bytes.length;
+    _readable?.complete();
+    _readable = null;
+  }
+
+  Future<Uint8List> read(int count, Duration timeout) async {
+    while (_queued < count) {
+      final readable = _readable = Completer<void>();
+      await readable.future.timeout(
+        timeout,
+        onTimeout: () => throw const PeerException('the peer sent nothing'),
+      );
+    }
+    final out = Uint8List(count);
+    var filled = 0;
+    while (filled < count) {
+      final head = _chunks.first;
+      final take = min(head.length - _offset, count - filled);
+      out.setRange(filled, filled + take, head, _offset);
+      filled += take;
+      _offset += take;
+      _queued -= take;
+      if (_offset == head.length) {
+        _chunks.removeFirst();
+        _offset = 0;
+      }
+    }
+    _drained?.complete();
+    _drained = null;
+    return out;
+  }
+}
+
+/// One end of a [_Wire] pair, as a peer channel.
+class _Link implements PeerChannel {
+  _Link(this._out, this._in);
+
+  final _Wire _out;
+  final _Wire _in;
+
+  @override
+  Future<void> write(Uint8List bytes) => _out.write(bytes);
+
+  @override
+  Future<Uint8List> read(int count, Duration timeout) =>
+      _in.read(count, timeout);
+
+  @override
+  Future<void> close() async {}
+}
 
 void main() {
   late FakeServer fake;
@@ -151,4 +230,49 @@ void main() {
       expect(fake.offers, isEmpty);
     },
   );
+
+  test('members that both hold megabytes unsent exchange them over a link that '
+      'buffers little', () async {
+    final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+    await a.sync.createPool(routes: const [PoolRoute.peers()]);
+    final b = await TestDevice.create(
+      env,
+      'B',
+      deviceFolder: _folder(),
+      peerHosts: const ['127.0.0.1'],
+    );
+    await pairDevices(a, b);
+    final rng = Random(5);
+    final blobs = [
+      for (var i = 0; i < 24; i++)
+        base64Encode(List<int>.generate(180 * 1024, (_) => rng.nextInt(256))),
+    ];
+    for (var i = 0; i < blobs.length; i++) {
+      a.adapter.put('notes', 'a$i', blobs[i], modifiedMs: i + 1);
+      b.adapter.put('notes', 'b$i', blobs[i], modifiedMs: i + 1);
+    }
+    await a.sync.sync(a.adapter);
+    await b.sync.sync(b.adapter);
+
+    // A few hundred KiB of buffer each way: a side that sends everything
+    // before it reads cannot finish while the other does the same.
+    final ab = _Wire(64 * 1024);
+    final ba = _Wire(64 * 1024);
+    final opened = await Future.wait([
+      a.sync.openPeerSession(
+        _Link(ab, ba),
+        initiator: true,
+        expectPeer: b.sync.device.id,
+      ),
+      b.sync.openPeerSession(_Link(ba, ab), initiator: false),
+    ]);
+    final reports = await Future.wait([
+      a.sync.syncWithPeer(opened[0], a.adapter),
+      b.sync.syncWithPeer(opened[1], b.adapter),
+    ]);
+    expect(reports[0].applied, blobs.length);
+    expect(reports[1].applied, blobs.length);
+    expect(a.adapter.text('notes', 'b5')?.length, blobs[5].length);
+    expect(b.adapter.text('notes', 'a5')?.length, blobs[5].length);
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

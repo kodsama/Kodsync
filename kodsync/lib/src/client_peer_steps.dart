@@ -91,7 +91,10 @@ extension KodsyncPeerSteps on Kodsync {
   /// its verified chain.
   Future<void> _sendWraps(PeerSession session, _Pool p, int peerEpoch) async {
     var sentWraps = 0;
-    for (var e = peerEpoch + 1; e <= p.chain.currentEpoch; e++) {
+    // The receiver takes at most kPeerWrapsMax, so the next epochs go out in
+    // that many; a peer further behind catches up over the following syncs.
+    final last = min(p.chain.currentEpoch, peerEpoch + kPeerWrapsMax);
+    for (var e = peerEpoch + 1; e <= last; e++) {
       final binding = p.chain.epochs[e];
       if (e > 1 && binding == null) continue;
       final blob = await _requireFolder.store.read(
@@ -208,11 +211,22 @@ extension KodsyncPeerSteps on Kodsync {
     final peer = decodePeerVector(await session.receive());
     final remote = peer.seen;
 
-    await _sendSegments(session, folder, local, remote);
-    await _sendWraps(session, p, peer.epoch);
-
-    final (received, inBytes) = await _receiveSegments(session, folder.limits);
-    final wraps = await _receiveWraps(session, folder.limits, inBytes);
+    // Both sides send while they read: a side that sent everything first would
+    // block on a peer doing the same once either socket buffer fills.
+    final sending = () async {
+      await _sendSegments(session, folder, local, remote);
+      await _sendWraps(session, p, peer.epoch);
+    }();
+    final receiving = () async {
+      final (received, inBytes) = await _receiveSegments(
+        session,
+        folder.limits,
+      );
+      final wraps = await _receiveWraps(session, folder.limits, inBytes);
+      return (received, inBytes, wraps);
+    }();
+    await Future.wait<Object?>([sending, receiving]);
+    final (received, inBytes, wraps) = await receiving;
 
     final view = await _peerFeedView(p, folder, local, received);
     // An invite's receipt time is the shared folder's file time, which a peer
@@ -332,18 +346,24 @@ extension KodsyncPeerSteps on Kodsync {
   /// one exchange with each. A peer that no endpoint reaches, or that refuses,
   /// is reported as its outcome; the next peer still runs.
   ///
-  /// Members the round names come first, so the cap goes to devices known to
-  /// be online, and [remembered] members fill what is left. Each peer's
-  /// endpoints are tried in that order: the presence's, then the remembered.
+  /// Members the round or the local network names come first, so the cap goes
+  /// to devices known to be online, and [remembered] members fill what is left.
+  /// Each peer's endpoints are tried in the order [_peerEndpoints] gives.
   Future<List<PeerRoundOutcome>> dialPeers(
     PresenceRound round,
     SyncAdapter adapter, {
     required String ownEndpoint,
     Map<String, List<String>> remembered = const {},
+    Map<String, List<String>> local = const {},
     int cap = kPeerDialCap,
   }) async => _exclusive(() async {
     final outcomes = <PeerRoundOutcome>[];
-    for (final peer in _peerTargets(round, remembered, cap: cap)) {
+    for (final peer in _peerTargets(
+      round,
+      remembered,
+      local: local,
+      cap: cap,
+    )) {
       outcomes.add(
         await _dialPeer(
           peer.id,
@@ -357,16 +377,17 @@ extension KodsyncPeerSteps on Kodsync {
     return outcomes;
   });
 
-  /// The members to dial, at most [cap], with the endpoints to try for each:
-  /// those [round] names first, so the cap goes to devices known to be
-  /// online, then [remembered] ones, each group in device id order.
+  /// The members to dial, at most [cap], with the endpoints to try for each.
+  /// Members the round or the local network names come first, in device id
+  /// order, then [remembered] ones.
   List<({String id, List<String> endpoints, Uint8List? relay})> _peerTargets(
     PresenceRound round,
     Map<String, List<String>> remembered, {
+    Map<String, List<String>> local = const {},
     int cap = kPeerDialCap,
   }) {
     final chain = _requirePool.chain;
-    final seen = round.peers.keys.toList()..sort();
+    final seen = {...round.peers.keys, ...local.keys}.toList()..sort();
     final rest = [
       for (final id in remembered.keys)
         if (!seen.contains(id) && chain.isActive(id)) id,
@@ -375,13 +396,41 @@ extension KodsyncPeerSteps on Kodsync {
       for (final id in [...seen, ...rest].take(cap))
         (
           id: id,
-          endpoints: {
-            ...?round.peers[id],
-            ...?remembered[id],
-          }.take(kPresenceEndpointsMax).toList(),
+          endpoints: _peerEndpoints(
+            round.peers[id] ?? const [],
+            remembered[id] ?? const [],
+            local[id] ?? const [],
+          ),
           relay: round.relays[id],
         ),
     ];
+  }
+
+  /// A member's endpoints in the order they are tried, capped. The presence's
+  /// come first, then the remembered ones. Local-network endpoints fill what is
+  /// left, and those that name a host the presence names come before the rest:
+  /// anyone on the network can advertise under a member's name, so a local
+  /// endpoint never pushes a presence one out of the cap.
+  List<String> _peerEndpoints(
+    List<String> presence,
+    List<String> remembered,
+    List<String> local,
+  ) {
+    final hosts = {for (final e in presence) _hostOf(e)};
+    return {
+      ...presence,
+      ...remembered,
+      for (final e in local)
+        if (hosts.contains(_hostOf(e))) e,
+      ...local,
+    }.take(kPresenceEndpointsMax).toList();
+  }
+
+  /// The host part of a `host:port` endpoint, or the whole text when it has no
+  /// port.
+  String _hostOf(String endpoint) {
+    final at = endpoint.lastIndexOf(':');
+    return at < 0 ? endpoint : endpoint.substring(0, at);
   }
 
   /// Asks the member on [session] for the chunks of [ref] in [wanted], and

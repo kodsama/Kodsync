@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:http/testing.dart';
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/rendezvous.dart' show kPresenceEndpointsMax;
 import 'package:test/test.dart';
 
 import 'support/memory_feed_archive.dart';
@@ -35,6 +36,28 @@ FolderMode _peerFolder() {
     store: DirectoryStore(dir.path),
     archive: MemoryFeedArchive(),
   );
+}
+
+/// A local network where anyone can advertise under any name. Every name it
+/// lists is answered with endpoints nothing listens on, as an attacker would
+/// answer for a member's name.
+class _ForgedLan implements LocalDiscovery {
+  final Set<String> names = {};
+
+  @override
+  Future<void> advertise(String name, int port) async => names.add(name);
+
+  @override
+  Future<void> withdraw(String name) async => names.remove(name);
+
+  @override
+  Future<Map<String, List<String>>> browse(Duration wait) async => {
+    for (final n in names)
+      n: [
+        for (var port = 1; port <= kPresenceEndpointsMax; port++)
+          '127.0.0.1:$port',
+      ],
+  };
 }
 
 void main() {
@@ -138,5 +161,37 @@ void main() {
     await served.close();
     await Future<void>.delayed(Duration.zero);
     expect(adverts, isEmpty);
+  });
+
+  test('a member is reached at its presence address when forged local '
+      'adverts fill the dial cap under its name', () async {
+    final forged = _ForgedLan();
+    final owner = await TestDevice.create(
+      env,
+      'A',
+      deviceFolder: _peerFolder(),
+      localDiscovery: forged,
+    );
+    await owner.sync.createPool(routes: const [PoolRoute.peers()]);
+    final c = await TestDevice.create(
+      env,
+      'C',
+      deviceFolder: _peerFolder(),
+      peerHosts: const ['127.0.0.1'],
+      localDiscovery: forged,
+    );
+    await pairDevices(owner, c);
+    final served = await c.sync.servePeers(
+      adapter: c.adapter,
+      host: '127.0.0.1',
+    );
+    try {
+      await c.sync.sync(c.adapter);
+      final report = await owner.sync.sync(owner.adapter);
+      expect(report.peers.single.error, isNull);
+      expect(report.peers.single.report, isNotNull);
+    } finally {
+      await served.close();
+    }
   });
 }

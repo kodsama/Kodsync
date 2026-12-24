@@ -454,13 +454,16 @@ remembers. None is required, and the failure of one does not fail the round.
   takes a free port when that one is busy. A removed member is not dialed and is dropped from the store
   at the next change.
 - **Round.** A round posts the device's presence, reads the other active members' presences, and dials
-  up to four members (`kPeerDialCap`): first those the local network or the rendezvous showed, in
-  device id order, then remembered ones. A member's endpoints are tried in that order too: the local
-  network's, the presence's, then the remembered. Each dialed peer gets one exchange over its own session. A peer no endpoint reaches, or
-  that refuses the handshake, is reported for that peer; the rest of the round still runs. An inbound
-  connection is served by one exchange as well. Its TLS handshake has 10 seconds from its first byte
-  (`kInboundHandshakeMax`). Once admitted, the exchange has 10 minutes (`kPeerConnectionMax`), counted
-  from admission, and a peer that runs past it is cut off. At most 8 inbound connections wait or run at
+  up to four members (`kPeerDialCap`): first those the rendezvous or the local network showed, in
+  device id order, then remembered ones. A member's endpoints are tried in the order its presence names
+  them, then the remembered ones, then the local network's, capped at eight. A local endpoint that names
+  a host the presence also names goes before the other local ones, because anyone on the network can
+  advertise under a member's name. Each dialed peer gets one exchange over its own session. A peer no
+  endpoint reaches, or that refuses the handshake, is reported for that peer; the rest of the round still
+  runs. An inbound connection is served by one exchange as well. Its first read is due within one second
+  and its TLS handshake within 10 seconds (`kInboundHandshakeMax`), both counted from accept. Once
+  admitted, the exchange has 10 minutes (`kPeerConnectionMax`), counted from admission, and a peer that
+  runs past it is cut off. At most 8 inbound connections wait or run at
   once (`kInboundQueueMax`); one past that is closed unread. A pool's `sync` runs a round, then the
   folder sync, and `servePeers` runs the inbound side while the app is in the foreground. See
   [integration.md](integration.md#peer-pools).
@@ -696,7 +699,11 @@ holds.
 
 `recover(poolId:, words:, route:)` opens the recovery through a route, and `completeRecovery(...)` finishes
 it through the same route. The route is the server (the default), a folder descriptor, or the peers route.
-Nothing is wiped and no member key is used until the wait has passed.
+Nothing is wiped and no member key is used until the wait has passed. On a folder or server route the
+joiner opens the kit's wraps from the folder before it writes the recover-complete, so a kit that does not
+open admits nothing. Once the chain admits the device, the pool is kept; if the store then fails before it
+is kept, the next `completeRecovery` finds the device admitted and keeps the pool without a second complete.
+On the peers route the wraps come from the members after admission, so the same retry applies there.
 
 The wait is 72 hours, fixed in the client. The server enforces none. It runs on a clock the route provides, never on the recovering device's clock. A
 recovery completes in one of two ways.
@@ -745,8 +752,9 @@ therefore trusts the member's key from the TLS handshake, checked against its ch
 1. The joiner dials an endpoint and presents its kit key as its client certificate. Members admit only the
    pool's kit key, and only while the kit is live.
 2. The member sends the pool's feeds and recovery entries. It sends no epoch wraps.
-3. The joiner writes the snapshot, checks that its chain extends this pool's kit, and accepts the member's key
-   only when an active member of that chain holds it. It pushes its start, and any other endpoint is tried next.
+3. The joiner stages the snapshot in memory (at most 64 MiB less what its `recover/` folder holds), checks that
+   its chain extends this pool's kit, and accepts the member's key only when an active member of that chain holds
+   it. Only then does it write the snapshot. It pushes its start, and any other endpoint is tried next.
 4. Members countersign the start once their own clock has passed 72 hours from first sight. The joiner then
    completes with a countersign, found in the snapshot, and pushes its complete. The member applies it to its
    chain before it acknowledges.

@@ -68,4 +68,28 @@ void main() {
 
     expect(b.sync.pool!.poolId, oldPoolId);
   });
+
+  test('a failed leave leaves the welcome usable for a retry', () async {
+    final oldPoolId = b.sync.pool!.poolId;
+    final offer = await b.sync.openOffer(adapter: b.adapter);
+    final approval = await a.sync.approveOffer(
+      await a.sync.readOffer(offer.qrText),
+    );
+    final (welcome, digits) = await admitOffer(a.sync, approval, b.sync, offer);
+    server.intercept = (r) =>
+        r.method == 'PUT' &&
+            r.url.path.startsWith('/v1/pools/$oldPoolId/files/feeds/')
+        ? http.Response('', 503)
+        : null;
+
+    await expectLater(
+      b.sync.acceptWelcome(welcome!, digits: digits, adapter: b.adapter),
+      throwsA(isA<Exception>()),
+    );
+    expect(b.sync.pool!.poolId, oldPoolId);
+
+    server.intercept = null;
+    await b.sync.acceptWelcome(welcome, digits: digits, adapter: b.adapter);
+    expect(b.sync.pool!.poolId, a.sync.pool!.poolId);
+  });
 }

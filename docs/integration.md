@@ -266,7 +266,7 @@ When `waitForWelcome` returns a welcome, show before accepting:
 
 The welcome is accepted only if it comes from the pool, member and signing key that answered, and the chain lists that key for the member. One from anyone else throws `IntegrityException`.
 
-`acceptWelcome(welcome, digits: ..., adapter: ..., deleteOldPoolIfLast: ...)` takes the digits the person confirmed and throws `DigitsMismatchException` on any difference, so it never accepts silently. A failure before the join changes this device leaves the old pool and data in place, and the same call can be made again. Once the join has changed this device, the welcome is spent: a second `acceptWelcome` with it throws `StateError`. Then check `pool`. When it names the welcome's pool the join landed, so call `sync(adapter)` to finish the first sync that failed. Otherwise make a new offer. `acceptWelcome` syncs the pool once before it returns, so the app has its data when the join returns. Show progress and the retry.
+`acceptWelcome(welcome, digits: ..., adapter: ..., deleteOldPoolIfLast: ...)` takes the digits the person confirmed and throws `DigitsMismatchException` on any difference, so it never accepts silently. A failure before the join changes this device leaves the old pool and data in place, and the same call can be made again. Once the old pool is left (or there was none), the welcome is spent: a second `acceptWelcome` with it throws `StateError`. A failed leave of the old pool leaves the welcome usable, so the same call can be made again. Then check `pool`. When it names the welcome's pool the join landed, so call `sync(adapter)` to finish the first sync that failed. Otherwise make a new offer. `acceptWelcome` syncs the pool once before it returns, so the app has its data when the join returns. Show progress and the retry.
 
 Offer API in short: `JoinOffer` (from `openOffer`) has `qrText`, `offerId`, `expiresAt` and `server`; its other fields are library internals. An app that talks to the HTTP API itself follows [protocol.md](protocol.md). The QR text is version 3: besides the secret it carries the new device's addresses and the SHA-384 of its TLS key, which the member pins. A device that runs an older version answers a version 3 code with `unsupported_version`.
 
@@ -293,7 +293,7 @@ final bytes = await SyncBackup.seal(
 );
 ```
 
-The backup's 24 words are its key, so nothing is stretched. Show `key.words` once, like a recovery kit, and let the person share the file. Anyone can read the header with `SyncBackup.readHeader` (app, schema, date, pool keyword) without the words. Restore with `BackupKey.fromWords` and `SyncBackup.open`. An app that already holds a key can use `BackupKey.fromBytes`, which takes 64 bytes.
+The backup's 24 words are its key, so nothing is stretched. Show `key.words` once, like a recovery kit, and let the person share the file. Anyone can read the header with `SyncBackup.readHeader` (app, schema, date, pool keyword) without the words. Restore with `BackupKey.fromWords` and `SyncBackup.open`. An app that already holds a key can use `BackupKey.fromBytes`, which takes 64 bytes. `BackupKey.dispose()` wipes the key bytes once the app is done; the words string is the app's to drop. The header's pool id and keyword name the pool the backup was taken from. `SyncBackup.open` does not compare them with the device's pool: a backup restores onto any device, and a device may hold no pool. An app that restores into a pool compares `readHeader(bytes).poolId` with its own pool first.
 
 ### 7. The keyword, both places
 

@@ -10,6 +10,7 @@ import 'package:kodsync/src/chain.dart';
 import 'package:kodsync/src/codec.dart';
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/feed.dart';
+import 'package:kodsync/src/folder_store.dart' show kMaxFileBytes;
 import 'package:kodsync/src/kit.dart';
 import 'package:kodsync/src/rendezvous.dart';
 import 'package:kodsync/src/peer_session.dart';
@@ -256,6 +257,40 @@ void main() {
       }
     });
 
+    test(
+      'a joiner that already holds the recovery budget takes no snapshot',
+      () async {
+        final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+        final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
+        final serve = await a.sync.servePeers(
+          adapter: a.adapter,
+          host: '127.0.0.1',
+        );
+        try {
+          await a.sync.exchangePresences([serve.endpoint]);
+          // Nine files of the largest size a folder file may be: more than the
+          // recovery budget, kept across snapshots under recover/.
+          final store = _folder();
+          final filler = Uint8List(kMaxFileBytes - 4096);
+          for (var i = 0; i < 9; i++) {
+            await store.store.writeOnce('recover/filler$i.bin', filler);
+          }
+          await expectLater(
+            a.sync.fetchRecoverySnapshot(
+              poolId: kit.poolId,
+              words: kit.words.join(' '),
+              server: env.server,
+              folder: store,
+            ),
+            throwsA(isA<KodsyncException>()),
+          );
+        } finally {
+          await serve.close();
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+
     test('a snapshot over the joiner byte budget is refused', () async {
       final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
       final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
@@ -304,6 +339,59 @@ void main() {
         }
       },
     );
+
+    test('a snapshot past the staging cap is refused before the responder is '
+        'checked', () async {
+      final dir = Directory.systemTemp.createTempSync('kodsync-stage-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final a = await TestDevice.create(
+        env,
+        'A',
+        deviceFolder: FolderMode(
+          store: DirectoryStore(dir.path),
+          archive: MemoryFeedArchive(),
+        ),
+      );
+      final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
+      await a.sync.sync(a.adapter);
+      // Nine files of the largest size a folder file may be: more than the
+      // staging cap, and no chain a joiner could verify. The cap refuses the
+      // snapshot while it is still in memory.
+      final seg = await dir
+          .list(recursive: true)
+          .firstWhere((e) => e is File && e.path.endsWith('.seg'));
+      final feedDir = File(seg.path).parent;
+      final filler = Uint8List(kMaxFileBytes - 4096);
+      for (var i = 0; i < 9; i++) {
+        await File('${feedDir.path}/${900000001 + i}.seg').writeAsBytes(filler);
+      }
+      final serve = await a.sync.servePeers(
+        adapter: a.adapter,
+        host: '127.0.0.1',
+      );
+      try {
+        await a.sync.exchangePresences([serve.endpoint]);
+        final store = _folder();
+        await expectLater(
+          a.sync.fetchRecoverySnapshot(
+            poolId: kit.poolId,
+            words: kit.words.join(' '),
+            server: env.server,
+            folder: store,
+          ),
+          throwsA(
+            isA<KodsyncException>().having(
+              (e) => e.code,
+              'code',
+              'no_member_answers',
+            ),
+          ),
+        );
+        expect(await store.store.list('feeds'), isEmpty);
+      } finally {
+        await serve.close();
+      }
+    }, timeout: const Timeout(Duration(minutes: 3)));
 
     test('a responder whose chain fails verification is refused as an '
         'integrity failure, not as no member answering', () async {

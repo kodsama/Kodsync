@@ -63,8 +63,24 @@ class BackupKey {
     return BackupKey._(null, Uint8List.fromList(key), null);
   }
 
+  bool _disposed = false;
+
   /// The symmetric key the container seals under.
-  Uint8List get material => _entropy ?? _bytes!;
+  Uint8List get material {
+    if (_disposed) throw StateError('the backup key was disposed');
+    return _entropy ?? _bytes!;
+  }
+
+  /// Wipes the key bytes from memory. The [words] string stays: Dart strings
+  /// cannot be wiped, so the app drops its own copy of the words when it is
+  /// done with them.
+  void dispose() {
+    final entropy = _entropy;
+    if (entropy != null) entropy.fillRange(0, entropy.length, 0);
+    final bytes = _bytes;
+    if (bytes != null) bytes.fillRange(0, bytes.length, 0);
+    _disposed = true;
+  }
 }
 
 class BackupHeader {

@@ -1187,15 +1187,16 @@ A chunk carries at most 196608 bytes. An empty message is one frame with `flag` 
 joins the chunks in order and refuses a message over 8 MiB (`kMaxFileBytes`) as its chunks
 arrive. TLS gives integrity, ordering and replay protection, so a frame carries no counter.
 
-First messages: each side sends its listen endpoint, as `host port`, or an empty message when it
+First messages: each side sends its listen endpoint, as `host:port` text, or an empty message when it
 serves none, and then the sync. The receiver keeps a non-empty endpoint as one of the sender's
 endpoints once the session completes.
 
 The pairing's frames are in [modes.md](modes.md).
 
 Recovery answer. The member sends its snapshot frames, the feed files under `feeds/` and `recover/`,
-each `0x02 || lp(path) || bytes`, then `0x03`. The joiner writes the snapshot, checks that the chain it
-holds extends the kit, and checks the member's key against the active members of that chain. To
+each `0x02 || lp(path) || bytes`, then `0x03`. The joiner stages the snapshot in memory, at most 64 MiB
+(`kPeerRecoveryBytesMax`) less what its `recover/` folder already holds, and writes nothing until the
+staged chain extends the kit and the member's key is one of the active members of that chain. To
 complete, it pushes its recover files (`0x02` frames under `recover/`, then `0x03`), which the member
 acknowledges with `0x03`. The member applies them to its chain before it acknowledges.
 
@@ -1216,7 +1217,9 @@ Once a session is open, both sides exchange feed segments. Each message is a pay
 3. Epoch wraps. Each side sends `0x03 || u32be(epoch) || blob` for each epoch above the other's
    epoch, where `blob` is the wrap the sender holds in its folder copy, under the path
    `wrapPath(epoch, rotateAuthHash, recipient)`. The answer ends with `0x04 || u32be(count)`. An
-   answer carries at most 256 wraps; a receiver closes a session that sends more. The
+   answer carries at most 256 wraps (`kPeerWrapsMax`), the next ones above the receiver's epoch, so a
+   peer further behind catches up over the following syncs; a receiver closes a session that sends
+   more. The
    receiver stores the blobs under those paths and opens them with the same verifier as the folder,
    after the segments have settled the chain. A device that missed a rotation so learns the new key.
    The seen vector carries `epoch`, so the sender knows which wraps to send.

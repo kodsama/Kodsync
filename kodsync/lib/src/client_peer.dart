@@ -12,6 +12,13 @@ const int kPeerWrapsMax = 256;
 /// megabytes per wrap.
 const int kPeerWrapBytesMax = 64 * 1024;
 
+/// Most bytes a joiner takes from members' recovery snapshots, in all, and
+/// most it keeps under the pool's `recover/` folder. A snapshot is staged in
+/// memory until its responder is shown to be in the chain it carries, so a
+/// member outside the pool gets this much, not the sync's whole budget, and
+/// repeated snapshots cannot grow the folder without limit.
+const int kPeerRecoveryBytesMax = 64 * 1024 * 1024;
+
 /// How many times a joiner pushes its recovery files to the members before it
 /// fetches the wraps.
 const int kRecoveryPushTries = 3;
@@ -938,16 +945,15 @@ extension _PeerServing on Kodsync {
   /// is in the report.
   Future<SyncReport> _syncPeer(SyncAdapter adapter) => _exclusive(() async {
     final server = _peerServer;
-    final round = await _withLocalPeers(
-      await exchangePresences([
-        ...?server?.endpoints,
-      ], relay: server?.relayToken),
-    );
+    final round = await exchangePresences([
+      ...?server?.endpoints,
+    ], relay: server?.relayToken);
     final outcomes = await dialPeers(
       round,
       adapter,
       ownEndpoint: server?.endpoint ?? '',
       remembered: Map.of(_requirePool.peerEndpoints),
+      local: await _localEndpoints(),
     );
     final report = await _syncFolder(adapter);
     return report.withPeers(outcomes);
@@ -1235,6 +1241,17 @@ Uint8List encodeBlobFetch(String blobId, List<int> indices) => cat([
   );
 }
 
+/// The bytes the files under [roots] hold in [store].
+Future<int> _heldBytes(FolderStore store, List<String> roots) async {
+  var total = 0;
+  for (final root in roots) {
+    for (final path in await _filesUnder(store, root)) {
+      total += (await store.read(path))?.length ?? 0;
+    }
+  }
+  return total;
+}
+
 /// Every file under [dir], found by listing: a path with no children is a file.
 Future<List<String>> _filesUnder(FolderStore store, String dir) async {
   final out = <String>[];
@@ -1409,7 +1426,22 @@ extension _PeerRecovery on Kodsync {
             // the responder is shown to be a member of the chain it carries, so a
             // fake responder leaves the folder, and the next endpoint, untouched.
             final staged = MemoryFolderStore();
-            await _receiveFiles(session, staged, _snapshotRoots, folder.limits);
+            // What the folder already holds under recover/ counts against the
+            // budget, so snapshots across syncs cannot grow it without limit.
+            final held = await _heldBytes(folder.store, const ['recover']);
+            await _receiveFiles(
+              session,
+              staged,
+              _snapshotRoots,
+              FolderLimits(
+                filesPerFeed: folder.limits.filesPerFeed,
+                filesPerSync: folder.limits.filesPerSync,
+                bytesPerSync: min(
+                  folder.limits.bytesPerSync,
+                  max(0, kPeerRecoveryBytesMax - held),
+                ),
+              ),
+            );
             await _checkResponder(
               session,
               FolderMode(
@@ -1788,25 +1820,19 @@ extension _PeerLocal on Kodsync {
     }
   }
 
-  /// [round] with the endpoints each active member advertises on the local
-  /// network put first, as a device on the same network answers fastest.
-  Future<PresenceRound> _withLocalPeers(PresenceRound round) async {
+  /// The endpoints each other active member advertises on the local network,
+  /// by device id. Empty without discovery or when the browse fails.
+  Future<Map<String, List<String>>> _localEndpoints() async {
     final seen = await _browseLocal();
-    if (seen.isEmpty) return round;
+    if (seen.isEmpty) return const {};
     final p = _requirePool;
     final topic = await p.keys.rendezvousTopic();
-    final peers = {...round.peers};
+    final out = <String, List<String>>{};
     for (final e in p.chain.devices.entries) {
       if (!e.value.active || e.key == _dev.id) continue;
       final local = seen[await localMemberName(topic, e.key)];
-      if (local == null) continue;
-      peers[e.key] = {...local, ...?round.peers[e.key]}.toList();
+      if (local != null) out[e.key] = local;
     }
-    return PresenceRound(
-      observed: round.observed,
-      peers: peers,
-      dropped: round.dropped,
-      relays: round.relays,
-    );
+    return out;
   }
 }

@@ -294,7 +294,10 @@ final class TlsSession implements PeerChannel {
     while (true) {
       _requireOpen();
       final step = _sslRead();
-      await _flush();
+      // Not awaited: the output queues behind writes still pending, and a
+      // read that waited for them would stall a peer that also writes first.
+      // A failed write stays in the queue, so the next write reports it.
+      _flush().ignore();
       if (step.data != null) return step.data;
       if (step.closed) return null;
       await _pumpRecord(timeout);
