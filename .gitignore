@@ -23,11 +23,15 @@ coverage/
 server/secrets/
 server/root.crt
 
+# Environment files hold credentials; the example stays tracked.
+.env
+.env.*
+!.env.example
+
 # The server is an application: pin its dependency tree for reproducible builds and audits.
 !Cargo.lock
 
 # Fuzzing
 server/fuzz/target/
-server/fuzz/corpus/
 server/fuzz/artifacts/
 server/fuzz/coverage/

@@ -8,3 +8,6 @@ secrets/
 *.pem
 *.key
 coverage/
+.env
+.env.*
+!.env.example

@@ -1,6 +1,7 @@
-# One host: nginx terminates TLS and forwards to the sync server, which is
-# reachable only from the proxy, on the edge network, and reaches Postgres on the data
-# network. Set KODSYNC_DOMAIN to the public name and put the ML-DSA-87 certificate in
+# One host: nginx terminates TLS and forwards to the sync server over the front network,
+# which the sync server shares with the proxy alone. It reaches Postgres on the data
+# network. Neither internal network has a route out, so the sync server cannot make
+# outbound connections. Set KODSYNC_DOMAIN to the public name and put the ML-DSA-87 certificate in
 # ./secrets/tls. Postgres is part of the deployment; put the database URL in
 # ./secrets/sync/database_url and the Postgres password in ./secrets/postgres/postgres_password.
 # The admin dashboard is off until ./secrets/sync/admin_token exists and KODSYNC_ADMIN_TOKEN_FILE
@@ -27,11 +28,17 @@ services:
       # The file holds postgres://kodsync:<password>@postgres:5432/kodsync; see README.md, "Secrets".
       KODSYNC_DATABASE_URL_FILE: /run/secrets/database_url
       # KODSYNC_ADMIN_TOKEN_FILE: /run/secrets/admin_token
-      # The admin routes get a port of their own, which only the proxy reaches.
+      # The admin routes get a port of their own, which only the proxy reaches. The bind is
+      # a wildcard, which the server refuses without the opt-in below. The opt-in is safe
+      # here: the sync service publishes no host port for 8082, and its only peer on the
+      # internal front network is the proxy, which serves /admin on loopback alone.
       KODSYNC_ADMIN_ADDR: 0.0.0.0:8082
+      KODSYNC_ADMIN_ALLOW_PUBLIC_BIND: "true"
       # A public server gates pool creation. One app=key per app backend.
       KODSYNC_ENTITLEMENT_KEYS: ${KODSYNC_ENTITLEMENT_KEYS:-}
-      KODSYNC_PUBLIC_ORIGIN: ${KODSYNC_PUBLIC_ORIGIN:-}
+      # Required: sign-ins are bound to this https origin, and the server refuses a wildcard
+      # bind without it. Compose stops with the message below when it is unset.
+      KODSYNC_PUBLIC_ORIGIN: ${KODSYNC_PUBLIC_ORIGIN:?set the public https origin}
       KODSYNC_OPEN_POOL_CREATION: ${KODSYNC_OPEN_POOL_CREATION:-false}
       # Rendezvous and relay carry peer traffic, so they are opt-in.
       KODSYNC_PEERS: ${KODSYNC_PEERS:-false}
@@ -41,10 +48,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    # Edge carries the proxy's traffic; data carries the database. Only sync joins
-    # both, so no other container reaches the sync ports through the proxy's network.
+    # Front carries the proxy's traffic to sync; data carries the database. Sync joins
+    # neither the edge network nor any route out.
     networks:
-      - edge
+      - front
       - data
     expose:
       - "8080"
@@ -70,6 +77,7 @@ services:
     depends_on: [sync]
     networks:
       - edge
+      - front
     environment:
       KODSYNC_DOMAIN: ${KODSYNC_DOMAIN:-localhost}
       # Only KODSYNC_ variables are substituted into the template.
@@ -144,10 +152,12 @@ services:
     pids_limit: 200
     restart: unless-stopped
 
-# The data network has no route out: postgres needs none, and sync reaches it on this
-# network only.
+# Front and data have no route out: the sync server and postgres need none. Edge is the
+# proxy's only network with one, for the published ports.
 networks:
   edge:
+  front:
+    internal: true
   data:
     internal: true
 

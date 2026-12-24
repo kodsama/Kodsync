@@ -44,7 +44,7 @@ All from the environment. A bad value stops the server at start.
 | `KODSYNC_RATE_LIMITS` | `on` | `off` turns every rate limiter into allow-all and logs a warning at start. On a non-loopback `KODSYNC_ADDR` it refuses to start. For end-to-end runs from one address. Any other value refuses to start. |
 | `KODSYNC_POOL_BYTES` | `268435456` | Sealed bytes one pool may hold. |
 | `KODSYNC_ENTITLEMENT_KEYS` | unset | `app=key,app=key`: public keys (base64url; raw ML-DSA-87, 2592 bytes) of app backends that sign entitlement tokens. Set, pool creation needs a token, see `docs/protocol.md`. Unset, creation needs `KODSYNC_OPEN_POOL_CREATION`. A malformed entry refuses to start. |
-| `KODSYNC_PUBLIC_ORIGIN` | unset | Canonical origin of this server, `https://host[:port]`, with no path, query, user or uppercase. `http://` refuses to start. Entitlement tokens must name it as `aud`, and sign-ins bound to it verify. Required when `KODSYNC_ENTITLEMENT_KEYS` is set; startup fails otherwise. |
+| `KODSYNC_PUBLIC_ORIGIN` | unset | Canonical origin of this server, `https://host[:port]`, with no path, query, user or uppercase. `http://` refuses to start. Entitlement tokens must name it as `aud`, and sign-ins bound to it verify. Required when `KODSYNC_ENTITLEMENT_KEYS` is set, and on a non-loopback `KODSYNC_ADDR`; startup fails otherwise. Compose requires it: `docker compose` stops when it is unset. |
 | `KODSYNC_OPEN_POOL_CREATION` | `false` | `true` lets anyone create pools while `KODSYNC_ENTITLEMENT_KEYS` is unset; on a non-loopback `KODSYNC_ADDR` it refuses to start without the keys. Otherwise pool creation answers `403 pool_creation_closed`. The server logs its pool creation mode at start. |
 | `KODSYNC_MAX_CHALLENGES` | `100000` | Live challenges at which `POST /v1/challenges` answers `503 server_busy`. |
 | `KODSYNC_MAX_OFFERS` | `20000` | Live offers at which a new offer answers `503 server_busy`. |
@@ -54,7 +54,7 @@ All from the environment. A bad value stops the server at start.
 | `KODSYNC_MAX_RELAY_PAIRINGS` | `64` | Relayed pairings open at once. Past it a dialer gets `503 server_busy` before the upgrade. Waiting listeners are capped at four per allowed pairing, and a listener past that gets `503 server_busy` before the upgrade. |
 | `KODSYNC_MAX_CHALLENGES_PER_ADDRESS` | `200` | Live challenges per address (IPv6: per /48, so one site's /64s share it). Past it that source's `POST /v1/challenges` answers `503 server_busy`. |
 | `KODSYNC_MAX_OFFERS_PER_ADDRESS` | `200` | Live offers per address (IPv6: per /48). Past it that source's new offer answers `503 server_busy`. |
-| `KODSYNC_ADMIN_ADDR` | unset | Listen address for the admin routes alone, for example `0.0.0.0:8082`. Set, the public listener does not serve `/admin` at all. Unset, the admin routes share `KODSYNC_ADDR`, and answer on the public port, gated by the token (`404` without it). The compose file sets it. |
+| `KODSYNC_ADMIN_ADDR` | unset | Listen address for the admin routes alone, for example `127.0.0.1:8082`. Set, the public listener does not serve `/admin` at all. Unset, the admin routes share `KODSYNC_ADDR`, and answer on the public port, gated by the token (`404` without it). A non-loopback address refuses to start unless `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND=true`. The compose file sets `0.0.0.0:8082` with that opt-in, and publishes no host port for it. |
 | `KODSYNC_MAX_BODY_BYTES` | `268435456` | Request body bytes held at once, across all requests (256 MiB). A request past it answers `503 server_busy`. Keep it, with the pool and database memory, under the container limit. |
 | `KODSYNC_MAX_BODY_BYTES_PER_ADDRESS` | `8388608` | Request body bytes held at once per site (IPv6: per /48), 8 MiB by default. A body holds budget only for the bytes it has sent. Past it that source's new request answers `503 server_busy`. |
 
@@ -191,7 +191,9 @@ CI cannot pass with the Postgres leg unrun. The multi-instance tests in
 
 `docker-compose.yml` runs the server behind nginx, which terminates TLS, and a Postgres 19
 service the server stores its data in. A public server runs Postgres; SQLite is for local,
-test and small private use. The server is reachable only on the compose network. Compose sets `KODSYNC_TRUST_PROXY=true` because nginx sets
+test and small private use. Compose puts the server on two internal networks: `front`, shared
+with the proxy alone, and `data`, shared with Postgres. Neither has a route out, so the server
+cannot make outbound connections. Compose sets `KODSYNC_TRUST_PROXY=true` because nginx sets
 `X-Forwarded-For` to the client address it sees. The server defaults to `false`, so a
 deployment without a proxy in front never trusts that header. Do not publish port 8080
 of `sync`: a published port lets clients send the header directly.
