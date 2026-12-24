@@ -5,8 +5,16 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
 use common::*;
 use kodsync::chain::{KIT_ACTOR, Kind};
+use kodsync::protocol::CHAIN_ENTRY_MAX_BYTES;
+use kodsync::ratelimit::Clock;
+use kodsync::routes::files::KIT_DEVICE;
+use kodsync::sign::SignKey;
 use serde_json::json;
 
 /// A segment entry of `kind`, sealed by `signer` as `actor`.
@@ -132,35 +140,44 @@ async fn a_folder_delete_removes_everything_under_it() {
 
 #[tokio::test]
 async fn a_pool_over_its_byte_budget_refuses_the_write() {
-    let h = Harness::with_config(|c| c.pool_bytes = 3000).await;
+    // A device holds half the pool on the shared paths, so the pool fills only
+    // from two devices, with the members' segments in it too.
+    let h = Harness::with_config(|c| c.pool_bytes = 40 * 1024).await;
     let pool = h.create_pool("notes").await;
-    h.put_file(&pool.id, &pool.token, "blobs/a", vec![1; 1600])
+    let bob = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    h.put_file(&pool.id, &pool.token, "blobs/a", vec![1; 20 * 1024])
         .await
         .expect(201);
-    h.put_file(&pool.id, &pool.token, "blobs/b", vec![2; 1600])
+    let used = h
+        .sql_i64("SELECT bytes FROM pools WHERE id = $1", &pool.id)
+        .await;
+    let over = 40 * 1024 - used + 1;
+    h.put_file(&pool.id, &bob_token, "blobs/b", vec![2; over as usize])
         .await
         .expect_error(507, "quota_exceeded");
-    h.get_file(&pool.id, &pool.token, "blobs/b")
+    h.get_file(&pool.id, &bob_token, "blobs/b")
         .await
         .expect_error(404, "not_found");
 }
 
 #[tokio::test]
 async fn an_empty_file_still_costs_the_minimum_charge_until_deleted() {
-    let h = Harness::with_config(|c| c.pool_bytes = 2500).await;
+    // Four empty files fill the device's half of an 8 KiB pool, one charge each.
+    let h = Harness::with_config(|c| c.pool_bytes = 8 * 1024).await;
     let pool = h.create_pool("notes").await;
-    for name in ["blobs/a", "blobs/b"] {
+    for name in ["blobs/a", "blobs/b", "blobs/c", "blobs/d"] {
         h.put_file(&pool.id, &pool.token, name, Vec::new())
             .await
             .expect(201);
     }
-    h.put_file(&pool.id, &pool.token, "blobs/c", Vec::new())
+    h.put_file(&pool.id, &pool.token, "blobs/e", Vec::new())
         .await
-        .expect_error(507, "quota_exceeded");
+        .expect_error(507, "device_quota_exceeded");
     h.delete_file(&pool.id, &pool.token, "blobs/a")
         .await
         .expect(204);
-    h.put_file(&pool.id, &pool.token, "blobs/c", Vec::new())
+    h.put_file(&pool.id, &pool.token, "blobs/e", Vec::new())
         .await
         .expect(201);
 }
@@ -476,20 +493,65 @@ async fn an_owner_entry_naming_no_live_device_changes_nothing() {
     .expect(204);
 }
 
+/// The store time a timed test starts at, in milliseconds.
+const START_MS: u64 = 1_800_000_000_000;
+const WAIT_MS: u64 = 72 * 60 * 60 * 1000;
+
+/// A server whose clock the test moves: the recovery wait and the store times
+/// read it. The rate limiters read it too, so no window ends mid-test.
+async fn timed() -> (Harness, Arc<AtomicU64>) {
+    let now = Arc::new(AtomicU64::new(START_MS));
+    let read = now.clone();
+    let clock: Clock = Arc::new(move || Duration::from_millis(read.load(Ordering::SeqCst)));
+    (Harness::with_clock(clock).await, now)
+}
+
+fn at(now: &AtomicU64, ms: u64) {
+    now.store(ms, Ordering::SeqCst);
+}
+
+/// A chain entry the kit signs, as a recovery file or a segment carries it.
+fn kit_entry(pool: &Pool, key: &SignKey, seq: u64, kind: Kind, payload: &[u8]) -> Vec<u8> {
+    entry(
+        &pool.app, &pool.id, seq, &[0; 64], kind, KIT_ACTOR, payload, key,
+    )
+}
+
+/// A token for the kit signing in with `key`, whatever the pool holds.
+async fn kit_token(h: &Harness, pool: &Pool, key: &SignKey) -> String {
+    let challenge = h.challenge().await;
+    let signature = sign_with(key, &pool.app, "session", &challenge, &pool.id, KIT_DEVICE);
+    let reply = h
+        .post(
+            "/v1/sessions",
+            None,
+            json!({
+                "poolId": pool.id,
+                "deviceId": KIT_DEVICE,
+                "challenge": challenge,
+                "signature": signature,
+                "client": "kit/1.0.0",
+                "library": "1.0.0",
+                "protocolMin": 2,
+                "protocolMax": 2,
+            }),
+        )
+        .await;
+    reply.expect(200);
+    reply.body["session"]["token"].as_str().unwrap().to_owned()
+}
+
 #[tokio::test]
 async fn a_recovery_start_admits_nothing_and_its_complete_admits_the_device() {
-    let h = Harness::new().await;
+    let (h, now) = timed().await;
     let pool = h.create_pool("notes").await;
     let lost = Dev::new();
-    let start = entry(
-        &pool.app,
-        &pool.id,
-        1,
-        &[0; 64],
-        Kind::RecoverStart,
-        KIT_ACTOR,
-        &device_payload(&lost),
+    let start = kit_entry(
+        &pool,
         &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
     );
     h.write_recovery(&pool, "lost.start", start)
         .await
@@ -497,20 +559,509 @@ async fn a_recovery_start_admits_nothing_and_its_complete_admits_the_device() {
     h.sign_in(&pool.id, &lost)
         .await
         .expect_error(401, "signature_invalid");
-    let complete = entry(
-        &pool.app,
-        &pool.id,
-        2,
-        &[0; 64],
-        Kind::RecoverComplete,
-        KIT_ACTOR,
-        &remove_payload(&lost.id),
+    at(&now, START_MS + WAIT_MS);
+    let complete = kit_entry(
+        &pool,
         &pool.recovery,
+        2,
+        Kind::RecoverComplete,
+        &remove_payload(&lost.id),
     );
     h.write_recovery(&pool, "lost.complete", complete)
         .await
         .expect(201);
     h.sign_in(&pool.id, &lost).await.expect(200);
+}
+
+#[tokio::test]
+async fn a_recovery_completes_only_once_the_wait_has_passed_on_the_store_clock() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let lost = Dev::new();
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "lost.start", start)
+        .await
+        .expect(201);
+    at(&now, START_MS + WAIT_MS - 1000);
+    let early = kit_entry(
+        &pool,
+        &pool.recovery,
+        2,
+        Kind::RecoverComplete,
+        &remove_payload(&lost.id),
+    );
+    h.write_recovery(&pool, "early.complete", early)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost)
+        .await
+        .expect_error(401, "signature_invalid");
+    at(&now, START_MS + WAIT_MS);
+    let late = kit_entry(
+        &pool,
+        &pool.recovery,
+        3,
+        Kind::RecoverComplete,
+        &remove_payload(&lost.id),
+    );
+    h.write_recovery(&pool, "late.complete", late)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost).await.expect(200);
+}
+
+#[tokio::test]
+async fn a_countersigned_complete_waits_the_same_as_an_uncountersigned_one() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let lost = Dev::new();
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "lost.start", start)
+        .await
+        .expect(201);
+    let mut payload = remove_payload(&lost.id);
+    payload.extend(fields(&[b"member", &[1u8; 64]]));
+    at(&now, START_MS + WAIT_MS - 1000);
+    let early = kit_entry(&pool, &pool.recovery, 2, Kind::RecoverComplete, &payload);
+    h.write_recovery(&pool, "early.complete", early)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost)
+        .await
+        .expect_error(401, "signature_invalid");
+    at(&now, START_MS + WAIT_MS);
+    let late = kit_entry(&pool, &pool.recovery, 3, Kind::RecoverComplete, &payload);
+    h.write_recovery(&pool, "late.complete", late)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost).await.expect(200);
+}
+
+#[tokio::test]
+async fn a_recovery_start_counts_only_as_the_kits_file() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    let lost = Dev::new();
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_segment(&pool, &bob_token, &bob, 0, &[(SEG_CHAIN, start)])
+        .await
+        .expect(201);
+    at(&now, START_MS + WAIT_MS);
+    let complete = kit_entry(
+        &pool,
+        &pool.recovery,
+        2,
+        Kind::RecoverComplete,
+        &remove_payload(&lost.id),
+    );
+    h.write_recovery(&pool, "lost.complete", complete)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+#[tokio::test]
+async fn a_spent_kit_starts_no_second_recovery() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let lost = Dev::new();
+    let other = Dev::new();
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "lost.start", start)
+        .await
+        .expect(201);
+    at(&now, START_MS + WAIT_MS);
+    let complete = kit_entry(
+        &pool,
+        &pool.recovery,
+        2,
+        Kind::RecoverComplete,
+        &remove_payload(&lost.id),
+    );
+    h.write_recovery(&pool, "lost.complete", complete)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost).await.expect(200);
+
+    let second = kit_entry(
+        &pool,
+        &pool.recovery,
+        3,
+        Kind::RecoverStart,
+        &device_payload(&other),
+    );
+    h.write_recovery(&pool, "other.start", second)
+        .await
+        .expect(201);
+    at(&now, START_MS + 2 * WAIT_MS);
+    let finish = kit_entry(
+        &pool,
+        &pool.recovery,
+        4,
+        Kind::RecoverComplete,
+        &remove_payload(&other.id),
+    );
+    h.write_recovery(&pool, "other.complete", finish)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &other)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+#[tokio::test]
+async fn a_second_start_waits_while_a_recovery_is_open() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let lost = Dev::new();
+    let other = Dev::new();
+    let first = kit_entry(
+        &pool,
+        &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "lost.start", first)
+        .await
+        .expect(201);
+    let second = kit_entry(
+        &pool,
+        &pool.recovery,
+        2,
+        Kind::RecoverStart,
+        &device_payload(&other),
+    );
+    h.write_recovery(&pool, "other.start", second)
+        .await
+        .expect(201);
+    at(&now, START_MS + WAIT_MS);
+    let finish = kit_entry(
+        &pool,
+        &pool.recovery,
+        3,
+        Kind::RecoverComplete,
+        &remove_payload(&other.id),
+    );
+    h.write_recovery(&pool, "other.complete", finish)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &other)
+        .await
+        .expect_error(401, "signature_invalid");
+    let lost_complete = kit_entry(
+        &pool,
+        &pool.recovery,
+        4,
+        Kind::RecoverComplete,
+        &remove_payload(&lost.id),
+    );
+    h.write_recovery(&pool, "lost.complete", lost_complete)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost).await.expect(200);
+}
+
+#[tokio::test]
+async fn a_member_cancel_closes_the_recovery_and_spends_the_kit() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    let lost = Dev::new();
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "lost.start", start)
+        .await
+        .expect(201);
+    h.write_segment(
+        &pool,
+        &bob_token,
+        &bob,
+        0,
+        &[chain(
+            &pool,
+            &bob,
+            1,
+            Kind::RecoverCancel,
+            &remove_payload(&lost.id),
+        )],
+    )
+    .await
+    .expect(201);
+    at(&now, START_MS + WAIT_MS);
+    let complete = kit_entry(
+        &pool,
+        &pool.recovery,
+        2,
+        Kind::RecoverComplete,
+        &remove_payload(&lost.id),
+    );
+    h.write_recovery(&pool, "lost.complete", complete)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost)
+        .await
+        .expect_error(401, "signature_invalid");
+    let again = kit_entry(
+        &pool,
+        &pool.recovery,
+        3,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "again.start", again)
+        .await
+        .expect(201);
+    at(&now, START_MS + 2 * WAIT_MS);
+    let after = kit_entry(
+        &pool,
+        &pool.recovery,
+        4,
+        Kind::RecoverComplete,
+        &remove_payload(&lost.id),
+    );
+    h.write_recovery(&pool, "after.complete", after)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+#[tokio::test]
+async fn a_cancel_naming_another_device_closes_nothing() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    let lost = Dev::new();
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "lost.start", start)
+        .await
+        .expect(201);
+    h.write_segment(
+        &pool,
+        &bob_token,
+        &bob,
+        0,
+        &[chain(
+            &pool,
+            &bob,
+            1,
+            Kind::RecoverCancel,
+            &remove_payload(&bob.id),
+        )],
+    )
+    .await
+    .expect(201);
+    at(&now, START_MS + WAIT_MS);
+    let complete = kit_entry(
+        &pool,
+        &pool.recovery,
+        2,
+        Kind::RecoverComplete,
+        &remove_payload(&lost.id),
+    );
+    h.write_recovery(&pool, "lost.complete", complete)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost).await.expect(200);
+}
+
+#[tokio::test]
+async fn a_new_kit_closes_the_open_recovery_and_unspends_the_kit() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let lost = Dev::new();
+    let other = Dev::new();
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "lost.start", start)
+        .await
+        .expect(201);
+    let new_kit = signing_key();
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        11,
+        &[chain(
+            &pool,
+            &pool.owner,
+            3,
+            Kind::Kit,
+            &kit_payload(&new_kit, &kit_id_for(&new_kit.public()), &box_pub()),
+        )],
+    )
+    .await
+    .expect(201);
+    let token = kit_token(&h, &pool, &new_kit).await;
+    let second = kit_entry(
+        &pool,
+        &new_kit,
+        4,
+        Kind::RecoverStart,
+        &device_payload(&other),
+    );
+    h.put_file(&pool.id, &token, "recover/other.start", second)
+        .await
+        .expect(201);
+    at(&now, START_MS + WAIT_MS);
+    let finish = kit_entry(
+        &pool,
+        &new_kit,
+        5,
+        Kind::RecoverComplete,
+        &remove_payload(&other.id),
+    );
+    h.put_file(&pool.id, &token, "recover/other.complete", finish)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &other).await.expect(200);
+    h.sign_in(&pool.id, &lost)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+#[tokio::test]
+async fn a_recovery_file_is_at_most_one_chain_entry() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    h.write_recovery(&pool, "big.start", vec![0; CHAIN_ENTRY_MAX_BYTES + 1])
+        .await
+        .expect_error(413, "file_too_large");
+    h.write_recovery(&pool, "fits.start", vec![0; CHAIN_ENTRY_MAX_BYTES])
+        .await
+        .expect(201);
+}
+
+#[tokio::test]
+async fn a_device_holds_half_the_pool_on_the_shared_paths_and_a_delete_frees_it() {
+    let h = Harness::with_config(|c| c.pool_bytes = 64 * 1024).await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    for i in 0..8 {
+        h.put_file(&pool.id, &pool.token, &format!("wraps/{i}"), vec![0; 4096])
+            .await
+            .expect(201);
+    }
+    h.put_file(&pool.id, &pool.token, "wraps/8", vec![0; 4096])
+        .await
+        .expect_error(507, "device_quota_exceeded");
+    h.put_file(&pool.id, &bob_token, "wraps/bob", vec![0; 4096])
+        .await
+        .expect(201);
+    h.delete_file(&pool.id, &pool.token, "wraps/0")
+        .await
+        .expect(204);
+    h.put_file(&pool.id, &pool.token, "wraps/8", vec![0; 4096])
+        .await
+        .expect(201);
+}
+
+#[tokio::test]
+async fn a_feed_does_not_count_against_the_device_budget() {
+    let h = Harness::with_config(|c| c.pool_bytes = 64 * 1024).await;
+    let pool = h.create_pool("notes").await;
+    for seq in 0..4 {
+        h.write_segment(&pool, &pool.token, &pool.owner, seq, &[])
+            .await
+            .expect(201);
+    }
+    h.put_file(&pool.id, &pool.token, "wraps/0", vec![0; 4096])
+        .await
+        .expect(201);
+}
+
+#[tokio::test]
+async fn a_listing_names_each_folder_once_even_with_a_sibling_between_it_and_its_file() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    for path in ["wraps/one", "wraps/one-x", "wraps/one/x"] {
+        h.put_file(&pool.id, &pool.token, path, b"a".to_vec())
+            .await
+            .expect(201);
+    }
+    h.list_files(&pool.id, &pool.token, "wraps")
+        .await
+        .expect(200)
+        .body
+        .eq(&json!({"names": ["one", "one-x"]}))
+        .then_some(())
+        .expect("each name once, in order");
+}
+
+#[tokio::test]
+async fn a_device_past_its_read_budget_is_refused_and_another_device_is_not() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    h.put_file(&pool.id, &pool.token, "wraps/0", vec![1])
+        .await
+        .expect(201);
+    let owner_key = format!("{}/{}", pool.id, pool.owner.id);
+    let mut refused = false;
+    // Past the 20,000 a minute the budget allows, whatever its exact edge.
+    for _ in 0..25_000 {
+        if h.state.limits.device_reads.check(&owner_key).await.is_err() {
+            refused = true;
+            break;
+        }
+    }
+    assert!(refused, "the owner's reads have a budget");
+    h.get_file(&pool.id, &pool.token, "wraps/0")
+        .await
+        .expect_error(429, "rate_limited");
+    h.get_file(&pool.id, &bob_token, "wraps/0")
+        .await
+        .expect(200);
 }
 
 #[tokio::test]

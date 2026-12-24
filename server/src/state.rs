@@ -44,6 +44,9 @@ pub struct Limits {
     pub admin_failures: RateLimiter,
     /// Writes per device, keyed by pool and device, for the files a pool takes.
     pub device_writes: RateLimiter,
+    /// Reads per device, keyed by pool and device. A sync reads every file it
+    /// has not seen, so the budget is far above what a device writes.
+    pub device_reads: RateLimiter,
     /// Failed bearer lookups per site. A bearer that matches no session costs a read;
     /// past the budget the site gets `429` instead.
     pub bearer_failures: RateLimiter,
@@ -74,6 +77,7 @@ impl Limits {
             relay_connect: limiter("relay_connect", 60, MINUTE),
             admin_failures: limiter("admin_failures", 10, MINUTE),
             device_writes: limiter("device_writes", 2048, MINUTE),
+            device_reads: limiter("device_reads", 20_000, MINUTE),
             bearer_failures: limiter("bearer_failures", 300, MINUTE),
         }
     }
@@ -196,12 +200,21 @@ pub struct AppState {
     /// Keys the bucket of each address in rows and stream slots, so the database
     /// alone does not reveal which address a row belongs to.
     pub bucket_secret: Arc<[u8]>,
+    /// The time the server reads for its own waits and stored times. Tests
+    /// hold it still or move it; the server runs on the wall clock.
+    pub clock: Clock,
 }
 
 impl AppState {
     /// The bucket a source's share of a table is counted under. See `site_key`.
     pub fn site_of(&self, key: &str) -> String {
         bucket_of(&self.bucket_secret, &site_key(key))
+    }
+
+    /// Unix time in milliseconds on this server's clock: the store clock a
+    /// pool's files carry and a recovery wait is counted on.
+    pub fn now_ms(&self) -> i64 {
+        i64::try_from((self.clock)().as_millis()).unwrap_or(i64::MAX)
     }
 }
 
@@ -226,7 +239,7 @@ impl AppState {
         let backend = config.backend();
         let bucket_secret: Arc<[u8]> = Arc::from(rate_secret.as_slice());
         let shared = (backend == Backend::Postgres).then(|| (db.clone(), rate_secret));
-        let limits = Arc::new(Limits::new(config.rate_limits, shared, clock));
+        let limits = Arc::new(Limits::new(config.rate_limits, shared, clock.clone()));
         let gauges = Arc::new(Gauges {
             challenges: Gauge::new(
                 "SELECT COUNT(*) FROM challenges WHERE expires_at > $1",
@@ -255,6 +268,7 @@ impl AppState {
             body_bytes,
             body_holds: Arc::default(),
             bucket_secret,
+            clock,
         }
     }
 }

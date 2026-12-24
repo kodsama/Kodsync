@@ -29,6 +29,7 @@ pub enum Kind {
     Kit = 5,
     Owner = 6,
     RecoverStart = 7,
+    RecoverCancel = 8,
     RecoverComplete = 9,
     Rekey = 10,
 }
@@ -42,6 +43,7 @@ impl Kind {
             5 => Self::Kit,
             6 => Self::Owner,
             7 => Self::RecoverStart,
+            8 => Self::RecoverCancel,
             9 => Self::RecoverComplete,
             10 => Self::Rekey,
             _ => return None,
@@ -233,6 +235,9 @@ pub enum Payload {
         sign_pub: Vec<u8>,
         box_pub: Vec<u8>,
     },
+    RecoverCancel {
+        device_id: String,
+    },
     RecoverComplete {
         device_id: String,
     },
@@ -311,9 +316,20 @@ impl Payload {
                 sign_pub: r.lp()?.to_vec(),
                 box_pub: r.lp()?.to_vec(),
             },
-            Kind::RecoverComplete => Self::RecoverComplete {
+            Kind::RecoverCancel => Self::RecoverCancel {
                 device_id: device_id(&mut r)?,
             },
+            Kind::RecoverComplete => {
+                let device_id = device_id(&mut r)?;
+                // A member's countersign may follow the device id: its attester
+                // and signature. The server reads past it and applies the wait
+                // either way, because clients keep the wait on top of a countersign.
+                if !r.done() {
+                    r.lp()?;
+                    r.lp()?;
+                }
+                Self::RecoverComplete { device_id }
+            }
             Kind::Rekey => Self::Rekey {
                 sign_pub: r.lp()?.to_vec(),
                 box_pub: r.lp()?.to_vec(),
@@ -349,7 +365,10 @@ fn keys_ok(payload: &Payload) -> bool {
         | Payload::Rekey {
             sign_pub, box_pub, ..
         } => both(sign_pub, box_pub),
-        Payload::Remove { .. } | Payload::Owner { .. } | Payload::RecoverComplete { .. } => true,
+        Payload::Remove { .. }
+        | Payload::Owner { .. }
+        | Payload::RecoverCancel { .. }
+        | Payload::RecoverComplete { .. } => true,
     }
 }
 

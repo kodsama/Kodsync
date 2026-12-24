@@ -205,7 +205,7 @@ pub async fn create_feed_pool(
     // owner's chain admits becomes a member.
     let pool = fetch_pool(&mut tx, &body.pool_id).await?;
     for raw in &entries {
-        crate::routes::files::apply_entry(&mut tx, &pool, raw, None).await?;
+        crate::routes::files::apply_entry(&mut tx, &pool, raw, None, state.now_ms(), false).await?;
     }
     let member: Option<(Vec<u8>, Vec<u8>, String)> = sqlx::query_as(
         "SELECT sign_pub, box_pub, status FROM devices WHERE pool_id = $1 AND id = $2",
