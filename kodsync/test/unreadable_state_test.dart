@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -95,6 +96,22 @@ void main() {
     },
   );
 
+  test('a reset waits for a pool write in flight, which cannot then restore '
+      'the pool', () async {
+    final store = _HeldWrites();
+    final a = await TestDevice.create(env, 'A', secrets: store);
+    store.hold();
+    final created = a.sync.createPool();
+    await store.entered;
+    final reset = a.sync.resetDevice();
+    store.release();
+    await created;
+    await reset;
+
+    await a.sync.open();
+    expect(a.sync.pool, isNull);
+  });
+
   test('a reset cut short keeps the identity and the pool together', () async {
     final store = _FailingDelete('kodsync.notes.pool');
     final a = await TestDevice.create(env, 'A', secrets: store);
@@ -111,6 +128,32 @@ void main() {
     expect(again.sync.device.id, id);
     expect(again.sync.pool?.poolId, poolId);
   });
+}
+
+/// A secret store whose writes wait once [hold] is called, as a slow disk
+/// does. [entered] completes when the first held write arrives.
+class _HeldWrites extends MemorySecretStore {
+  Completer<void>? _gate;
+  final Completer<void> _arrived = Completer<void>();
+
+  Future<void> get entered => _arrived.future;
+
+  void hold() => _gate = Completer<void>();
+
+  void release() {
+    _gate?.complete();
+    _gate = null;
+  }
+
+  @override
+  Future<void> write(String key, Uint8List value) async {
+    final gate = _gate;
+    if (gate != null && key.startsWith('kodsync.notes.pool')) {
+      if (!_arrived.isCompleted) _arrived.complete();
+      await gate.future;
+    }
+    return super.write(key, value);
+  }
 }
 
 /// A secret store whose delete of one key fails, as storage that errors part

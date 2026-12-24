@@ -14,6 +14,7 @@ import 'package:test/test.dart';
 
 import 'support/admit.dart';
 import 'support/folder_group.dart';
+import 'support/memory_feed_archive.dart';
 import 'support/webdav_fake.dart';
 
 /// A shared folder whose provider can go offline, as a network share does.
@@ -49,6 +50,18 @@ class _Share extends MemoryFolderStore {
   }
 }
 
+/// A device replica whose feed writes fail while [crash] is set, as a disk
+/// that fills up would.
+class _FailingReplica extends MemoryFolderStore {
+  bool crash = false;
+
+  @override
+  Future<bool> writeOnce(String path, Uint8List bytes) async {
+    if (crash && path.contains('feeds/')) throw StateError('replica full');
+    return super.writeOnce(path, bytes);
+  }
+}
+
 void main() {
   group('a pool with more than one route', () {
     test('a route added later gets every file, and a device that reaches '
@@ -80,6 +93,36 @@ void main() {
       await late.sync(ad);
       expect(ad.text('notes', 'n1'), 'before');
       expect(late.pool!.routes, hasLength(2));
+    });
+
+    test('a route change whose record fails to write keeps the owner on its '
+        'routes', () async {
+      final first = _Share();
+      final second = _Share();
+      final replica = _FailingReplica();
+      final owner = folderDevice(
+        'owner',
+        1,
+        deviceFolder: FolderMode(store: replica, archive: MemoryFeedArchive()),
+      );
+      await owner.open();
+      await owner.createPool(
+        routes: [PoolRoute.folder(folderDescriptor(first))],
+      );
+      replica.crash = true;
+      await expectLater(
+        owner.addRoute(PoolRoute.folder(folderDescriptor(second))),
+        throwsA(isA<StateError>()),
+      );
+      replica.crash = false;
+      expect(owner.pool!.routes, hasLength(1));
+
+      // The next sync reaches only the route the pool kept: the one that
+      // failed was not written to.
+      final ad = MemoryAdapter()..put('notes', 'n', 'x', modifiedMs: 1);
+      await owner.sync(ad);
+      expect(await second.list('feeds/${owner.device.id}'), isEmpty);
+      expect(await first.list('feeds/${owner.device.id}'), isNotEmpty);
     });
 
     test('a member learns a route another added at its next sync', () async {
