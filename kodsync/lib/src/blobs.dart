@@ -52,11 +52,11 @@ class BlobRef {
   }
 
   factory BlobRef.fromJson(Json j) => BlobRef(
-    id: j['id']! as String,
-    key: _canonicalRef(j['key']! as String),
-    length: j['length']! as int,
-    chunks: j['chunks']! as int,
-    sha512: _canonicalRef(j['sha512']! as String),
+    id: _field<String>(j, 'id'),
+    key: _canonicalRef(_field<String>(j, 'key')),
+    length: _field<int>(j, 'length'),
+    chunks: _field<int>(j, 'chunks'),
+    sha512: _canonicalRef(_field<String>(j, 'sha512')),
   );
 
   /// The random 16 bytes, base64url.
@@ -85,6 +85,14 @@ Uint8List _canonicalRef(String text) {
   } on FormatException {
     throw const IntegrityException('malformed blob reference');
   }
+}
+
+/// A field of a blob reference's JSON, which a sealed record may carry in any
+/// shape. A wrong type is a malformed reference, not a type error.
+T _field<T>(Json j, String name) {
+  final v = j[name];
+  if (v is T) return v;
+  throw const IntegrityException('malformed blob reference');
 }
 
 /// Chunks a [length]-byte file needs. An empty file needs one.

@@ -281,6 +281,30 @@ void main() {
       );
     });
 
+    test('a field of the wrong JSON type is refused as malformed, not as a '
+        'type error', () {
+      expect(
+        () => BlobRef.fromJson({
+          'id': 1,
+          'key': b64u(Uint8List(32)),
+          'length': 0,
+          'chunks': 1,
+          'sha512': b64u(Uint8List(64)),
+        }),
+        throwsA(isA<IntegrityException>()),
+      );
+      expect(
+        () => BlobRef.fromJson({
+          'id': 'A' * 22,
+          'key': b64u(Uint8List(32)),
+          'length': '0',
+          'chunks': 1,
+          'sha512': b64u(Uint8List(64)),
+        }),
+        throwsA(isA<IntegrityException>()),
+      );
+    });
+
     test('a key with nonzero pad bits in JSON is refused as malformed', () {
       // 64 bytes need 86 characters; the last one carries four pad bits.
       expect(
