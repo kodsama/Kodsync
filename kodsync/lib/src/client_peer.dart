@@ -208,18 +208,17 @@ class _PeerOffer {
   final Completer<void> ended = Completer<void>();
 }
 
-/// Writes [bytes] at [path] once. Returns false when the same bytes were
-/// already there, and refuses other bytes at a pairing path.
-Future<bool> _putOnce(FolderStore store, String path, Uint8List bytes) async {
-  if (await store.writeOnce(path, bytes)) return true;
-  final held = await store.read(path);
-  if (held == null || !constantTimeEquals(held, bytes)) {
-    throw const KodsyncException(
-      'the folder holds other bytes at a pairing path',
+/// Writes [bytes] at [path] once, as [writeOnceOrSame] does. Other bytes there
+/// keep the generic refusal the pairing paths have always raised.
+Future<bool> _putOnce(FolderStore store, String path, Uint8List bytes) =>
+    writeOnceOrSame(
+      store,
+      path,
+      bytes,
+      otherBytes: const KodsyncException(
+        'the folder holds other bytes at a pairing path',
+      ),
     );
-  }
-  return false;
-}
 
 /// Whether the wrap at [path] is the requester's own, or a kit's: a joiner
 /// that recovered with the kit needs the kit's wrap of the first epoch.

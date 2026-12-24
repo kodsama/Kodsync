@@ -57,19 +57,22 @@ Future<Uint8List?> _readComplete(FolderStore folder, String path) async {
   return blob == null || blob.isEmpty ? null : blob;
 }
 
-/// Writes [bytes] at [path] once. A file already there with the same bytes is
-/// this device's own earlier write, whose result was lost; any other content
-/// means someone else wrote first, and [OfferTakenException] says so.
-Future<void> writeOnceOrSame(
+/// Writes [bytes] at [path] once. True when this call wrote them. A file
+/// already there with the same bytes is this device's own earlier write, whose
+/// result was lost, and gives false; any other content means someone else
+/// wrote first, and [otherBytes] is thrown.
+Future<bool> writeOnceOrSame(
   FolderStore folder,
   String path,
-  Uint8List bytes,
-) async {
-  if (await folder.writeOnce(path, bytes)) return;
+  Uint8List bytes, {
+  KodsyncException otherBytes = const OfferTakenException(),
+}) async {
+  if (await folder.writeOnce(path, bytes)) return true;
   final held = await folder.read(path);
   if (held == null || !constantTimeEquals(held, bytes)) {
-    throw const OfferTakenException();
+    throw otherBytes;
   }
+  return false;
 }
 
 /// New device: the member's welcome, or null while none is there.
