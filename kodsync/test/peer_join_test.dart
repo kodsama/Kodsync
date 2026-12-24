@@ -186,6 +186,27 @@ void main() {
       expect(await storeB.list(feeds), isEmpty);
     });
 
+    test('a welcome the new device dropped is recovered by a new offer from '
+        'that device', () async {
+      final b = await _peer(env, 'B');
+      final offer = await b.sync.openOffer(adapter: b.adapter);
+      final approval = await a.sync.approveOffer(
+        await a.sync.readOffer(offer.qrText),
+      );
+      await revealOffer(a.sync, approval, b.sync, offer);
+      // The session drops before the welcome arrives: the device is admitted
+      // in the chain but holds no keys, and its own join gives up.
+      await b.sync.cancelOffer(offer);
+      await a.sync.admitDevice(approval).then((_) {}, onError: (_) {});
+
+      await pairDevices(a, b);
+      expect(b.sync.pool!.poolId, a.sync.pool!.poolId);
+      final active = (await a.sync.status()).members.where(
+        (m) => m.status == 'active',
+      );
+      expect(active, hasLength(2));
+    });
+
     test('a peer offer no member reaches stops listening at its end', () async {
       // A clock that moves far ahead on every read puts the offer's end in
       // the past as soon as the device starts listening.

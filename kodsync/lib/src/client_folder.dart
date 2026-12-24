@@ -999,13 +999,17 @@ extension _FolderPools on Kodsync {
   Future<OfferApproval> _answerFolderOffer(OfferPreview preview) async {
     final p = _requirePool;
     final view = await _readFolderView(_requireFolder, p.keys.poolId);
+    // An active device with its own keys is welcomed again: it lost the keys a
+    // welcome sent it before they arrived. A device already in this pool is
+    // refused earlier, since its hello names the pool.
     final prior = view.chain.members[preview.hello.device.id];
     if (prior != null) {
       if (!preview.hello.device.sameKeys(prior.signPub, prior.boxPub)) {
         throw const ImpostorOfferException();
       }
-      if (prior.active) throw const AlreadyInPoolException();
-      throw const KodsyncException('this device was removed from the pool');
+      if (!prior.active) {
+        throw const KodsyncException('this device was removed from the pool');
+      }
     }
     // Kept on the preview: a retry after a failed write sends the same bytes.
     final answer = preview.answer ??= await sealAnswer(
@@ -1028,7 +1032,8 @@ extension _FolderPools on Kodsync {
   /// The welcome is written first, because it names the chain entry that
   /// admits the device; the admission follows in the same segment as the
   /// device's member record. A retry after a failed write completes the same
-  /// admission instead of sealing a second one.
+  /// admission instead of sealing a second one. A device the chain already
+  /// admits is welcomed again, naming the chain head, and nothing is appended.
   Future<void> _admitFolderDevice(OfferApproval approval) async {
     final preview = approval.preview;
     final p = _requirePool;
@@ -1053,7 +1058,12 @@ extension _FolderPools on Kodsync {
         keys: preview.keys,
         welcome: sealed.welcome,
       );
-      if (view.chain.hasEntry(sealed.seq, await sha512(sealed.entry))) return;
+      // A welcome that names an entry the chain already holds has nothing to
+      // append. The chain only grows, so that entry stays where it is.
+      final entry = sealed.entry;
+      if (entry == null || view.chain.hasEntry(sealed.seq, sealed.chainHash)) {
+        return;
+      }
       // Another entry took the seq the welcome names: this admission can no
       // longer land, and the welcome already written cannot be replaced.
       if (head.nextSeq != sealed.seq) {
@@ -1061,7 +1071,7 @@ extension _FolderPools on Kodsync {
           'Another change reached the pool first. Make a new offer on the new device.',
         );
       }
-      await _appendAdmission(p, hello, sealed.entry);
+      await _appendAdmission(p, hello, entry);
       return;
     }
     // The person may confirm after the offer ended, or after the new device
@@ -1078,8 +1088,28 @@ extension _FolderPools on Kodsync {
       if (!hello.device.sameKeys(prior.signPub, prior.boxPub)) {
         throw const ImpostorOfferException();
       }
-      if (prior.active) throw const AlreadyInPoolException();
-      throw const KodsyncException('this device was removed from the pool');
+      if (!prior.active) {
+        throw const KodsyncException('this device was removed from the pool');
+      }
+      final chainHash = view.chain.entryHashes[head.seq]!;
+      final blob = await _sealAdmissionWelcome(
+        preview,
+        view.chain,
+        head.seq,
+        chainHash,
+      );
+      approval.folderAdmission = (
+        seq: head.seq,
+        chainHash: chainHash,
+        entry: null,
+        welcome: blob,
+      );
+      await writeFolderWelcome(
+        folder: _offerFiles(preview.keys.offerId),
+        keys: preview.keys,
+        welcome: blob,
+      );
+      return;
     }
     final entry = await _entryAfter(
       head,
@@ -1091,6 +1121,36 @@ extension _FolderPools on Kodsync {
         boxPub: hello.device.boxPub,
       ),
     );
+    final chainHash = await sha512(entry);
+    final blob = await _sealAdmissionWelcome(
+      preview,
+      view.chain,
+      head.nextSeq,
+      chainHash,
+    );
+    approval.folderAdmission = (
+      seq: head.nextSeq,
+      chainHash: chainHash,
+      entry: entry,
+      welcome: blob,
+    );
+    await writeFolderWelcome(
+      folder: _offerFiles(preview.keys.offerId),
+      keys: preview.keys,
+      welcome: blob,
+    );
+    await _appendAdmission(p, hello, entry);
+  }
+
+  /// Member: the welcome for the offered device, sealed to its hello's
+  /// ephemeral key, naming the chain entry at [chainSeq] with [chainHash].
+  Future<Uint8List> _sealAdmissionWelcome(
+    OfferPreview preview,
+    ChainView chain,
+    int chainSeq,
+    Uint8List chainHash,
+  ) async {
+    final p = _requirePool;
     final welcome = Welcome(
       app: config.appId,
       server: originOf(p.server),
@@ -1098,32 +1158,25 @@ extension _FolderPools on Kodsync {
       protocol: p.protocol,
       keyword: p.keyword,
       currentEpoch: p.keys.currentEpoch,
-      epochs: await _epochKeys(p.keys, _folderChain(view.chain, p.keys.poolId)),
-      deviceId: hello.device.id,
+      epochs: await _epochKeys(p.keys, _folderChain(chain, p.keys.poolId)),
+      deviceId: preview.hello.device.id,
       invitedById: _dev.id,
       invitedByName: config.deviceName,
       invitedAtMs: _nowMs,
-      chainSeq: head.nextSeq,
-      chainHash: await sha512(entry),
+      chainSeq: chainSeq,
+      chainHash: chainHash,
       // A pool with peers alone sends no descriptor: the new device keeps the pool in its
       // own device folder.
       folder: p.folderDescriptor ?? const {},
       peer: p.peer,
       routes: p.routes,
     );
-    final blob = await sealWelcome(
+    return sealWelcome(
       keys: preview.keys,
       welcome: welcome,
-      newDeviceEphPub: hello.ephPub,
+      newDeviceEphPub: preview.hello.ephPub,
       random: _random,
     );
-    approval.folderAdmission = (seq: head.nextSeq, entry: entry, welcome: blob);
-    await writeFolderWelcome(
-      folder: _offerFiles(preview.keys.offerId),
-      keys: preview.keys,
-      welcome: blob,
-    );
-    await _appendAdmission(p, hello, entry);
   }
 
   /// Appends the add [entry] with the new device's member record, in one

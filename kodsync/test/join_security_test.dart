@@ -87,7 +87,7 @@ void main() {
       );
     });
 
-    test('sends nothing when the device joined through another member before '
+    test('welcomes again a device that joined through another member before '
         'the admission', () async {
       final g = await folderGroup(2);
       final joiner = folderDevice('joiner', 9, folder: g.folder);
@@ -110,15 +110,16 @@ void main() {
         adapter: MemoryAdapter(),
       );
 
-      await expectLater(
-        g.owner.admitDevice(slow),
-        throwsA(isA<AlreadyInPoolException>()),
-      );
+      // The device is already admitted, so the stale approval welcomes it again
+      // at the chain head: no second admission is appended.
+      final membersBefore = (await g.owner.status()).members.length;
+      await g.owner.admitDevice(slow);
+      expect((await g.owner.status()).members, hasLength(membersBefore));
       expect(
         g.folder.files.keys.where(
           (k) => k.endsWith('${first.offerId}.welcome'),
         ),
-        isEmpty,
+        isNotEmpty,
       );
     });
   });

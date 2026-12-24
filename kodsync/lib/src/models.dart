@@ -719,11 +719,13 @@ class OfferApproval {
   @internal
   final Uint8List answer;
 
-  /// A folder admission once sealed: the add entry and the welcome naming it,
-  /// kept so a retry writes the same bytes. Library internals; not part of the
-  /// contract.
+  /// A folder admission once sealed: the welcome, the chain entry it names and
+  /// that entry's hash. [entry] is null for a welcome that names an entry the
+  /// chain already holds. Kept so a retry writes the same bytes. Library
+  /// internals; not part of the contract.
   @internal
-  ({int seq, Uint8List entry, Uint8List welcome})? folderAdmission;
+  ({int seq, Uint8List chainHash, Uint8List? entry, Uint8List welcome})?
+  folderAdmission;
 }
 
 /// A place off the device where a pool's files live. A pool lists one or

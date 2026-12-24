@@ -182,30 +182,37 @@ void main() {
     );
   });
 
-  test(
-    'an active device re-offering is refused as already in the pool',
-    () async {
-      final member = await TestDevice.create(env, 'M');
-      final o = await member.sync.openOffer(adapter: member.adapter);
-      final p = await a.sync.readOffer(o.qrText);
-      final approval = await a.sync.approveOffer(p);
-      final (welcome, digits) = await admitOffer(
-        a.sync,
-        approval,
-        member.sync,
-        o,
-      );
-      await member.sync.acceptWelcome(
-        welcome!,
-        digits: digits,
-        adapter: member.adapter,
-      );
-      await expectLater(
-        a.sync.approveOffer(_with(p, Compatibility.ok)),
-        throwsA(isA<AlreadyInPoolException>()),
-      );
-    },
-  );
+  test('an active device that lost its keys is welcomed again, naming the '
+      'chain head, with no new admission', () async {
+    final member = await TestDevice.create(env, 'M');
+    final o = await member.sync.openOffer(adapter: member.adapter);
+    final p = await a.sync.readOffer(o.qrText);
+    final approval = await a.sync.approveOffer(p);
+    final (welcome, digits) = await admitOffer(
+      a.sync,
+      approval,
+      member.sync,
+      o,
+    );
+    await member.sync.acceptWelcome(
+      welcome!,
+      digits: digits,
+      adapter: member.adapter,
+    );
+    final again = await member.sync.openOffer(adapter: member.adapter);
+    final p2 = await a.sync.readOffer(again.qrText);
+    final approval2 = await a.sync.approveOffer(_with(p2, Compatibility.ok));
+    final (rewelcome, _) = await admitOffer(
+      a.sync,
+      approval2,
+      member.sync,
+      again,
+    );
+    expect(rewelcome, isNotNull);
+    expect(rewelcome!.welcome.chainSeq, welcome.welcome.chainSeq);
+    expect(rewelcome.welcome.chainHash, welcome.welcome.chainHash);
+    expect((await a.sync.status()).members, hasLength(2));
+  });
 
   group('readOffer', () {
     test('a hello sealed for another offer is an invalid code', () async {
