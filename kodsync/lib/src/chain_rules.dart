@@ -218,18 +218,7 @@ Future<String?> _refuseRule({
       }
       return null;
     case ChainKind.remove:
-      final id = body.deviceId!;
-      if (!facts.isActive(id)) return 'the device is not an active member';
-      if (entry.actor != facts.owner && entry.actor != id) {
-        return 'only the owner removes a device';
-      }
-      // The owner's own leave would strand the pool: nobody left could delete
-      // it, replace the kit or remove a device.
-      final others = facts.activeDeviceIds.any((d) => d != id);
-      if (id == facts.owner && others) {
-        return 'the owner must transfer ownership before leaving';
-      }
-      return null;
+      return _refuseRemove(entry, body.deviceId!, facts);
     case ChainKind.rotate:
       if (body.epoch! != facts.currentEpoch + 1) {
         return 'the rotation is not for the next epoch';
@@ -295,6 +284,22 @@ Future<String?> _refuseRule({
       }
       return null;
   }
+}
+
+/// Why removing [id] by [entry] is refused, or null. The owner removes anyone;
+/// any other device removes only itself.
+String? _refuseRemove(ChainEntry entry, String id, ChainFacts facts) {
+  if (!facts.isActive(id)) return 'the device is not an active member';
+  if (entry.actor != facts.owner && entry.actor != id) {
+    return 'only the owner removes a device';
+  }
+  // The owner's own leave would strand the pool: nobody left could delete
+  // it, replace the kit or remove a device.
+  final others = facts.activeDeviceIds.any((d) => d != id);
+  if (id == facts.owner && others) {
+    return 'the owner must transfer ownership before leaving';
+  }
+  return null;
 }
 
 /// Why rekey [entry] is refused, or null. The device names itself: the entry's

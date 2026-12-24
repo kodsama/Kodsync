@@ -1051,28 +1051,8 @@ extension _FolderPools on Kodsync {
     if (head == null) {
       throw const IntegrityException('the pool has no genesis entry');
     }
-    final sealed = approval.folderAdmission;
-    if (sealed != null) {
-      await writeFolderWelcome(
-        folder: _offerFiles(preview.keys.offerId),
-        keys: preview.keys,
-        welcome: sealed.welcome,
-      );
-      // A welcome that names an entry the chain already holds has nothing to
-      // append. The chain only grows, so that entry stays where it is.
-      final entry = sealed.entry;
-      if (entry == null || view.chain.hasEntry(sealed.seq, sealed.chainHash)) {
-        return;
-      }
-      // Another entry took the seq the welcome names: this admission can no
-      // longer land, and the welcome already written cannot be replaced.
-      if (head.nextSeq != sealed.seq) {
-        throw const KodsyncException(
-          'Another change reached the pool first. Make a new offer on the new device.',
-        );
-      }
-      await _appendAdmission(p, hello, entry);
-      return;
+    if (approval.folderAdmission != null) {
+      return _resumeAdmission(approval, view.chain, head);
     }
     // The person may confirm after the offer ended, or after the new device
     // gave up and removed its offer: admitting then would make a member that
@@ -1144,6 +1124,34 @@ extension _FolderPools on Kodsync {
       welcome: blob,
     );
     await _appendAdmission(p, hello, entry);
+  }
+
+  /// A retried admission: the welcome sealed on the first try is written
+  /// again, and its entry is appended if it has not landed yet.
+  Future<void> _resumeAdmission(
+    OfferApproval approval,
+    ChainView chain,
+    ChainHead head,
+  ) async {
+    final sealed = approval.folderAdmission!;
+    final preview = approval.preview;
+    await writeFolderWelcome(
+      folder: _offerFiles(preview.keys.offerId),
+      keys: preview.keys,
+      welcome: sealed.welcome,
+    );
+    // A welcome that names an entry the chain already holds has nothing to
+    // append. The chain only grows, so that entry stays where it is.
+    final entry = sealed.entry;
+    if (entry == null || chain.hasEntry(sealed.seq, sealed.chainHash)) return;
+    // Another entry took the seq the welcome names: this admission can no
+    // longer land, and the welcome already written cannot be replaced.
+    if (head.nextSeq != sealed.seq) {
+      throw const KodsyncException(
+        'Another change reached the pool first. Make a new offer on the new device.',
+      );
+    }
+    await _appendAdmission(_requirePool, preview.hello, entry);
   }
 
   /// Member: the welcome for the offered device, sealed to [recipientPub], the
