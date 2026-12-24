@@ -112,6 +112,35 @@ void main() {
     }, skip: openSslSkip);
   });
 
+  group('a record that fails after the handshake', () {
+    test('is an integrity failure, not a route that merely dropped', () async {
+      final server = TlsIdentity.fromSeed(seedOf(93), commonName: 'localhost');
+      addTearDown(server.close);
+      final (clientTcp, serverTcp) = await tcpPair();
+      final accepting = TlsSession.accept(
+        serverTcp,
+        identity: server,
+        timeout: const Duration(seconds: 10),
+      );
+      final client = await TlsSession.connectChain(
+        clientTcp,
+        hostname: 'localhost',
+        anchorsPem: [certificatePemOf(server)],
+        timeout: const Duration(seconds: 10),
+      );
+      await accepting;
+      // An application data record whose body was never sealed under the
+      // session keys, so its AEAD check fails.
+      await serverTcp.write(
+        Uint8List.fromList([0x17, 0x03, 0x03, 0x00, 0x05, 1, 2, 3, 4, 5]),
+      );
+      await expectLater(
+        client.read(1, const Duration(seconds: 10)),
+        throwsA(isA<TlsIntegrityFailure>()),
+      );
+    }, skip: openSslSkip);
+  });
+
   group('an outbound handshake that trickles bytes', () {
     test(
       'is cut at the handshake budget, not left to the per-read '

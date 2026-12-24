@@ -39,6 +39,7 @@ const int _ctrlGetPeerSignatureName = 141;
 const int _tls13Version = 0x0304;
 const int _verifyPeer = 0x01;
 const int _verifyFailIfNoPeerCert = 0x02;
+const int _sslErrorSsl = 1;
 const int _sslErrorWantRead = 2;
 const int _sslErrorZeroReturn = 6;
 
@@ -312,6 +313,10 @@ final class TlsSession implements PeerChannel {
           return (data: null, closed: false);
         case _sslErrorZeroReturn:
           return (data: null, closed: true);
+        // A record that fails its AEAD check or its format after the handshake:
+        // the peer, not the route, is at fault.
+        case _sslErrorSsl:
+          throw TlsIntegrityFailure('TLS record failed: ${_lib.drainErrors()}');
         default:
           throw TlsFailure('TLS read failed: ${_lib.drainErrors()}');
       }
