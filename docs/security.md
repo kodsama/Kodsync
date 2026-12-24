@@ -495,6 +495,11 @@ an `http` origin.
   replace a newer one when both sides hold a change. A remote record at a newer rev with no local
   change is passed to `applyRemote` as it arrives. So a route that replays an older valid copy at a
   higher rev gets it applied, unless the app's `applyRemote` checks `modifiedMs` itself.
+- **Inbound peer slots**: a peer server holds at most eight inbound connections, each from its
+  handshake to the end of its exchange. Until its TLS handshake completes, one source address may hold
+  at most two of them, so a LAN host that opens sockets and sends nothing cannot take every slot and
+  starve the members' dials. A source that completes its handshake is not counted again. A relayed
+  connection has no source address and is not counted this way.
 - **Metadata**: file counts, padded sizes (the bucket: a coarse length class, never the exact length),
   write timing, device count, platforms, app and library versions.
 - **Blob metadata**: a server route sees each blob's random id, its chunk count, the times chunks are

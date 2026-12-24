@@ -89,6 +89,7 @@ final membership = await sync.joinPool(
   // Show the digits and return whether the person says the other device shows the same.
   confirmDigits: (digits) => askDigitsMatch(digits),
 );
+if (membership == null) return; // refused, expired or cancelled: nothing joined
 ```
 
 The new device does not choose a route. Its offer goes out on every route it has: the server, the folders it joined, and its own network addresses. A peers route on the same network adds it even with the server down.

@@ -741,6 +741,7 @@ A route that is down then gets the removal from a member that reaches it, since 
 The same `Kodsync` API covers every route: `createPool(routes: ...)`, offers, recovery and `sync`. `createPool()`
 makes a pool on the app's server. The app picks the routes it offers when it makes a pool. A joining device
 follows the routes the pool has.
+A `createPool` that fails before its first segment lands leaves no pool on this device: calling it again makes a new one.
 
 Large files: a file becomes sealed 4 MiB chunks plus a reference record, on every route (see
 [Blobs](protocol.md#blobs-files-too-large-for-a-record) and Blobs per route).

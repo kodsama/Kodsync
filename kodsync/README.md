@@ -14,7 +14,7 @@ dependencies:
     git:
       url: https://github.com/kodsama/Kodsync.git
       path: kodsync
-      ref: v1.2.0
+      ref: v1.4.0
 ```
 
 ## Quick start
