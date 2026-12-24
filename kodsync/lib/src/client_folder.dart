@@ -215,6 +215,7 @@ extension _FolderPools on Kodsync {
     bool folderArchive = false,
     Map<PoolRoute, PoolRoute> standIns = const {},
     SignKey? kit,
+    bool probe = false,
   }) async {
     final device = _deviceFolder ?? (throw const FolderRequiredException());
     final replica = scoped
@@ -260,7 +261,7 @@ extension _FolderPools on Kodsync {
     }
     return FolderMode(
       store: PoolStore(replica.store, opened, unopened: unopened),
-      archive: archive,
+      archive: probe ? _ProbeArchive(archive) : archive,
       limits: replica.limits,
     );
   }
@@ -1378,14 +1379,17 @@ extension _FolderPools on Kodsync {
   /// there a failure leaves the join partly done, and [acceptWelcome] refuses
   /// the welcome again.
   Future<void> _acceptFolderWelcome(
-    IncomingWelcome incoming,
-    FolderMode folder, {
+    IncomingWelcome incoming, {
     required SyncAdapter adapter,
     bool deleteOldPoolIfLast = false,
   }) async {
     final w = incoming.welcome;
-    final view = await _admittedView(folder, w, incoming.invitedBySignPub);
+    final probe = await incoming.open!(probe: true);
+    final view = await _admittedView(probe, w, incoming.invitedBySignPub);
     final keys = await _welcomeKeys(w, view);
+    // Opening the folder for real moves the offer's files, so it waits for the
+    // checks above.
+    final folder = await incoming.open!();
     _welcomeSpent[incoming] = true;
     final replaced = _pool;
     if (replaced != null) {
@@ -3180,3 +3184,22 @@ Set<int> _chunkIndices(List<String> names) => {
   for (final n in names)
     if (_chunkName.firstMatch(n) case final m?) int.parse(m.group(1)!),
 };
+
+/// A feed archive that answers reads from [_inner] and keeps nothing. A welcome
+/// is read through it before its inviter key is checked, so a refused welcome
+/// leaves the device's archive as it was.
+class _ProbeArchive implements FeedArchive {
+  _ProbeArchive(this._inner);
+
+  final FeedArchive _inner;
+
+  @override
+  Future<int?> highestSeq(String deviceId) => _inner.highestSeq(deviceId);
+
+  @override
+  Future<Uint8List?> segment(String deviceId, int seq) =>
+      _inner.segment(deviceId, seq);
+
+  @override
+  Future<void> store(String deviceId, int seq, Uint8List raw) async {}
+}

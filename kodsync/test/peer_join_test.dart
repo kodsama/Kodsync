@@ -230,6 +230,37 @@ void main() {
       expect(active, hasLength(2));
     });
 
+    test('a welcome whose inviter key the chain does not list writes nothing '
+        'into the device folder', () async {
+      final storeB = _store();
+      final b = await _peer(env, 'B', store: storeB);
+      final offer = await b.sync.openOffer(adapter: b.adapter);
+      final approval = await a.sync.approveOffer(
+        await a.sync.readOffer(offer.qrText),
+      );
+      final (welcome, _) = await admitOffer(a.sync, approval, b.sync, offer);
+      final incoming = welcome!;
+      await expectLater(
+        b.sync.acceptWelcome(
+          IncomingWelcome(
+            welcome: incoming.welcome,
+            replacesPoolKeyword: incoming.replacesPoolKeyword,
+            compatibility: incoming.compatibility,
+            digits: incoming.digits,
+            invitedBySignPub: Uint8List(incoming.invitedBySignPub.length),
+            open: incoming.open,
+            routes: incoming.routes,
+            standIns: incoming.standIns,
+          ),
+          digits: incoming.digits,
+          adapter: b.adapter,
+        ),
+        throwsA(isA<IntegrityException>()),
+      );
+      expect(await storeB.list('pools'), isEmpty);
+      expect(b.sync.pool, isNull);
+    });
+
     test('a hello that copies a member\'s keys gets a re-welcome only that '
         'member\'s box key opens', () async {
       final b = await _peer(env, 'B');

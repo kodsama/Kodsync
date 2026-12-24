@@ -23,6 +23,7 @@ import 'envelope.dart';
 import 'errors.dart';
 import 'events.dart';
 import 'feed.dart';
+import 'feed_archive.dart';
 import 'feed_epochs.dart';
 import 'feed_state.dart';
 import 'feed_writer.dart';
@@ -2091,14 +2092,30 @@ class Kodsync {
     final standIns = route is FolderRoute
         ? _standIns(routes, route.descriptor)
         : const <PoolRoute, PoolRoute>{};
-    Future<FolderMode> open() async {
+    // A probe reads the pool's files for the inviter key check and writes
+    // nothing. Only an open that passes the check moves the offer's files.
+    Future<FolderMode> open({bool probe = false}) async {
+      final mailbox = route is PeerRoute && welcome.peer ? route.mailbox : null;
+      if (probe && mailbox != null) {
+        // The offer's feed files are read where they arrived. The device's
+        // replica stays as it was, and it reads as a pool with no clock.
+        final device = _deviceFolder ?? (throw const FolderRequiredException());
+        return FolderMode(
+          store: PoolStore(mailbox, const []),
+          archive: _ProbeArchive(
+            scopeToPool(device, welcome.poolId, replica: true).archive,
+          ),
+          limits: device.limits,
+        );
+      }
       final folder = await _poolFolder(
         welcome.poolId,
         routes,
         standIns: standIns,
+        probe: probe,
       );
-      if (route is PeerRoute && welcome.peer) {
-        await _movePeerOfferFiles(offer.offerId, route.mailbox, folder.store);
+      if (mailbox != null) {
+        await _movePeerOfferFiles(offer.offerId, mailbox, folder.store);
       }
       return folder;
     }
@@ -2199,7 +2216,6 @@ class Kodsync {
     }
     return _acceptFolderWelcome(
       welcome,
-      await welcome.open!(),
       adapter: adapter,
       deleteOldPoolIfLast: deleteOldPoolIfLast,
     );

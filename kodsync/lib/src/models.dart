@@ -259,10 +259,11 @@ class IncomingWelcome {
 
   /// Opens the pool's folder as this device reaches it. Nothing is opened
   /// before the person confirmed the digits: a welcome from someone who only
-  /// saw the QR code names routes this device must not contact. Library
-  /// internals; not part of the contract.
+  /// saw the QR code names routes this device must not contact. A [probe]
+  /// reads the folder without keeping anything, for the checks that come
+  /// before the join writes. Library internals; not part of the contract.
   @internal
-  final Future<FolderMode> Function()? open;
+  final Future<FolderMode> Function({bool probe})? open;
 
   /// Where the pool's files live off the device, as the welcome lists them.
   final List<PoolRoute> routes;
