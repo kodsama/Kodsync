@@ -664,6 +664,15 @@ pub(crate) async fn apply_entry(
                 )
                 .await?;
                 spend_kit(conn, &pool.id).await?;
+                // The chain makes the recovered device the owner, since the
+                // lost one may have been; the server follows, or it would
+                // refuse that owner's kit, owner and delete-pool entries.
+                sqlx::query("UPDATE pools SET owner_id = $1, owner_seq = $2 WHERE id = $3")
+                    .bind(&open.device_id)
+                    .bind(seq)
+                    .bind(&pool.id)
+                    .execute(&mut *conn)
+                    .await?;
             }
         }
         Payload::Remove { device_id } => {

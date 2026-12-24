@@ -614,6 +614,13 @@ async fn a_recovery_completes_only_once_the_wait_has_passed_on_the_store_clock()
         .await
         .expect(201);
     h.sign_in(&pool.id, &lost).await.expect(200);
+    // The recovered device is the owner now, as the chain says: only the
+    // owner deletes the pool, and the old owner no longer can.
+    let token = h.token(&pool.id, &lost).await;
+    h.delete_pool(&pool.id, &pool.token, &pool.owner)
+        .await
+        .expect_error(403, "not_permitted");
+    h.delete_pool(&pool.id, &token, &lost).await.expect(204);
 }
 
 #[tokio::test]
