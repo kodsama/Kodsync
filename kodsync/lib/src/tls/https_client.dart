@@ -22,8 +22,9 @@ const int kMaxTrailerLines = 32;
 /// Largest response body accepted unless a caller sets its own cap.
 const int kDefaultMaxHttpBodyBytes = 16 * 1024 * 1024;
 
-/// Most time one request and its answer take in all, counted from the dial. A
-/// peer that trickles bytes inside each read's timeout is cut off here.
+/// Most time one request and its answer take in all, counted from the end of
+/// the TLS handshake. A peer that trickles bytes inside each read's timeout is
+/// cut off here.
 const Duration kHttpExchangeMax = Duration(minutes: 5);
 
 /// Most time a server-sent event stream stays open. The client reconnects after
@@ -73,8 +74,9 @@ final class ProfileHttpClient extends http.BaseClient {
     final body = await _collect(request.finalize());
     // Built before the dial, so a refused header costs no connection.
     final wire = _requestBytes(request, uri, body);
-    // The dial and the handshake share one budget of [timeout]. Its reset then
-    // covers the request, the answer and, for a live stream, the stream.
+    // The dial bounds itself by [timeout]. The handshake gets [timeout] from the
+    // open socket; the reset after it covers the request, the answer and, for a
+    // live stream, the stream.
     final link = DeadlineChannel(
       await _dial(uri, sourcePort: sourcePort, timeout: timeout),
       timeout,
@@ -127,10 +129,9 @@ final class ProfileHttpClient extends http.BaseClient {
 
   Uint8List _requestBytes(http.BaseRequest request, Uri uri, Uint8List body) {
     final target = uri.hasQuery ? '${uri.path}?${uri.query}' : uri.path;
-    final host = uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
     final head = StringBuffer(
       '${request.method} ${target.isEmpty ? '/' : target} HTTP/1.1\r\n'
-      'Host: $host\r\n'
+      'Host: ${hostHeader(uri)}\r\n'
       'Connection: close\r\n',
     );
     for (final entry in request.headers.entries) {
@@ -181,8 +182,9 @@ final class ProfileHttpClient extends http.BaseClient {
       } else if (length != null) {
         if (length > 0) yield await conn.read(length, idle);
       } else {
-        // A body that runs to close_notify. Plain http cannot tell a clean end
-        // from a cut connection, so it has no such body (checked in send).
+        // A body with no length and no chunks ends at the TLS close_notify, the
+        // only mark of a clean end. Plain http has no such mark, and _dial
+        // refuses it.
         final tls = conn as TlsSession;
         var total = 0;
         while (true) {
@@ -365,3 +367,11 @@ bool _bodiless(String method, HttpHead head) =>
     (head.status >= 100 && head.status < 200);
 
 bool _hasLineBreak(String s) => s.contains('\r') || s.contains('\n');
+
+/// The Host header for [uri]: its host, in brackets when it is an IPv6 literal,
+/// with its port when it names one. The brackets keep the address's colons
+/// apart from the port's (RFC 9110 section 7.2).
+String hostHeader(Uri uri) {
+  final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+  return uri.hasPort ? '$host:${uri.port}' : host;
+}

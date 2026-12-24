@@ -47,8 +47,7 @@ class ServerStore implements FolderStore {
       }
     } on SyncApiException catch (e) {
       if (e.code == 'device_removed') {
-        final removal = e.details['removal'];
-        throw RemovalClaim(removal is String ? unb64u(removal) : null);
+        throw RemovalClaim(_removalEntry(e.details['removal']));
       }
       if (const {400, 403, 409, 413}.contains(e.status)) rethrow;
       throw RouteUnavailableException(
@@ -56,17 +55,26 @@ class ServerStore implements FolderStore {
         code: e.code,
         cause: e,
       );
-    } on KodsyncException {
-      rethrow;
     } on Object catch (e) {
-      throw RouteUnavailableException('the server could not be reached: $e');
+      if (e is KodsyncException && !isRouteFailure(e)) rethrow;
+      throw RouteUnavailableException(
+        'the server could not be reached: $e',
+        cause: e,
+      );
     }
   }
 
   @override
-  Future<List<String>> list(String dir) => dir == 'offers'
-      ? Future.value(const [])
-      : _authed((t) => _api.listFiles(_poolId, dir, t));
+  Future<List<String>> list(String dir) async {
+    if (dir == 'offers') return const [];
+    final names = await _authed((t) => _api.listFiles(_poolId, dir, t));
+    if (names.length > kMaxListingEntries) {
+      throw FolderLimitException(
+        '$dir lists more than $kMaxListingEntries names',
+      );
+    }
+    return names.where(isSafeEntryName).toList();
+  }
 
   @override
   Future<Uint8List?> read(String path) async => _offer(path)
@@ -88,6 +96,18 @@ class ServerStore implements FolderStore {
   Future<int?> modifiedMs(String path) async => _offer(path)
       ? null
       : (await _authed((t) => _api.getFile(_poolId, path, t)))?.writtenMs;
+}
+
+/// The removal a server names, decoded. A malformed one proves nothing, as an
+/// absent one does, so the caller keeps the pool's keys for either. A decode
+/// error here would escape sync() as a raw FormatException instead.
+Uint8List? _removalEntry(Object? text) {
+  if (text is! String) return null;
+  try {
+    return unb64u(text);
+  } on FormatException {
+    return null;
+  }
 }
 
 /// A server says this device was removed from the pool. [entry] is the
@@ -133,10 +153,12 @@ class ServerMailbox implements FolderStore {
         code: e.code,
         cause: e,
       );
-    } on KodsyncException {
-      rethrow;
     } on Object catch (e) {
-      throw RouteUnavailableException('the server could not be reached: $e');
+      if (e is KodsyncException && !isRouteFailure(e)) rethrow;
+      throw RouteUnavailableException(
+        'the server could not be reached: $e',
+        cause: e,
+      );
     }
   }
 

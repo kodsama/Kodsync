@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'codec.dart';
 import 'config.dart';
 import 'errors.dart';
+import 'folder_store.dart' show kMaxFileBytes;
 import 'tls/https_client.dart';
 
 typedef Json = Map<String, Object?>;
@@ -69,13 +70,36 @@ T _answer<T>(String route, int status, T Function() read) {
 }
 
 /// Keeps a server-chosen string short and free of control characters, so it
-/// can reach a log or a screen without changing what it says.
+/// can reach a log or a screen without changing what it says. Bidi overrides
+/// and isolates go too: they reorder the text that follows them on a screen.
 String _boundedText(String text) {
-  final clean = text.replaceAll(RegExp(r'[\x00-\x1f\x7f]'), ' ');
-  return clean.length <= kMaxServerText
-      ? clean
-      : '${clean.substring(0, kMaxServerText)}...';
+  final clean = text.replaceAll(_unsafeText, ' ');
+  if (clean.length <= kMaxServerText) return clean;
+  var cut = kMaxServerText;
+  // A cut between the two halves of a surrogate pair would leave a lone half.
+  final last = clean.codeUnitAt(cut - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut--;
+  return '${clean.substring(0, cut)}...';
 }
+
+final RegExp _unsafeText = RegExp(
+  '[\\x00-\\x1f\\x7f-\\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]',
+);
+
+/// One path segment, percent-encoded so a `/` in it stays inside it. An empty,
+/// `.` or `..` segment is refused: a URL parser resolves the last two into
+/// another path, and the bearer token would go with the request.
+String _segment(String name) {
+  if (name.isEmpty || name == '.' || name == '..') {
+    throw KodsyncException('not a path segment: $name');
+  }
+  return Uri.encodeComponent(name);
+}
+
+/// [path] as its encoded segments, joined by `/`.
+String _filePath(String path) => path.split('/').map(_segment).join('/');
+
+final RegExp _writtenMsText = RegExp(r'^[0-9]+$');
 
 class DeviceIn {
   const DeviceIn({
@@ -223,8 +247,12 @@ class RecoveryAttempt {
   final DateTime completesAt;
 }
 
-/// One method per HTTP route of API v1. Throws [SyncApiException] for every
-/// non-2xx answer.
+/// One method per HTTP route of API v1. Throws [SyncApiException] for a non-2xx
+/// answer, and for an answer too large or of the wrong shape. A path segment
+/// that is empty, `.` or `..` throws [KodsyncException] before any request.
+/// A failure to reach the server throws the transport's own error (a socket,
+/// HTTP client, TLS or peer-session failure); the stores turn it into a
+/// [RouteUnavailableException].
 class SyncApi {
   SyncApi(this.server, {http.Client? client})
     : _http = client ?? ProfileHttpClient(),
@@ -492,7 +520,7 @@ class SyncApi {
   ) async {
     final r = await _send(
       'GET',
-      '/v1/pools/$poolId/files',
+      '/v1/pools/${_segment(poolId)}/files',
       token: token,
       query: {'dir': dir},
     );
@@ -511,14 +539,17 @@ class SyncApi {
   ) async {
     final response = await _exchange(
       'GET',
-      '/v1/pools/$poolId/files/$path',
+      '/v1/pools/${_segment(poolId)}/files/${_filePath(path)}',
       token: token,
+      maxBytes: kMaxFileBytes,
     );
     if (response.statusCode == 404) return null;
     _check(response);
-    final written = int.tryParse(
-      response.headers['x-kodsync-written-ms'] ?? '',
-    );
+    // Digits only: a sign would give a time the route never wrote.
+    final text = response.headers['x-kodsync-written-ms'];
+    final written = text != null && _writtenMsText.hasMatch(text)
+        ? int.tryParse(text)
+        : null;
     if (written == null) {
       throw const SyncApiException(
         200,
@@ -538,7 +569,7 @@ class SyncApi {
   ) async {
     final response = await _exchange(
       'PUT',
-      '/v1/pools/$poolId/files/$path',
+      '/v1/pools/${_segment(poolId)}/files/${_filePath(path)}',
       token: token,
       raw: bytes,
     );
@@ -549,7 +580,11 @@ class SyncApi {
 
   /// Removes a feed pool file, or a folder with everything in it.
   Future<void> deleteFile(String poolId, String path, String token) async {
-    await _send('DELETE', '/v1/pools/$poolId/files/$path', token: token);
+    await _send(
+      'DELETE',
+      '/v1/pools/${_segment(poolId)}/files/${_filePath(path)}',
+      token: token,
+    );
   }
 
   /// The sealed kit package under [kitId]. Throws [SyncApiException] with
@@ -566,7 +601,10 @@ class SyncApi {
   /// One sealed file of an offer: `hello`, `answer`, `reveal` or `welcome`,
   /// or null when the offer holds none (or is gone).
   Future<Uint8List?> getOfferFile(String offerId, String name) async {
-    final response = await _exchange('GET', '/v1/offers/$offerId/$name');
+    final response = await _exchange(
+      'GET',
+      '/v1/offers/${_segment(offerId)}/${_segment(name)}',
+    );
     if (response.statusCode == 404) return null;
     _check(response);
     return response.bodyBytes;
@@ -582,7 +620,7 @@ class SyncApi {
   }) async {
     final response = await _exchange(
       'PUT',
-      '/v1/offers/$offerId/$name',
+      '/v1/offers/${_segment(offerId)}/${_segment(name)}',
       token: owner,
       raw: bytes,
     );
@@ -593,6 +631,6 @@ class SyncApi {
 
   /// Removes an offer and its files.
   Future<void> deleteOffer(String offerId, String owner) async {
-    await _send('DELETE', '/v1/offers/$offerId', token: owner);
+    await _send('DELETE', '/v1/offers/${_segment(offerId)}', token: owner);
   }
 }

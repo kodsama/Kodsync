@@ -332,6 +332,38 @@ void main() {
         expect(isPunchTarget(host), isFalse, reason: host);
       }
     });
+
+    test('a NAT64 or IPv4-compatible address is judged as the IPv4 it '
+        'names', () {
+      expect(isPunchTarget('64:ff9b::808:808'), isTrue);
+      expect(isPunchTarget('::808:808'), isTrue);
+      for (final host in [
+        '64:ff9b::a9fe:a9fe',
+        '64:ff9b::e000:1',
+        '64:ff9b::0.0.0.0',
+        '::a9fe:a9fe',
+        '::e000:1',
+        '::',
+      ]) {
+        expect(isPunchTarget(host), isFalse, reason: host);
+      }
+    });
+
+    test('a dial refuses a NAT64 or IPv4-compatible link-local address before '
+        'any packet', () async {
+      for (final host in ['64:ff9b::a9fe:a9fe', '::a9fe:a9fe']) {
+        await expectLater(
+          dialPeer(host, 9),
+          throwsA(
+            isA<PeerException>().having(
+              (e) => e.message,
+              'message',
+              'not a peer address: $host',
+            ),
+          ),
+        );
+      }
+    });
   });
 
   group('dialing peers', () {

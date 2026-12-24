@@ -1,9 +1,11 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:kodsync/src/errors.dart';
 import 'package:kodsync/src/folder_store.dart';
+import 'package:kodsync/src/tls/openssl.dart' show TlsFailure;
 import 'package:kodsync/src/webdav_store.dart';
 import 'package:test/test.dart';
 
@@ -12,6 +14,13 @@ import 'support/webdav_fake.dart';
 WebDavStore _store(http.Response Function(http.Request) answer) => WebDavStore(
   Uri.parse('https://dav.example.com/root'),
   client: MockClient((r) async => answer(r)),
+);
+
+http.Response _multistatus(List<String> hrefs) => http.Response(
+  '<?xml version="1.0"?><multistatus xmlns="DAV:">'
+  '${[for (final h in hrefs) '<response><href>$h</href></response>'].join()}'
+  '</multistatus>',
+  207,
 );
 
 Matcher _failedWith(String text) => throwsA(
@@ -138,6 +147,110 @@ void main() {
       ),
     );
     expect(await store.list('feeds'), ['ok']);
+  });
+
+  test('a relative href names a child of the collection it lists', () async {
+    final store = _store((_) => _multistatus(['ok']));
+    expect(await store.list('feeds'), ['ok']);
+  });
+
+  test(
+    'character references in an href decode once, numeric ones too',
+    () async {
+      final store = _store(
+        (_) =>
+            _multistatus(['/root/feeds/&#111;&#x6b;', '/root/feeds/x&amp;lt;']),
+      );
+      expect(await store.list('feeds'), ['ok', 'x&lt;']);
+    },
+  );
+
+  group('a route that cannot be reached', () {
+    for (final error in [
+      const PeerException('no address for dav.example.com'),
+      const TlsFailure('the handshake was refused'),
+      const SocketException('connection refused'),
+    ]) {
+      test('$error is a RouteUnavailableException for each call', () async {
+        final store = _store((_) => throw error);
+        await expectLater(
+          store.list('feeds'),
+          throwsA(
+            isA<RouteUnavailableException>().having(
+              (e) => e.cause,
+              'cause',
+              same(error),
+            ),
+          ),
+        );
+        await expectLater(
+          store.read('a.bin'),
+          throwsA(isA<RouteUnavailableException>()),
+        );
+        await expectLater(
+          store.writeOnce('a.bin', Uint8List(1)),
+          throwsA(isA<RouteUnavailableException>()),
+        );
+        await expectLater(
+          store.modifiedMs('a.bin'),
+          throwsA(isA<RouteUnavailableException>()),
+        );
+        await expectLater(
+          store.delete('a.bin'),
+          throwsA(isA<RouteUnavailableException>()),
+        );
+      });
+    }
+
+    test(
+      'a connection that drops while the body arrives is the same',
+      () async {
+        final store = WebDavStore(
+          Uri.parse('https://dav.example.com/root'),
+          client: MockClient.streaming(
+            (_, _) async => http.StreamedResponse(
+              Stream.error(const PeerException('connection reset')),
+              207,
+            ),
+          ),
+        );
+        await expectLater(
+          store.list('feeds'),
+          throwsA(isA<RouteUnavailableException>()),
+        );
+      },
+    );
+  });
+
+  group('getlastmodified', () {
+    Future<int?> modified(String date) => _store(
+      (_) => http.Response(
+        '<multistatus xmlns="DAV:"><getlastmodified>$date</getlastmodified>'
+        '</multistatus>',
+        207,
+      ),
+    ).modifiedMs('a.bin');
+
+    test('a date that exists is its time', () async {
+      expect(
+        await modified('Tue, 15 Nov 1994 08:12:31 GMT'),
+        DateTime.utc(1994, 11, 15, 8, 12, 31).millisecondsSinceEpoch,
+      );
+    });
+
+    for (final date in [
+      'Tue, 31 Feb 2020 08:12:31 GMT',
+      'Tue, 15 Nov 1994 24:00:00 GMT',
+      'Tue, 15 Nov 1994 08:12:60 GMT',
+      'Thu, 01 Jan 1960 00:00:00 GMT',
+    ]) {
+      test('$date is refused, not rolled over or made negative', () async {
+        await expectLater(
+          modified(date),
+          _failedWith('no getlastmodified for a.bin'),
+        );
+      });
+    }
   });
 }
 

@@ -215,5 +215,13 @@ void main() {
       expect(got.hello.device.id, _device);
       expect(got.hello.device.name, 'Pixel');
     });
+
+    test(
+      'an empty claim, a hello still being written, is no hello yet',
+      () async {
+        folder.files[helloPath(keys.offerId)] = Uint8List(0);
+        await expectLater(read(), throwsA(isA<OfferExpiredException>()));
+      },
+    );
   });
 }

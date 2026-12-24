@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -5,10 +6,18 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/api.dart';
+import 'package:kodsync/src/codec.dart' show b64u;
+import 'package:kodsync/src/folder_store.dart' show kMaxListingEntries;
 import 'package:kodsync/src/server_store.dart';
 import 'package:test/test.dart';
 
 final _server = Uri.parse('https://kodsync.test');
+
+http.Response _listing(List<String> names) => http.Response(
+  jsonEncode({'names': names}),
+  200,
+  headers: {'content-type': 'application/json'},
+);
 
 void main() {
   ServerStore store(
@@ -56,6 +65,121 @@ void main() {
     expect(await s.list('offers'), isEmpty);
     await s.delete('offers/abc.answer');
     expect(calls, 0);
+  });
+
+  group('a route that cannot be reached', () {
+    for (final error in [
+      const PeerException('no address for kodsync.test'),
+      const TlsFailure('the handshake was refused'),
+      const SocketException('connection refused'),
+    ]) {
+      test(
+        '$error leaves the route unavailable, with it as the cause',
+        () async {
+          final s = store((_) async => throw error);
+          await expectLater(
+            s.list('feeds'),
+            throwsA(
+              isA<RouteUnavailableException>().having(
+                (e) => e.cause,
+                'cause',
+                same(error),
+              ),
+            ),
+          );
+        },
+      );
+    }
+
+    test('a transport failure while signing in is the route\'s too', () async {
+      final s = store(
+        (_) async => http.Response('', 200),
+        session: () async =>
+            throw const PeerException('no address for kodsync.test'),
+      );
+      await expectLater(
+        s.list('feeds'),
+        throwsA(isA<RouteUnavailableException>()),
+      );
+    });
+
+    test('a transport failure of a mailbox file is the route\'s too', () async {
+      final mailbox = ServerMailbox(
+        SyncApi(
+          _server,
+          client: MockClient(
+            (_) async => throw const PeerException('no address'),
+          ),
+        ),
+      );
+      await expectLater(
+        mailbox.read('offers/abc.hello'),
+        throwsA(isA<RouteUnavailableException>()),
+      );
+    });
+  });
+
+  test('a refusal of one file stays a SyncApiException', () async {
+    final s = store(
+      (_) async => http.Response(
+        jsonEncode({
+          'error': {'code': 'not_permitted', 'message': 'not your feed'},
+        }),
+        403,
+      ),
+    );
+    await expectLater(
+      s.writeOnce('feeds/dev/0.seg', Uint8List(1)),
+      throwsA(
+        isA<SyncApiException>().having((e) => e.code, 'code', 'not_permitted'),
+      ),
+    );
+  });
+
+  test('a listing keeps only names a folder can hold', () async {
+    final s = store(
+      (_) async => _listing(['ok', '..', '.', 'a/b', 'bad\nname']),
+    );
+    expect(await s.list('feeds'), ['ok']);
+  });
+
+  test('a listing over the entry cap is refused', () async {
+    final names = [for (var i = 0; i <= kMaxListingEntries; i++) 'n$i'];
+    final s = store((_) async => _listing(names));
+    await expectLater(s.list('feeds'), throwsA(isA<FolderLimitException>()));
+  });
+
+  group('a device the server says was removed', () {
+    Future<http.Response> removed(Object? removal) async => http.Response(
+      jsonEncode({
+        'error': {
+          'code': 'device_removed',
+          'message': 'This device was removed.',
+          'removal': ?removal,
+        },
+      }),
+      410,
+    );
+
+    test('claims the removal it carries', () async {
+      final entry = Uint8List.fromList([1, 2, 3]);
+      final s = store((_) => removed(b64u(entry)));
+      await expectLater(
+        s.list('feeds'),
+        throwsA(isA<RemovalClaim>().having((e) => e.entry, 'entry', entry)),
+      );
+    });
+
+    for (final removal in ['not base64url!', 42, null]) {
+      test('a removal of $removal is claimed with no entry, and is never a '
+          'raw decode error', () async {
+        final s = store((_) => removed(removal));
+        await expectLater(
+          s.list('feeds'),
+          throwsA(isA<RemovalClaim>().having((e) => e.entry, 'entry', isNull)),
+        );
+      });
+    }
   });
 
   group('ServerMailbox', () {

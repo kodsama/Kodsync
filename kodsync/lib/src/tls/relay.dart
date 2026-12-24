@@ -15,10 +15,6 @@ const Duration kRelayPairWait = Duration(hours: 1);
 String _relayPath(Uint8List token, String role) =>
     '/v1/relay/${b64u(token)}?role=$role';
 
-/// `host[:port]`, as the Host header names the server.
-String _hostHeader(Uri server) =>
-    server.hasPort ? '${server.host}:${server.port}' : server.host;
-
 /// The relay's byte stream over TLS to [server]: the peer's own TLS session
 /// runs inside it, so the server forwards ciphertext only.
 Future<WebSocketChannel> _openRelay(
@@ -35,7 +31,7 @@ Future<WebSocketChannel> _openRelay(
   );
   return WebSocketChannel.connect(
     transport,
-    host: _hostHeader(server),
+    host: hostHeader(server),
     path: _relayPath(token, role),
     timeout: timeout,
   );

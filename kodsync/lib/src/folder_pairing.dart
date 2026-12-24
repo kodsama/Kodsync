@@ -101,7 +101,8 @@ Future<({Hello hello, Uint8List blob})> readFolderHello({
   required String app,
   required DateTime now,
 }) async {
-  final blob = await folder.read(helloPath(keys.offerId));
+  // An empty claim is a hello still being written: it is absent, not garbage.
+  final blob = await _readComplete(folder, helloPath(keys.offerId));
   if (blob == null) throw const OfferExpiredException();
   final Hello hello;
   try {

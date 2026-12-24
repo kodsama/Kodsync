@@ -14,6 +14,7 @@ import 'package:test/test.dart';
 
 import 'support/admit.dart';
 import 'support/folder_group.dart';
+import 'support/webdav_fake.dart';
 
 /// A shared folder whose provider can go offline, as a network share does.
 class _Share extends MemoryFolderStore {
@@ -117,6 +118,29 @@ void main() {
         (await second.list('feeds/$owner')).toSet(),
         reason: 'the route that was down holds what it missed',
       );
+    });
+
+    test('a server that refuses the connection is reported down, and the '
+        'sync goes on through the other route', () async {
+      final first = _Share();
+      final g = await folderGroup(2, folder: first);
+      final fake = await WebDavFake.start();
+      var stopped = false;
+      addTearDown(() async {
+        if (!stopped) await fake.close();
+      });
+      final dav = fake.store();
+      addTearDown(dav.close);
+      await g.owner.addRoute(PoolRoute.folder(folderDescriptor(dav)));
+      await g.syncAll();
+
+      stopped = true;
+      await fake.close();
+      g.ownerAdapter.put('notes', 'n1', 'refused', modifiedMs: 2);
+      final report = await g.owner.sync(g.ownerAdapter);
+      expect(report.routes.map((r) => r.error == null), [true, false]);
+      expect(report.routes.last.error, isA<RouteUnavailableException>());
+      expect(report.pushed, 1, reason: 'the reachable route took the change');
     });
 
     test('a leave with one route down holds on the other, and a member '

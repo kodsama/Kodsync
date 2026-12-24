@@ -74,7 +74,7 @@ class WebDavStore implements FolderStore {
       ..headers.addAll(headers)
       ..headers.addAll(extra);
     if (body != null) request.bodyBytes = body;
-    return _client.send(request);
+    return reachRoute('WebDAV', () => _client.send(request));
   }
 
   @override
@@ -108,7 +108,7 @@ class WebDavStore implements FolderStore {
     final names = <String>{};
     for (final m in _hrefPattern.allMatches(text)) {
       final href = _unescapeXml(m.group(1)!);
-      final name = _childNamed(href, own);
+      final name = _childNamed(href, target, own);
       if (name == null) {
         ignoredCount++;
         continue;
@@ -126,10 +126,9 @@ class WebDavStore implements FolderStore {
   /// The text of a PROPFIND answer. A server's bytes are not trusted to be
   /// UTF-8, so a bad answer is this package's error, not a decoder's.
   Future<String> _listingText(http.StreamedResponse response) async {
-    final bytes = await readCapped(
-      response.stream,
-      kMaxListingBytes,
-      'PROPFIND answer',
+    final bytes = await reachRoute(
+      'WebDAV',
+      () => readCapped(response.stream, kMaxListingBytes, 'PROPFIND answer'),
     );
     try {
       return utf8.decode(bytes);
@@ -139,12 +138,14 @@ class WebDavStore implements FolderStore {
   }
 
   /// The name an href gives directly under [own], or null when it names another
-  /// origin, another place, or no child at all. A server's listing is not
-  /// trusted to stay under the base; the caller checks the name itself.
-  String? _childNamed(String href, List<String> own) {
+  /// origin, another place, or no child at all. A relative href is resolved
+  /// against [requested], the URI the PROPFIND was sent to, as RFC 3986 resolves
+  /// any relative reference. A server's listing is not trusted to stay under
+  /// the base; the caller checks the name itself.
+  String? _childNamed(String href, Uri requested, List<String> own) {
     final Uri target;
     try {
-      target = base.resolveUri(Uri.parse(href));
+      target = requested.resolveUri(Uri.parse(href));
     } on FormatException {
       return null;
     }
@@ -179,7 +180,10 @@ class WebDavStore implements FolderStore {
       await _discard(response);
       throw _failed('GET', response.statusCode);
     }
-    return readCapped(response.stream, kMaxFileBytes, 'file $path');
+    return reachRoute(
+      'WebDAV',
+      () => readCapped(response.stream, kMaxFileBytes, 'file $path'),
+    );
   }
 
   /// Makes each collection above [path] that this store has not made yet.
@@ -304,12 +308,34 @@ final RegExp _hrefPattern = RegExp(
   r'<(?:[A-Za-z][\w.-]*:)?href>([^<]*)</(?:[A-Za-z][\w.-]*:)?href>',
 );
 
-String _unescapeXml(String s) => s
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&apos;', "'")
-    .replaceAll('&amp;', '&');
+/// Decodes the five named entities and numeric character references in one
+/// pass, so `&amp;lt;` reads as `&lt;` and is not decoded twice. A reference
+/// that names no character, such as a surrogate, is left as it was written.
+String _unescapeXml(String s) => s.replaceAllMapped(_xmlEntity, (m) {
+  final name = m[1]!;
+  if (name.startsWith('#x')) {
+    return _xmlChar(int.tryParse(name.substring(2), radix: 16), m[0]!);
+  }
+  if (name.startsWith('#')) {
+    return _xmlChar(int.tryParse(name.substring(1)), m[0]!);
+  }
+  return _namedEntities[name] ?? m[0]!;
+});
+
+final RegExp _xmlEntity = RegExp(r'&(#x[0-9a-fA-F]+|#[0-9]+|[a-z]+);');
+
+const Map<String, String> _namedEntities = {
+  'lt': '<',
+  'gt': '>',
+  'quot': '"',
+  'apos': "'",
+  'amp': '&',
+};
+
+String _xmlChar(int? code, String written) =>
+    code == null || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)
+    ? written
+    : String.fromCharCode(code);
 
 final RegExp _lastModifiedPattern = RegExp(
   r'<(?:[A-Za-z][\w.-]*:)?getlastmodified>([^<]*)</(?:[A-Za-z][\w.-]*:)?getlastmodified>',
@@ -331,7 +357,9 @@ const List<String> _monthNames = [
 ];
 
 /// An RFC 1123 date as WebDAV writes `getlastmodified`, for example
-/// `Tue, 15 Nov 1994 08:12:31 GMT`. Null for any other spelling.
+/// `Tue, 15 Nov 1994 08:12:31 GMT`, as milliseconds since the epoch. Null for
+/// any other spelling, for a date that does not exist, and for one before 1970:
+/// a route's clock is never a negative time.
 int? _httpDateMs(String text) {
   final m = RegExp(
     r'^\w{3}, (\d{2}) (\w{3}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$',
@@ -339,12 +367,22 @@ int? _httpDateMs(String text) {
   if (m == null) return null;
   final month = _monthNames.indexOf(m.group(2)!);
   if (month < 0) return null;
-  return DateTime.utc(
-    int.parse(m.group(3)!),
-    month + 1,
-    int.parse(m.group(1)!),
-    int.parse(m.group(4)!),
-    int.parse(m.group(5)!),
-    int.parse(m.group(6)!),
-  ).millisecondsSinceEpoch;
+  final year = int.parse(m.group(3)!);
+  final day = int.parse(m.group(1)!);
+  final hour = int.parse(m.group(4)!);
+  final minute = int.parse(m.group(5)!);
+  final second = int.parse(m.group(6)!);
+  final date = DateTime.utc(year, month + 1, day, hour, minute, second);
+  // DateTime.utc rolls 31 February into March and 24:00 into the next day; a
+  // field that does not come back as it went in was not a date.
+  if (date.year != year ||
+      date.month != month + 1 ||
+      date.day != day ||
+      date.hour != hour ||
+      date.minute != minute ||
+      date.second != second) {
+    return null;
+  }
+  final ms = date.millisecondsSinceEpoch;
+  return ms < 0 ? null : ms;
 }

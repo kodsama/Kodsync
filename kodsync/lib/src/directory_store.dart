@@ -94,8 +94,11 @@ class DirectoryStore implements FolderStore {
     }
     final tmp = File('${target.path}.${_random.nextInt(1 << 32)}.tmp');
     try {
-      await tmp.writeAsBytes(bytes, flush: true);
+      // Dart creates the file with the umask's default mode, so it is empty and
+      // made owner-only before the first byte lands in it.
+      await tmp.create(exclusive: true);
       _ownerOnly(tmp.path);
+      await tmp.writeAsBytes(bytes, flush: true);
       await tmp.rename(target.path);
     } catch (_) {
       // The claim is ours, so removing it cannot take another writer's file.

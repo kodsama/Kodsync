@@ -1,8 +1,13 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
+
+import 'package:http/http.dart' as http;
 
 import 'errors.dart';
 import 'feed.dart' show kFeedMaxBytes;
 import 'members.dart' show isValidDeviceId;
+import 'tls/openssl.dart' show TlsFailure;
 
 /// A folder the person controls, as the feeds see it: relative paths with `/`
 /// separators, files written once and never overwritten. A store makes no
@@ -123,11 +128,38 @@ class FolderLimitException extends KodsyncException {
 /// [code] and [cause] keep what the provider said: a server's `rate_limited`,
 /// `server_busy` or `quota_exceeded`, with its `SyncApiException` and so its
 /// `retryAfter` or `limit` details.
+///
+/// The library's own stores throw this for a failure to reach the route, as
+/// [reachRoute] and [isRouteFailure] describe.
 class RouteUnavailableException extends KodsyncException {
   const RouteUnavailableException(super.message, {super.code, this.cause});
 
   /// The provider's own error, when it gave one.
   final Object? cause;
+}
+
+/// Whether [e] is the route failing to answer, rather than a refusal of what it
+/// holds: a socket, HTTP client, TLS or peer-session failure, or a timeout. Such
+/// a failure arrives as several classes, so a store maps all of them to one
+/// [RouteUnavailableException].
+bool isRouteFailure(Object e) =>
+    e is SocketException ||
+    e is http.ClientException ||
+    e is TlsFailure ||
+    e is PeerException ||
+    e is TimeoutException;
+
+/// Runs [call], which reaches a route, and throws a failure to reach it as a
+/// [RouteUnavailableException] that keeps the failure as its cause. Any other
+/// error passes unchanged, so a refusal of one file or listing still refuses
+/// only that feed.
+Future<T> reachRoute<T>(String what, Future<T> Function() call) async {
+  try {
+    return await call();
+  } on Object catch (e) {
+    if (!isRouteFailure(e)) rethrow;
+    throw RouteUnavailableException('$what could not be reached: $e', cause: e);
+  }
 }
 
 /// Buffers [body], refusing before the first byte past [limit] is kept.

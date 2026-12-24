@@ -156,4 +156,28 @@ void main() {
       },
     );
   });
+
+  group('the Host header', () {
+    test('names a host by its name, with the port when one is given', () {
+      expect(
+        hostHeader(Uri.parse('https://sync.example.com')),
+        'sync.example.com',
+      );
+      expect(
+        hostHeader(Uri.parse('https://sync.example.com:8443/v1')),
+        'sync.example.com:8443',
+      );
+    });
+
+    test(
+      'brackets an IPv6 literal, so its colons stay apart from the port',
+      () {
+        expect(hostHeader(Uri.parse('https://[::1]')), '[::1]');
+        expect(
+          hostHeader(Uri.parse('https://[2001:db8::7]:8443')),
+          '[2001:db8::7]:8443',
+        );
+      },
+    );
+  });
 }

@@ -80,10 +80,12 @@ class PoolStore implements FolderStore {
       return await call(r.store);
     } on RouteUnavailableException catch (e, st) {
       return _down(r, e, st);
-    } on KodsyncException {
+    } on KodsyncException catch (e, st) {
       // A refusal of one file or listing goes to the engine, which refuses
-      // that feed alone, as with one folder.
-      rethrow;
+      // that feed alone, as with one folder. A transport failure that a store
+      // let through still means the route is down.
+      if (!isRouteFailure(e)) rethrow;
+      return _down(r, e, st);
     } on Object catch (e, st) {
       return _down(r, e, st);
     }
@@ -217,14 +219,14 @@ class PoolStore implements FolderStore {
           } on KodsyncException catch (e) {
             // A feed the route refuses to list is refused by the engine too;
             // the route's other feeds still catch up.
-            if (e is RouteUnavailableException) rethrow;
+            if (e is RouteUnavailableException || isRouteFailure(e)) rethrow;
           }
         }
         for (final root in const ['wraps', 'recover']) {
           try {
             await _copyTree(replica, s, root);
           } on KodsyncException catch (e) {
-            if (e is RouteUnavailableException) rethrow;
+            if (e is RouteUnavailableException || isRouteFailure(e)) rethrow;
           }
         }
       });

@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/api.dart';
+import 'package:kodsync/src/folder_store.dart' show kMaxFileBytes;
 import 'package:test/test.dart';
 
 final _server = Uri.parse('https://kodsync.test');
@@ -33,6 +34,71 @@ void main() {
       ),
     );
     expect(sent, kMaxAnswerBytes ~/ 1048576 + 1);
+  });
+
+  test('a server message keeps no bidi control or C1 character', () async {
+    final api = SyncApi(
+      _server,
+      client: MockClient(
+        (_) async => _json({
+          'error': {'code': 'x', 'message': 'a\u202eb\u0085c\u2066d'},
+        }, 500),
+      ),
+    );
+    await expectLater(
+      api.meta(),
+      throwsA(
+        isA<SyncApiException>().having((e) => e.message, 'message', 'a b c d'),
+      ),
+    );
+  });
+
+  test(
+    'a server message cut at the text cap leaves no lone surrogate',
+    () async {
+      final text = '${'a' * (kMaxServerText - 1)}\u{1F600}';
+      final api = SyncApi(
+        _server,
+        client: MockClient(
+          (_) async => _json({
+            'error': {'code': 'x', 'message': text},
+          }, 500),
+        ),
+      );
+      await expectLater(
+        api.meta(),
+        throwsA(
+          isA<SyncApiException>().having(
+            (e) => e.message,
+            'message',
+            '${'a' * (kMaxServerText - 1)}...',
+          ),
+        ),
+      );
+    },
+  );
+
+  test('a file over the 8 MiB file cap is refused while it arrives', () async {
+    final api = SyncApi(
+      _server,
+      client: MockClient(
+        (_) async => http.Response.bytes(
+          Uint8List(kMaxFileBytes + 1),
+          200,
+          headers: {'x-kodsync-written-ms': '1'},
+        ),
+      ),
+    );
+    await expectLater(
+      api.getFile('pool', 'feeds/dev/0.seg', 't'),
+      throwsA(
+        isA<SyncApiException>().having(
+          (e) => e.code,
+          'code',
+          'malformed_response',
+        ),
+      ),
+    );
   });
 
   test('a server error code and message are cut to the text cap', () async {

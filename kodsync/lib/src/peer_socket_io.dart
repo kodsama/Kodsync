@@ -27,7 +27,15 @@ class StreamPeerChannel implements PeerChannel {
   int _available = 0;
 
   @override
-  Future<void> write(Uint8List bytes) => _send(bytes);
+  Future<void> write(Uint8List bytes) async {
+    try {
+      await _send(bytes);
+    } on SocketException catch (e) {
+      throw _socketFailed(e);
+    } on OSError catch (e) {
+      throw _socketFailed(e);
+    }
+  }
 
   @override
   Future<Uint8List> read(int count, Duration timeout) async {
@@ -56,6 +64,10 @@ class StreamPeerChannel implements PeerChannel {
         more = await _chunks.moveNext().timeout(timeout);
       } on TimeoutException {
         throw const PeerException('peer timed out');
+      } on SocketException catch (e) {
+        throw _socketFailed(e);
+      } on OSError catch (e) {
+        throw _socketFailed(e);
       }
       if (!more) throw const PeerException('peer closed the connection');
       final current = _chunks.current;
@@ -72,9 +84,15 @@ class StreamPeerChannel implements PeerChannel {
   }
 }
 
-/// A [PeerChannel] over a connected socket. A close waits for queued bytes to
-/// leave, and a peer that stopped reading holds it forever; a close with a write
-/// still pending throws instead. Either way the socket is destroyed.
+/// A socket failure as a peer session sees it: a [PeerException], so the
+/// session closes and the caller meets one error type for a peer.
+PeerException _socketFailed(Object error) =>
+    PeerException('the socket failed: $error');
+
+/// A [PeerChannel] over a connected socket. A close waits up to [kCloseWait]
+/// for queued bytes to leave, since a peer that stopped reading would hold it
+/// forever. A close that waits too long, or fails, destroys the socket and
+/// throws nothing.
 StreamPeerChannel socketChannel(Socket socket) => StreamPeerChannel(
   input: socket,
   send: (bytes) async {
@@ -160,8 +178,9 @@ Future<PeerListener> listenPeer(String? host, int port) async {
     return PeerListener._(
       await ServerSocket.bind(InternetAddress.anyIPv6, port),
     );
-    // Unreachable: the bind fails only on a host with IPv6 disabled, and test
-    // hosts have it.
+    // The IPv6 bind fails when IPv6 is off here or the port is taken. The IPv4
+    // bind then runs, and for a taken port it fails the same way. No test
+    // reaches this: test hosts have IPv6 and bind a free port.
     // coverage:ignore-start
   } on SocketException {
     return PeerListener._(
@@ -206,8 +225,10 @@ Future<PeerChannel> dialPeerFrom(
 /// Whether a punch may target [host]: an IP address that routes to a peer.
 /// Unspecified, loopback, link-local and multicast addresses do not.
 bool isPunchTarget(String host) {
-  final address = _literal(host);
-  return address != null && !address.isLoopback && _routesToPeer(address);
+  final address = InternetAddress.tryParse(host);
+  if (address == null) return false;
+  final judged = _judged(address);
+  return !judged.isLoopback && _routesToPeer(judged);
 }
 
 /// The addresses to connect to for [host], refused when one names no peer
@@ -217,18 +238,17 @@ bool isPunchTarget(String host) {
 /// Loopback is not refused: it reaches only this device, and same-device peers
 /// depend on it.
 Future<List<InternetAddress>> _dialable(String host) async {
-  final literal = _literal(host);
+  final literal = InternetAddress.tryParse(host);
   final List<InternetAddress> found;
   try {
     found = literal != null ? [literal] : await InternetAddress.lookup(host);
   } on SocketException {
     throw PeerException('no address for $host');
   }
-  final mapped = [for (final a in found) _literal(a.address) ?? a];
-  if (mapped.isEmpty || !mapped.every(_routesToPeer)) {
+  if (found.isEmpty || !found.every((a) => _routesToPeer(_judged(a)))) {
     throw PeerException('not a peer address: $host');
   }
-  return mapped;
+  return [for (final a in found) _dialTarget(a)];
 }
 
 bool _routesToPeer(InternetAddress address) =>
@@ -236,19 +256,46 @@ bool _routesToPeer(InternetAddress address) =>
     !address.isMulticast &&
     address.rawAddress.any((b) => b != 0);
 
-/// The address [host] names, with an IPv4-mapped IPv6 form read as the IPv4
-/// address inside it. Null when [host] is not an IP literal.
-InternetAddress? _literal(String host) {
-  final address = InternetAddress.tryParse(host);
-  if (address == null || address.type != InternetAddressType.IPv6) {
+/// The address an IPv6 form that carries an IPv4 address is judged by: the
+/// IPv4 address inside it, so each refusal that applies to IPv4 applies to it
+/// too. Any other address is judged as it is.
+InternetAddress _judged(InternetAddress address) {
+  if (address.type != InternetAddressType.IPv6 || address.isLoopback) {
     return address;
   }
   final raw = address.rawAddress;
-  final mapped =
-      raw[10] == 0xff &&
-      raw[11] == 0xff &&
-      raw.sublist(0, 10).every((b) => b == 0);
-  return mapped
-      ? InternetAddress.fromRawAddress(Uint8List.sublistView(raw, 12))
+  return _isMapped(raw) || _isNat64(raw) || _isCompatible(raw)
+      ? _carried(raw)
       : address;
 }
+
+/// The address a connection is made to. An IPv4-mapped address is dialed as
+/// the IPv4 address it names. A NAT64 or IPv4-compatible address is dialed as
+/// written: a NAT64 network resolves names to those forms and has no IPv4 route.
+InternetAddress _dialTarget(InternetAddress address) =>
+    address.type == InternetAddressType.IPv6 && _isMapped(address.rawAddress)
+    ? _carried(address.rawAddress)
+    : address;
+
+/// IPv4-mapped, `::ffff:a.b.c.d`.
+bool _isMapped(Uint8List raw) =>
+    _zeros(raw, 0, 10) && raw[10] == 0xff && raw[11] == 0xff;
+
+/// NAT64, `64:ff9b::a.b.c.d`, from the well-known prefix `64:ff9b::/96`.
+bool _isNat64(Uint8List raw) =>
+    raw[0] == 0x00 &&
+    raw[1] == 0x64 &&
+    raw[2] == 0xff &&
+    raw[3] == 0x9b &&
+    _zeros(raw, 4, 12);
+
+/// IPv4-compatible, `::a.b.c.d`, the form RFC 4291 retired. Loopback `::1` is
+/// checked before this, since it reads as the compatible form of 0.0.0.1.
+bool _isCompatible(Uint8List raw) => _zeros(raw, 0, 12);
+
+bool _zeros(Uint8List raw, int from, int to) =>
+    raw.sublist(from, to).every((b) => b == 0);
+
+/// The IPv4 address in the last four bytes of [raw].
+InternetAddress _carried(Uint8List raw) =>
+    InternetAddress.fromRawAddress(Uint8List.sublistView(raw, 12));

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:kodsync/src/errors.dart';
@@ -40,4 +41,45 @@ void main() {
       await sender.close().timeout(const Duration(seconds: 10));
     },
   );
+
+  test(
+    'an IPv4-mapped IPv6 address is dialed as the IPv4 address it names',
+    () async {
+      final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(listener.close);
+      final accepted = listener.first.timeout(const Duration(seconds: 5));
+      final channel = await dialPeer('::ffff:127.0.0.1', listener.port);
+      addTearDown(channel.close);
+      expect((await accepted).remoteAddress.address, '127.0.0.1');
+    },
+  );
+
+  for (final error in [
+    const SocketException('connection reset'),
+    OSError('broken pipe'),
+  ]) {
+    test('a read whose socket fails with $error is a PeerException', () async {
+      final channel = StreamPeerChannel(
+        input: Stream.error(error),
+        send: (_) async {},
+        closeOutput: () async {},
+      );
+      await expectLater(
+        channel.read(1, const Duration(seconds: 5)),
+        throwsA(isA<PeerException>()),
+      );
+    });
+
+    test('a write whose socket fails with $error is a PeerException', () async {
+      final channel = StreamPeerChannel(
+        input: Stream.empty(),
+        send: (_) async => throw error,
+        closeOutput: () async {},
+      );
+      await expectLater(
+        channel.write(Uint8List(1)),
+        throwsA(isA<PeerException>()),
+      );
+    });
+  }
 }
