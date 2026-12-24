@@ -36,11 +36,21 @@ attaches the image archive (`kodsync-server-<tag>.tar.gz`), an SBOM of the Rust 
 ## Release signing
 
 `SHA512SUMS` lists the SHA-512 of each release file. `SHA512SUMS.sig` is its ML-DSA-87
-signature (FIPS 204). The release workflow checks the signature against
-`.github/release-signing.pub.pem` before it publishes. It fails if the key is missing or
-does not match, so no unsigned release goes out. It first runs CI on the tag and publishes
-only when that run passes on the tagged commit. The image and SBOM are built in a separate
-job, so the third-party build tools never run where the signing key is.
+signature (FIPS 204). The release workflow checks the signature against the public key before
+it publishes, and fails if the key does not match, so no unsigned release goes out.
+
+`RELEASE_SIGNING_KEY` is a secret of the `release` environment, not a repository secret. The
+environment requires a reviewer's approval before the signing job runs, and it accepts only
+`v*` tags. Only the signing job reads the secret. Before anything is built or signed, the
+workflow checks that the tagged commit is on `main`. It runs CI on the tag and publishes only
+when that run passes on the tagged commit.
+
+The OpenSSL that signs is built in its own job, and so are the image and SBOM. None of those
+jobs holds the key or the write token. The signing job checks the OpenSSL archive against the
+hash its build job reported, and checks the public key against the fingerprint below. Those
+checks catch a change made between the jobs, not a build job that was itself compromised.
+Each release also carries a build provenance attestation for the image archive, the SBOM and
+`SHA512SUMS`, which `gh attestation verify` checks.
 
 The maintainer makes the key pair once, with OpenSSL 3.5 or later. Check with
 `openssl version`. macOS's own `openssl` is too old; use Homebrew's `openssl@4`.
@@ -52,23 +62,36 @@ gh secret set RELEASE_SIGNING_KEY < release-signing.key
 mv release-signing.pub.pem .github/release-signing.pub.pem
 ```
 
-The public key is committed on `main` and `RELEASE_SIGNING_KEY` is set. Keep
-`release-signing.key` in a password manager, then delete the local copy with `trash`.
-To rotate the key, replace the secret and the public key together. Earlier releases keep
+The public key is committed on `main` and `RELEASE_SIGNING_KEY` is set in the `release`
+environment. Its SHA-256 fingerprint, the hash of the PEM file, is:
+
+```text
+84dd74bb84c1f386af2aca6c24ef7ee373e3cab43236c053252dbb098bbfc03e
+```
+
+The release workflow repeats that fingerprint and fails when the key on `main` does not match
+it. Keep `release-signing.key` in a password manager, then delete the local copy with `trash`.
+To rotate the key, replace the secret and the public key together, and change the fingerprint
+here and in `.github/workflows/release.yml` in the same commit. Earlier releases keep
 signatures from the old key.
 
-To check a download, get the public key from the tag you downloaded, then verify:
+To check a download, get the public key from `main` and compare its fingerprint with the one
+above, then verify:
 
 ```sh
-git show <tag>:.github/release-signing.pub.pem > release-signing.pub.pem
+git show origin/main:.github/release-signing.pub.pem > release-signing.pub.pem
+echo "84dd74bb84c1f386af2aca6c24ef7ee373e3cab43236c053252dbb098bbfc03e  release-signing.pub.pem" | sha256sum -c -
 openssl pkeyutl -verify -pubin -inkey release-signing.pub.pem -rawin \
   -in SHA512SUMS -sigfile SHA512SUMS.sig
 sha512sum -c SHA512SUMS
+gh attestation verify kodsync-server-<tag>.tar.gz --repo kodsama/Kodsync
 ```
 
-The first command prints `Signature Verified Successfully`. The second prints `OK` for each
-file. On macOS, use `shasum -a 512 -c SHA512SUMS` for the second. The key is only as trusted
-as the repository that holds it.
+The fingerprint check prints `release-signing.pub.pem: OK`. The signature check prints
+`Signature Verified Successfully`. The third command prints `OK` for each file. The attestation
+check names the workflow run that built the archive. On macOS, use `shasum -a 512 -c SHA512SUMS`
+for the third. The key is only as trusted as the repository that holds it, and the fingerprint
+above is the anchor that does not come from the tag you download.
 
 ## Automated API pentest
 
@@ -86,9 +109,11 @@ denial of service that needs more traffic than one test process can send.
 ## Fuzzing
 
 `server/fuzz` holds cargo-fuzz targets for the bytes the server parses from any device: feed
-segments, chain entries with their payloads, and base64url fields. CI runs each for a minute on
-every pull request and push to `main`, and keeps an input that panics as an artifact. To run one
-longer, with a nightly Rust and `cargo install cargo-fuzz`:
+segments, chain entries with their payloads, base64url fields, JSON request bodies, the
+Authorization and Host headers with the signature field, and the frames a relay pairing copies.
+`server/fuzz/corpus` holds a seed corpus for the newer targets, which each run starts from. CI
+runs each target for a minute on every pull request and push to `main`, and keeps an input that
+panics as an artifact. To run one longer, with a nightly Rust and `cargo install cargo-fuzz`:
 
 ```sh
 cd server

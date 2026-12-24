@@ -7,7 +7,7 @@ inputs:
     default: "true"
 
 # The Dart package loads libssl and libcrypto through dart:ffi and is built and tested
-# against the newest OpenSSL release; the release job signs with its openssl binary.
+# against the newest OpenSSL release; the release workflow signs with the build its openssl job makes.
 # The ubuntu-latest image ships 3.0, so build from source.
 # The cache key holds the version and the tarball hash: a changed version or hash
 # misses the cache and rebuilds. Bump the version and the hash in the key and the env together.
