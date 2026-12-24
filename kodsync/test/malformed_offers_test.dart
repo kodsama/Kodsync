@@ -12,6 +12,8 @@ import 'package:kodsync/src/offers.dart';
 import 'package:kodsync/src/wrap.dart';
 import 'package:test/test.dart';
 
+import 'support/member_key.dart';
+
 const _app = 'notes';
 const _device = 'newdevice000000000000A';
 
@@ -123,12 +125,14 @@ void main() {
 
   Future<Welcome> openDoctored(void Function(Map<String, Object?>) edit) async {
     final blob = await sealWelcome(
+      signer: offerMemberKey,
       keys: keys,
       welcome: _Welcome(edit),
       newDeviceEphPub: newDevice.publicKey,
       random: random,
     );
     return openWelcome(
+      signPub: offerMemberKey.publicKey,
       keys: keys,
       app: _app,
       deviceId: _device,
@@ -151,7 +155,7 @@ void main() {
     });
 
     test('refuses a body of another version', () async {
-      await expectLater(openDoctored((j) => j['v'] = 2), malformed);
+      await expectLater(openDoctored((j) => j['v'] = 1), malformed);
     });
 
     test('opens an untouched body', () async {

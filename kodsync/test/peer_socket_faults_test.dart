@@ -10,6 +10,7 @@ import 'package:kodsync/src/peer_session.dart';
 import 'package:kodsync/src/peer_socket_io.dart';
 import 'package:kodsync/src/tls/https_client.dart';
 import 'package:kodsync/src/tls/relay.dart';
+import 'package:kodsync/src/tls/openssl.dart' show TlsIntegrityFailure;
 import 'package:test/test.dart';
 
 import 'tls/support/peer_support.dart';
@@ -201,8 +202,8 @@ void main() {
           timeout: const Duration(seconds: 5),
         ).then<Object?>((_) => null, onError: (Object e) => e),
       ]);
-      expect(results[0], isA<PeerException>());
-      expect(results[1], isA<PeerException>());
+      expect(results[0], isA<TlsIntegrityFailure>());
+      expect(results[1], isA<TlsIntegrityFailure>());
     }, skip: openSslSkip);
 
     test('a listener refuses a key that is not a member', () async {
@@ -225,7 +226,7 @@ void main() {
       ]);
       // The dialer's client side may finish before the refusal arrives, so the
       // listener is the side that must refuse.
-      expect(results[1], isA<PeerException>());
+      expect(results[1], isA<TlsIntegrityFailure>());
     }, skip: openSslSkip);
 
     test('a peer that sends no TLS handshake is refused and closed', () async {
@@ -237,7 +238,7 @@ void main() {
           identity: deviceIdentity(57),
           timeout: const Duration(seconds: 2),
         ),
-        throwsA(isA<PeerException>()),
+        throwsA(isA<TlsIntegrityFailure>()),
       );
       expect(member.closed, isTrue);
     }, skip: openSslSkip);

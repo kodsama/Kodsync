@@ -142,9 +142,15 @@ holds none of these as proof of membership.
 - The person confirms the digits on both devices. The new device's confirmation stops a holder of
   the QR who answers first with a pool of their own. The real member then finds the name taken, and
   its call throws `OfferTakenException`. The new device accepts nothing until the person confirms
-  on it. The answer names the pool and member that will welcome, and the digits cover it. So the
-  new device refuses a welcome from anyone but the member that answered, even one written by
-  another holder of the QR.
+  on it. The answer names the pool, the member that will welcome and that member's device signing
+  key, and the digits cover it. The welcome is signed with that key, so the new device refuses a
+  welcome from anyone but the member that answered, even one written by another holder of the QR
+  that opens under the QR secret. `acceptWelcome` also checks that the chain lists that key as the
+  inviter's active key. The digits cover the answer, not the welcome's bytes: the signature is what
+  binds the welcome.
+- The offer layout is version 2. A joiner refuses an answer or welcome of another version, so a
+  1.4 member's answer fails with an error naming an older Kodsync instead of opening with the
+  wrong meaning. The pool's protocol is unchanged.
 - A device the chain already admits, offering again without a pool, gets a re-welcome sealed to
   the box key the chain registers for it, not to its hello's one-time key. A hello names the
   device's public keys, which the chain shows to everyone, so copying them proves nothing. Only the
@@ -522,8 +528,10 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
 - **Inbound peer slots**: a peer server holds at most eight inbound connections, each from its
   handshake to the end of its exchange. Until its TLS handshake completes, one source address may hold
   at most two of them, so a LAN host that opens sockets and sends nothing cannot take every slot and
-  starve the members' dials. A source that completes its handshake is not counted again. A relayed
-  connection has no source address and is not counted this way.
+  starve the members' dials. A source that completes its handshake is not counted again. An IPv6
+  source counts by its /64, since a host holds a whole prefix, and an IPv4-mapped address counts as
+  its IPv4 address. A relayed connection has no source address of its own, so all relayed
+  connections share one bucket with the same cap of two.
 - **Device budget on a server route**: the files any member writes (`wraps/`, `offers/`, `clock/`,
   `recover/`, `blobs/`) count against the device that wrote them. A device may hold half the pool's
   byte limit (`KODSYNC_POOL_BYTES`) on those paths; a write past it answers `507 device_quota_exceeded`.

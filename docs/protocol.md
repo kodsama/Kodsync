@@ -694,9 +694,10 @@ No key leaves the member until the person has compared the digits on both screen
    approval writes its answer with `PUT /v1/offers/{offerId}/answer`. The body is the raw bytes of
    `P3(derive(K_psk, "offer-answer", [context], 32), keyId = SHA-512(context)[0..32], A)` with
    `context = "kodsync/2/offer-answer" || lp(app) || lp(offerId)`. `A` is the padded JSON frame
-   `{"nonce": b64u(M), "pool": poolId, "member": deviceId}`: `M` is 32 fresh random bytes, and the
-   pool and member are the ones that will post the welcome. The first write holds the name. A second
-   write to it answers `409` with no body, from any pool.
+   `{"v": 2, "nonce": b64u(M), "pool": poolId, "member": deviceId, "signPub": b64u(S)}`: `M` is 32
+   fresh random bytes, and the pool, the member and `S`, the member's ML-DSA-87 device public key,
+   are the ones that will post the welcome. `S` is what the welcome's signature must verify under.
+   The first write holds the name. A second write to it answers `409` with no body, from any pool.
 3. The new device reads `GET /v1/offers/{offerId}/answer`, opens it under `K_psk`, and writes its
    reveal with `PUT /v1/offers/{offerId}/reveal`. The body is the raw bytes of
    `P3(derive(K_psk, "offer-reveal", [context], 32), keyId = SHA-512(context)[0..32], N)` with
@@ -724,8 +725,11 @@ The person confirms on both devices. The member's confirmation protects the pool
 sealed to a party the person did not see. The new device's confirmation protects the new device:
 someone holding the QR who answers first, with a pool of their own, shows other digits, or none on
 the real member, and the new device accepts nothing. Once the digits are confirmed, the new device
-accepts a welcome only from the pool and member its answer named (`welcome.pool.id` and
-`invitedBy.id`), so a holder of the QR cannot post a welcome in place of the member that answered.
+accepts a welcome only from the pool, member and signing key its answer named (`welcome.pool.id`,
+`invitedBy.id` and `S`). The digits cover the answer, so `S` is the one the person confirmed. The
+welcome carries the member's signature (below), so a holder of the QR who writes a welcome of its
+own, even one that opens under the QR, cannot pass: it cannot sign with `S`. Once the welcome
+opens, `acceptWelcome` also checks that the chain lists `S` as the active key of `invitedBy.id`.
 
 In the package: `approveOffer` posts the answer and returns an `OfferApproval`;
 `confirmationDigits(approval)` waits for the reveal and returns the digits; the app shows them
@@ -742,7 +746,7 @@ After the person confirmed the digits, the member:
 1. seals the welcome in two layers:
 
 ```json
-{"v": 1, "app": "notes", "server": "https://sync.example.com",
+{"v": 2, "app": "notes", "server": "https://sync.example.com",
  "pool": {"id": "POOLID", "protocol": 2, "keyword": "amber butterfly", "currentEpoch": 2},
  "epochs": [{"epoch": 2, "key": "b64u", "auth": "b64u", "naming": "b64u"}],
  "chain": {"seq": 7, "hash": "b64u"},
@@ -752,14 +756,23 @@ After the person confirmed the digits, the member:
 ```
 
 ```
-inner   = P2(framePadded(json), n_eph.pub)
+frame   = framePadded(json)
+sig     = ML-DSA-87 sign(member's device key, "kodsync/2/offer-welcome-sig\n" || lp(app) || lp(offerId) || frame)
+inner   = P2(sig || frame, n_eph.pub)
 context = "kodsync/2/offer-welcome\n" || lp(app) || lp(offerId)
 blob    = P3(derive(secret, "welcome", [context], 32), keyId = SHA-512(context)[0..32], inner)
 ```
 
    The inner layer lets only the new device's one-time key open the welcome. The outer layer
    lets only a holder of the QR's secret open it at all, so a party that lacks the QR cannot even
-   re-seal one. A welcome for a pool with a shared folder also carries a `folder` object.
+   re-seal one. The signature is the member's device key over the framed welcome, the signing key
+   `S` the answer named. The joiner verifies it under `S` before it reads the welcome's fields. A
+   welcome for a pool with a shared folder also carries a `folder` object.
+
+   The layout is version 2 (`v`, in the welcome and in the answer). A joiner refuses any other
+   version, so an answer or welcome from a 1.4 member fails with an error naming an older Kodsync,
+   and a 1.4 joiner refuses a version 2 welcome. The pool's protocol stays 2: nothing already
+   written changes meaning.
 
 2. writes its add entry into its feed, which registers the new device as `invited`, and then
    writes the blob as the raw body of `PUT /v1/offers/{offerId}/welcome`. The blob is at most
@@ -776,8 +789,8 @@ pool (its keys never arrived) gets a welcome naming the chain head, and the memb
 The inner layer of that re-welcome is sealed to the box key the chain registers for the device, not to
 the hello's ephemeral key: the hello carries only public keys, so only the device's own box key opens
 it. The joiner tries its one-time key first, then its box key. The joiner reads the chain from genesis to that head, checks the hash, checks that the
-inviter was active there and that the add admitted its own keys, then checks each epoch against
-the chain's rotate entries.
+inviter was active there under the signing key `S` the answer named, and that the add admitted its
+own keys, then checks each epoch against the chain's rotate entries.
 
 The new device reads `GET /v1/offers/{offerId}/welcome` until the file appears, opens the blob,
 checks `device.id` is its own and `app` matches, recomputes the keyword from the naming key the
@@ -926,9 +939,11 @@ fresh libssl context does not accept `MLKEM1024` and `mldsa87`. It loads
 them from `SyncConfig.openSslLibssl` and `openSslLibcrypto` when set. Without them, the directory
 named by `KODSYNC_OPENSSL_DIR` is searched, and a relative value there is refused. Without that
 variable, the OpenSSL the build hook bundles is used when the app bundles one (4.1.1, one combined
-file), and otherwise the platform's default names are used (`libssl.4.dylib` on macOS, `libssl.so.4` on Linux,
-`libssl-4-x64.dll` on Windows, `libssl.so` on Android, the process itself on iOS). A process loads
-one pair of libraries: a second, different pair is refused.
+file), and otherwise the platform's default names are used (`libssl.4.dylib` on macOS, `libssl.so.4` on
+Linux, `libssl-4-x64.dll` on Windows, `libssl.so` on Android, the process itself on iOS). On Windows a
+bare DLL name is resolved in the working directory, so with no bundled library and no directory the
+library refuses to load (`OpenSslFailure`) and names what to set, rather than open a DLL from there.
+A process loads one pair of libraries: a second, different pair is refused.
 
 - Server and WebDAV connections verify the server's X.509 chain against `SyncConfig.trustAnchorsPem`,
   or OpenSSL's default paths when none are given, and check the host name. Plain `http` is refused,

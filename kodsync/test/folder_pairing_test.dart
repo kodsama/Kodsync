@@ -11,6 +11,8 @@ import 'package:kodsync/src/offers.dart';
 import 'package:kodsync/src/wrap.dart';
 import 'package:test/test.dart';
 
+import 'support/member_key.dart';
+
 const _app = 'notes';
 const _pool = 'K7M2XD4RTPV9QW3H';
 
@@ -133,6 +135,7 @@ void main() {
       now: DateTime.now(),
     );
     final answer = await sealAnswer(
+      signPub: offerMemberKey.publicKey,
       keys: keys,
       app: _app,
       poolId: 'POOLAAAAAAAAAAAA',
@@ -157,6 +160,7 @@ void main() {
       folder: folder,
       keys: keys,
       welcome: await sealWelcome(
+        signer: offerMemberKey,
         keys: keys,
         welcome: _welcome('NEWDEVAAAAAAAAAAAAAAAA'),
         newDeviceEphPub: read.hello.ephPub,
@@ -164,6 +168,7 @@ void main() {
       ),
     );
     final welcome = await openWelcome(
+      signPub: offerMemberKey.publicKey,
       keys: keys,
       app: _app,
       deviceId: 'NEWDEVAAAAAAAAAAAAAAAA',
@@ -203,6 +208,7 @@ void main() {
       );
       // An attacker who holds the QR answers first.
       folder.files[answerPath(keys.offerId)] = await sealAnswer(
+        signPub: offerMemberKey.publicKey,
         keys: keys,
         app: _app,
         poolId: 'POOLAAAAAAAAAAAA',
@@ -214,6 +220,7 @@ void main() {
           folder: folder,
           keys: keys,
           answer: await sealAnswer(
+            signPub: offerMemberKey.publicKey,
             keys: keys,
             app: _app,
             poolId: 'POOLAAAAAAAAAAAA',
@@ -225,6 +232,7 @@ void main() {
       );
       final shown = await joinerDigits(helloBlob);
       final memberOwn = await sealAnswer(
+        signPub: offerMemberKey.publicKey,
         keys: keys,
         app: _app,
         poolId: 'POOLAAAAAAAAAAAA',
@@ -259,6 +267,7 @@ void main() {
         now: DateTime.now(),
       );
       final answer = await sealAnswer(
+        signPub: offerMemberKey.publicKey,
         keys: keys,
         app: _app,
         poolId: 'POOLAAAAAAAAAAAA',
@@ -303,6 +312,7 @@ void main() {
       folder: folder,
       keys: keys,
       welcome: await sealWelcome(
+        signer: offerMemberKey,
         keys: keys,
         welcome: _welcome('NEWDEVAAAAAAAAAAAAAAAA'),
         newDeviceEphPub: read.hello.ephPub,
@@ -311,6 +321,7 @@ void main() {
     );
     await expectLater(
       openWelcome(
+        signPub: offerMemberKey.publicKey,
         keys: keys,
         app: _app,
         deviceId: 'OTHERDEV',

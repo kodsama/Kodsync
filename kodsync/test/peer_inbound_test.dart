@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/client.dart' show kInboundQueueMax;
+import 'package:kodsync/src/peer_socket_io.dart' show inboundBucket;
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
@@ -60,6 +61,32 @@ void main() {
       socket.drain<void>().timeout(const Duration(seconds: 5)),
       completes,
       reason: 'the device closed the connection',
+    );
+  });
+
+  group('the source an unauthenticated handshake counts against', () {
+    test('an IPv6 source counts by its /64, so a host with a whole prefix '
+        'cannot open a socket per address', () {
+      expect(
+        inboundBucket('2001:db8:1:2::1'),
+        inboundBucket('2001:db8:1:2:ffff:ffff:ffff:9'),
+      );
+      expect(
+        inboundBucket('2001:db8:1:2::1'),
+        isNot(inboundBucket('2001:db8:1:3::1')),
+      );
+    });
+
+    test('an IPv4 source counts by its address', () {
+      expect(inboundBucket('192.0.2.7'), '192.0.2.7');
+      expect(inboundBucket('192.0.2.7'), isNot(inboundBucket('192.0.2.8')));
+    });
+
+    test(
+      'an IPv4-mapped IPv6 source counts as the IPv4 address it carries',
+      () {
+        expect(inboundBucket('::ffff:192.0.2.7'), '192.0.2.7');
+      },
     );
   });
 

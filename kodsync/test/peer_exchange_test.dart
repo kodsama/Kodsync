@@ -7,6 +7,7 @@ import 'package:kodsync/src/client.dart' show encodePeerVector;
 import 'package:kodsync/src/peer_session.dart';
 import 'package:kodsync/src/peer_socket_io.dart';
 import 'package:kodsync/testing.dart' show MemoryAdapter, MemorySecretStore;
+import 'package:kodsync/src/tls/openssl.dart' show TlsIntegrityFailure;
 import 'package:test/test.dart';
 
 import 'support/folder_group.dart';
@@ -466,8 +467,8 @@ void main() {
       await b.sync(adB);
       expect(adB.text('notes', 'secret'), isNull);
       final (_, rb) = await _handshake(c, b);
-      expect(rb, isA<PeerException>());
-      expect((rb as PeerException).message, startsWith('TLS session refused'));
+      expect(rb, isA<TlsIntegrityFailure>());
+      expect((rb as TlsIntegrityFailure).message, contains('not pinned'));
     });
 
     test('a member that missed the rotation catches up over the session alone, '
@@ -486,8 +487,8 @@ void main() {
 
       // The removed member, still on epoch 1, is refused by the caught-up B.
       final (_, rc) = await _handshake(c, b);
-      expect(rc, isA<PeerException>());
-      expect((rc as PeerException).message, startsWith('TLS session refused'));
+      expect(rc, isA<TlsIntegrityFailure>());
+      expect((rc as TlsIntegrityFailure).message, contains('not pinned'));
     });
   });
 }

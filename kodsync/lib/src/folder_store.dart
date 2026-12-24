@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 import 'errors.dart';
 import 'feed.dart' show kFeedMaxBytes;
 import 'members.dart' show isValidDeviceId;
-import 'tls/openssl.dart' show TlsFailure;
+import 'tls/openssl.dart' show TlsFailure, TlsIntegrityFailure;
 
 /// A folder the person controls, as the feeds see it: relative paths with `/`
 /// separators, files written once and never overwritten. A store makes no
@@ -148,14 +148,19 @@ class RouteUnavailableException extends KodsyncException {
 }
 
 /// Whether [e] is the route failing to answer, rather than a refusal of what it
-/// holds: a socket, HTTP client, TLS or peer-session failure, or a timeout. Such
-/// a failure arrives as several classes, so a store maps all of them to one
-/// [RouteUnavailableException].
+/// holds: a socket, HTTP client, TLS or peer-session connection failure, or a
+/// timeout. Such a failure arrives as several classes, so a store maps all of
+/// them to one [RouteUnavailableException].
+///
+/// An integrity signal is not a route failure, so it reaches the caller: a TLS
+/// pin or certificate mismatch, and a peer that breaks the protocol. A peer
+/// that broke the protocol is a [PeerException] that is not a
+/// [PeerUnreachableException].
 bool isRouteFailure(Object e) =>
     e is SocketException ||
     e is http.ClientException ||
-    e is TlsFailure ||
-    e is PeerException ||
+    (e is TlsFailure && e is! TlsIntegrityFailure) ||
+    e is PeerUnreachableException ||
     e is TimeoutException;
 
 /// Runs [call], which reaches a route, and throws a failure to reach it as a

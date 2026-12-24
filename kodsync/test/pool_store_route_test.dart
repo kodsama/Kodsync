@@ -31,7 +31,7 @@ class _Refusing extends MemoryFolderStore {
 
 void main() {
   for (final error in [
-    const PeerException('no address for share.test'),
+    const PeerUnreachableException('no address for share.test'),
     const TlsFailure('the handshake was refused'),
   ]) {
     test('$error marks its route down, and the sync goes on through the '

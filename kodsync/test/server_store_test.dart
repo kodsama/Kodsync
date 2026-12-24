@@ -69,7 +69,7 @@ void main() {
 
   group('a route that cannot be reached', () {
     for (final error in [
-      const PeerException('no address for kodsync.test'),
+      const PeerUnreachableException('no address for kodsync.test'),
       const TlsFailure('the handshake was refused'),
       const SocketException('connection refused'),
     ]) {
@@ -95,7 +95,7 @@ void main() {
       final s = store(
         (_) async => http.Response('', 200),
         session: () async =>
-            throw const PeerException('no address for kodsync.test'),
+            throw const PeerUnreachableException('no address for kodsync.test'),
       );
       await expectLater(
         s.list('feeds'),
@@ -108,7 +108,7 @@ void main() {
         SyncApi(
           _server,
           client: MockClient(
-            (_) async => throw const PeerException('no address'),
+            (_) async => throw const PeerUnreachableException('no address'),
           ),
         ),
       );

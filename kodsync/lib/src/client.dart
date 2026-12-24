@@ -1102,7 +1102,7 @@ class Kodsync {
     Uint8List? relay,
     Future<T> Function(PeerSession session, {String? dialed, bool relayed}) run,
   ) async {
-    Object error = const PeerException('no endpoint to dial');
+    Object error = const PeerUnreachableException('no endpoint to dial');
     for (final endpoint in endpoints) {
       try {
         final (host, port) = _splitEndpoint(endpoint);
@@ -2000,23 +2000,35 @@ class Kodsync {
   /// under it is a re-welcome, sealed to the box key the chain registers for
   /// this device, so that key is tried next. The refusal of the last try is
   /// thrown.
-  Future<Welcome> _openSealedWelcome(JoinOffer offer, Uint8List blob) async {
+  Future<Welcome> _openSealedWelcome(
+    JoinOffer offer,
+    Uint8List blob,
+    Uint8List signPub,
+  ) async {
     try {
       return await openWelcome(
         keys: offer.keys,
         app: config.appId,
         deviceId: _dev.id,
         ephemeral: offer.ephemeral,
+        signPub: signPub,
         blob: blob,
       );
-    } on IntegrityException {
-      return openWelcome(
-        keys: offer.keys,
-        app: config.appId,
-        deviceId: _dev.id,
-        ephemeral: _dev.box,
-        blob: blob,
-      );
+    } on IntegrityException catch (first) {
+      try {
+        return await openWelcome(
+          keys: offer.keys,
+          app: config.appId,
+          deviceId: _dev.id,
+          ephemeral: _dev.box,
+          signPub: signPub,
+          blob: blob,
+        );
+      } on IntegrityException {
+        // The one-time key's refusal says what is wrong with the welcome, such
+        // as a signature another key made.
+        throw first;
+      }
     }
   }
 
@@ -2025,14 +2037,13 @@ class Kodsync {
     Uint8List blob,
     String digits,
   ) async {
-    final welcome = await _openSealedWelcome(offer, blob);
+    // Set by _reveal, which the digits come after.
+    final from = offer.answerFrom!;
+    final welcome = await _openSealedWelcome(offer, blob, from.signPub);
     // The person confirmed digits that cover the answer, and the answer names
-    // the pool and member that welcome. A welcome from anyone else, such as
-    // another holder of the QR racing the member, is refused.
-    final from = offer.answerFrom;
-    if (from == null ||
-        welcome.poolId != from.poolId ||
-        welcome.invitedById != from.memberId) {
+    // the pool, the member and the key that welcome. A welcome from anyone else,
+    // such as another holder of the QR racing the member, is refused.
+    if (welcome.poolId != from.poolId || welcome.invitedById != from.memberId) {
       throw const IntegrityException(
         'the welcome does not come from the member that answered',
       );
@@ -2102,6 +2113,7 @@ class Kodsync {
       replacesPoolKeyword: _pool?.keyword,
       compatibility: compatibility,
       digits: digits,
+      invitedBySignPub: from.signPub,
       open: open,
       routes: routes,
       standIns: standIns,

@@ -38,6 +38,10 @@ const int kInboundQueueMax = 8;
 /// LAN host that opens sockets and sends nothing cannot take every slot above.
 const int kInboundUnauthedPerSource = 2;
 
+/// The bucket every relayed inbound connection counts against, since a relayed
+/// connection has no source address of its own.
+const String kRelayedBucket = 'relayed';
+
 /// Most time an inbound connection may take to complete its TLS handshake and
 /// be admitted. Only a member or the kit gets past it, so the wait is short.
 const Duration kInboundHandshakeMax = Duration(seconds: 10);
@@ -945,11 +949,13 @@ extension _PeerServing on Kodsync {
     required String endpoint,
     bool relayed = false,
   }) async {
-    // Only socket channels name a source; relayed ones have none.
-    final source = channel is StreamPeerChannel ? channel.remoteAddress : null;
+    // A relayed connection has no address of its own, so all of them count
+    // against one bucket; the relay cannot be flooded past the cap either.
+    final source = relayed || channel is! StreamPeerChannel
+        ? kRelayedBucket
+        : inboundBucket(channel.remoteAddress ?? '');
     if (server._inbound >= kInboundQueueMax ||
-        (source != null &&
-            (server._unauthed[source] ?? 0) >= kInboundUnauthedPerSource)) {
+        (server._unauthed[source] ?? 0) >= kInboundUnauthedPerSource) {
       await closeQuietly(channel);
       return;
     }
@@ -957,9 +963,7 @@ extension _PeerServing on Kodsync {
     // running, so at most kInboundQueueMax connections hold this device's
     // inbound work at once.
     server._inbound++;
-    if (source != null) {
-      server._unauthed.update(source, (n) => n + 1, ifAbsent: () => 1);
-    }
+    server._unauthed.update(source, (n) => n + 1, ifAbsent: () => 1);
     try {
       final bounded = boundInbound(channel, kInboundHandshakeMax);
       final TlsSession tls;
@@ -969,7 +973,7 @@ extension _PeerServing on Kodsync {
         await bounded.close().then((_) {}, onError: (Object _) {});
         return;
       } finally {
-        if (source != null) _releaseUnauthed(server, source);
+        _releaseUnauthed(server, source);
       }
       // The connection budget starts now, not when the body gets its turn, so a
       // body queued behind a local call cannot outlive it.

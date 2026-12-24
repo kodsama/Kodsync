@@ -22,6 +22,12 @@ const String kOfferProofLabel = 'kodsync offer proof';
 
 /// The profile's values, as OpenSSL names them.
 const String _profileVersion = 'TLSv1.3';
+
+/// The alerts by which a peer refuses this device's certificate, as OpenSSL
+/// words them in its error queue.
+final RegExp _certificateAlert = RegExp(
+  r'alert (unknown ca|bad certificate|unsupported certificate|certificate revoked|certificate expired|certificate unknown|certificate required)',
+);
 const String _profileCipher = 'TLS_AES_256_GCM_SHA384';
 
 // SSL_CTRL_* numbers used through SSL_ctrl and SSL_CTX_ctrl, from ssl.h.
@@ -217,7 +223,7 @@ final class TlsSession implements PeerChannel {
     while (_plain.length < count) {
       final chunk = await _nextChunk(timeout);
       if (chunk == null) {
-        throw const PeerException('peer closed the connection');
+        throw const PeerUnreachableException('peer closed the connection');
       }
       _plain.add(chunk);
     }
@@ -278,7 +284,7 @@ final class TlsSession implements PeerChannel {
   }
 
   void _requireOpen() {
-    if (_closed) throw const PeerException('TLS session is closed');
+    if (_closed) throw const PeerUnreachableException('TLS session is closed');
   }
 
   Handle get _ssl => _native.ssl;
@@ -349,7 +355,16 @@ final class TlsSession implements PeerChannel {
         await _pumpRecord(timeout);
         continue;
       }
-      throw TlsFailure('TLS handshake failed: ${native.rejection ?? detail}');
+      final rejection = native.rejection;
+      if (rejection != null) {
+        throw TlsIntegrityFailure('TLS handshake failed: $rejection');
+      }
+      // The peer's alert says it does not trust this device's certificate: the
+      // same mismatch seen from the other side.
+      if (_certificateAlert.hasMatch(detail)) {
+        throw TlsIntegrityFailure('TLS handshake failed: $detail');
+      }
+      throw TlsFailure('TLS handshake failed: $detail');
     }
   }
 
@@ -358,7 +373,7 @@ final class TlsSession implements PeerChannel {
     final header = await _transport.read(5, timeout);
     final length = (header[3] << 8) | header[4];
     if (length > _maxRecordBytes) {
-      throw TlsFailure('TLS record of $length bytes');
+      throw TlsIntegrityFailure('TLS record of $length bytes');
     }
     final body = await _transport.read(length, timeout);
     // A close may have freed the BIO while the read was parked.
@@ -727,7 +742,7 @@ Future<bool> checkOfferProof(
 void checkPeerSigalg(String? sigalg, {required bool peerAuthenticated}) {
   if (!peerAuthenticated) return;
   if (sigalg != kProfileSigalg) {
-    throw TlsFailure(
+    throw TlsIntegrityFailure(
       'peer signed with ${sigalg ?? 'an unknown algorithm'}, outside the TLS profile',
     );
   }
@@ -740,7 +755,7 @@ void checkNegotiatedProfile(String version, String group, String cipher) {
   if (version != _profileVersion ||
       group != kProfileGroup ||
       cipher != _profileCipher) {
-    throw TlsFailure(
+    throw TlsIntegrityFailure(
       'negotiated $version $group $cipher, outside the TLS profile',
     );
   }

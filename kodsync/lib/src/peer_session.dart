@@ -6,6 +6,7 @@ import 'codec.dart';
 import 'errors.dart';
 import 'folder_store.dart' show kMaxFileBytes;
 import 'tls/identity.dart';
+import 'tls/openssl.dart' show TlsIntegrityFailure;
 import 'tls/tls_session.dart';
 
 /// Largest wire body one frame may carry. The header is read first, so an
@@ -276,8 +277,9 @@ Future<void> closeQuietly(PeerChannel channel) async {
   }
 }
 
-/// Turns any TLS refusal into a [PeerException] and closes [channel], so a
-/// caller that catches peer failures catches these too.
+/// Closes [channel] and throws a refusal of its TLS session. An integrity
+/// refusal, such as a pin that does not match, keeps its type, so it reaches
+/// the caller; any other failure to set the session up is a route that is down.
 Future<TlsSession> _tls(
   PeerChannel channel,
   Future<TlsSession> Function() open,
@@ -286,9 +288,12 @@ Future<TlsSession> _tls(
     return await open();
   } on PeerException {
     rethrow;
+  } on TlsIntegrityFailure {
+    await channel.close();
+    rethrow;
   } on Object catch (error) {
     await channel.close();
-    throw PeerException('TLS session refused: $error');
+    throw PeerUnreachableException('TLS session refused: $error');
   }
 }
 
@@ -341,7 +346,9 @@ class DeadlineChannel implements PeerChannel {
 
   Duration get _left => _deadline - _watch.elapsed;
 
-  static final _outOfTime = PeerException('connection ran out of time');
+  static final _outOfTime = PeerUnreachableException(
+    'connection ran out of time',
+  );
 
   @override
   Future<void> write(Uint8List bytes) {

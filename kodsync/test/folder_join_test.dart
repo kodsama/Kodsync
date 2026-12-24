@@ -340,6 +340,7 @@ void main() {
           replacesPoolKeyword: inc.replacesPoolKeyword,
           compatibility: inc.compatibility,
           digits: inc.digits,
+          invitedBySignPub: inc.invitedBySignPub,
           open: inc.open,
         );
 
@@ -390,6 +391,7 @@ void main() {
           replacesPoolKeyword: inc.replacesPoolKeyword,
           compatibility: inc.compatibility,
           digits: inc.digits,
+          invitedBySignPub: inc.invitedBySignPub,
           open: inc.open,
         );
 

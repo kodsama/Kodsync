@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
-import 'package:kodsync/src/client.dart' show kRelayRetryEvery;
+import 'package:kodsync/src/client.dart'
+    show kInboundUnauthedPerSource, kRelayRetryEvery;
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
@@ -82,5 +84,38 @@ void main() {
     addTearDown(serve.close);
     await listening.future.timeout(const Duration(seconds: 10));
     expect(attempts, 2);
+  });
+
+  test('relayed sessions share one cap on handshakes that never finish, so '
+      'the one past it is the first closed', () async {
+    // Each listen is paired at once, and the dialer behind it never sends a TLS
+    // handshake. The listens come one after another, so the first one closed is
+    // the one past the cap, whatever the queue allows.
+    var opened = 0;
+    final firstClosed = Completer<int>();
+    relay.listen((request) async {
+      final socket = await WebSocketTransformer.upgrade(request);
+      if (request.uri.queryParameters['role'] != 'listen') {
+        await socket.close();
+        return;
+      }
+      final index = opened++;
+      socket.add(Uint8List.fromList([0]));
+      socket.listen(
+        (_) {},
+        onDone: () {
+          if (!firstClosed.isCompleted) firstClosed.complete(index);
+        },
+      );
+    });
+    final serve = await a.sync.servePeers(
+      adapter: a.adapter,
+      host: '127.0.0.1',
+    );
+    addTearDown(serve.close);
+    expect(
+      await firstClosed.future.timeout(const Duration(seconds: 5)),
+      kInboundUnauthedPerSource,
+    );
   });
 }

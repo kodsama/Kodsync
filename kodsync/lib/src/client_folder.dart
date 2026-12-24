@@ -1,5 +1,12 @@
 part of 'client.dart';
 
+/// Refuses an admission or re-welcome made from a read this device refused. The
+/// read may show less than the chain the pool adopted, so a retry after a sync
+/// is the right next step.
+const _staleAdmission = KodsyncException(
+  'the folder shows less than this device adopted; sync, then try again',
+);
+
 /// The folder path of [Kodsync]: every pool, whose sealed records, membership
 /// chain and epoch wraps live in its replica and routes as signed device feeds
 /// (`docs/modes.md`).
@@ -998,10 +1005,14 @@ extension _FolderPools on Kodsync {
   Future<OfferApproval> _answerFolderOffer(OfferPreview preview) async {
     final p = _requirePool;
     final view = await _readFolderView(_requireFolder, p.keys.poolId);
+    // A refused read may show less than the adopted chain, such as a removal
+    // the route withholds. Nothing is welcomed from it.
+    if (_staleRead(view)) throw _staleAdmission;
     // An active device with its own keys is welcomed again: it lost the keys a
     // welcome sent it before they arrived. A device already in this pool is
-    // refused earlier, since its hello names the pool.
-    final prior = view.chain.members[preview.hello.device.id];
+    // refused earlier, since its hello names the pool. The adopted chain says
+    // who is a member, not the read.
+    final prior = p.chain.devices[preview.hello.device.id];
     if (prior != null) {
       if (!preview.hello.device.sameKeys(prior.signPub, prior.boxPub)) {
         throw const ImpostorOfferException();
@@ -1016,6 +1027,7 @@ extension _FolderPools on Kodsync {
       app: config.appId,
       poolId: p.keys.poolId,
       memberId: _dev.id,
+      signPub: _dev.sign.publicKey,
       random: _random,
     );
     await publishFolderAnswer(
@@ -1050,6 +1062,7 @@ extension _FolderPools on Kodsync {
     if (head == null) {
       throw const IntegrityException('the pool has no genesis entry');
     }
+    if (_staleRead(view)) throw _staleAdmission;
     if (approval.folderAdmission != null) {
       return _resumeAdmission(approval, view.chain, head);
     }
@@ -1062,7 +1075,7 @@ extension _FolderPools on Kodsync {
       app: config.appId,
       now: DateTime.fromMillisecondsSinceEpoch(_nowMs),
     );
-    final prior = view.chain.members[hello.device.id];
+    final prior = p.chain.devices[hello.device.id];
     if (prior != null) {
       if (!hello.device.sameKeys(prior.signPub, prior.boxPub)) {
         throw const ImpostorOfferException();
@@ -1189,6 +1202,7 @@ extension _FolderPools on Kodsync {
       keys: preview.keys,
       welcome: welcome,
       newDeviceEphPub: recipientPub,
+      signer: _dev.sign,
       random: _random,
     );
   }
@@ -1265,8 +1279,13 @@ extension _FolderPools on Kodsync {
   /// Reads the folder until the admission the welcome names shows, for up to
   /// [kInviteWindow]: the member writes the welcome before its admission entry,
   /// so the welcome can be visible first. Then the chain must hold the welcome's
-  /// entry and admit this device.
-  Future<FeedView> _admittedView(FolderMode folder, Welcome w) async {
+  /// entry, list [invitedBySignPub], the key the answer named, as the active
+  /// key of the inviter, and admit this device.
+  Future<FeedView> _admittedView(
+    FolderMode folder,
+    Welcome w,
+    Uint8List invitedBySignPub,
+  ) async {
     var view = await _readFolderView(folder, w.poolId);
     final deadline = _clock().add(kInviteWindow);
     while (!_admissionVisible(view, w) && _clock().isBefore(deadline)) {
@@ -1284,9 +1303,12 @@ extension _FolderPools on Kodsync {
         'the folder chain does not hold the entry the welcome names',
       );
     }
-    if (!view.chain.isActive(w.invitedById)) {
+    final inviter = view.chain.members[w.invitedById];
+    if (inviter == null ||
+        !inviter.active ||
+        !constantTimeEquals(inviter.signPub, invitedBySignPub)) {
       throw const IntegrityException(
-        'the inviter was not a member when it welcomed this device',
+        'the inviter was not a member under the key that answered',
       );
     }
     final admitted = view.chain.members[_dev.id];
@@ -1358,7 +1380,7 @@ extension _FolderPools on Kodsync {
     bool deleteOldPoolIfLast = false,
   }) async {
     final w = incoming.welcome;
-    final view = await _admittedView(folder, w);
+    final view = await _admittedView(folder, w, incoming.invitedBySignPub);
     final keys = await _welcomeKeys(w, view);
     _welcomeSpent[incoming] = true;
     final replaced = _pool;

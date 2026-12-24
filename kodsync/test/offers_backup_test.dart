@@ -8,6 +8,8 @@ import 'package:kodsync/src/offers.dart';
 import 'package:kodsync/src/wrap.dart';
 import 'package:test/test.dart';
 
+import 'support/member_key.dart';
+
 Uint8List bytes(int n, [int start = 0]) =>
     Uint8List.fromList([for (var i = 0; i < n; i++) (start + i * 3) & 0xff]);
 
@@ -242,6 +244,7 @@ void main() {
       String device = 'newdevice000000000000A',
       String forApp = app,
     }) => openWelcome(
+      signPub: offerMemberKey.publicKey,
       keys: k ?? keys,
       app: forApp,
       deviceId: device,
@@ -251,6 +254,7 @@ void main() {
 
     test('welcome round trips', () async {
       final blob = await sealWelcome(
+        signer: offerMemberKey,
         keys: keys,
         welcome: welcome(),
         newDeviceEphPub: newDevice.publicKey,
@@ -268,6 +272,7 @@ void main() {
 
     test('a welcome whose chain hash is not a chain hash is refused', () async {
       final blob = await sealWelcome(
+        signer: offerMemberKey,
         keys: keys,
         welcome: welcome(chainHash: bytes(10, 13)),
         newDeviceEphPub: newDevice.publicKey,
@@ -281,6 +286,7 @@ void main() {
 
     test('welcome fails with a wrong code or a changed byte', () async {
       final blob = await sealWelcome(
+        signer: offerMemberKey,
         keys: keys,
         welcome: welcome(),
         newDeviceEphPub: newDevice.publicKey,
@@ -302,6 +308,7 @@ void main() {
 
     test('a welcome for another device id is rejected', () async {
       final blob = await sealWelcome(
+        signer: offerMemberKey,
         keys: keys,
         welcome: welcome(device: 'someoneelse0000000000'),
         newDeviceEphPub: newDevice.publicKey,
@@ -318,6 +325,7 @@ void main() {
       () async {
         final attacker = KemKey.fromSeed(bytes(64, 88));
         final forged = await sealWelcome(
+          signer: offerMemberKey,
           keys: wrongKeys,
           welcome: welcome(),
           newDeviceEphPub: attacker.publicKey,
@@ -332,6 +340,7 @@ void main() {
 
     test('a welcome moved to another app or offer does not open', () async {
       final blob = await sealWelcome(
+        signer: offerMemberKey,
         keys: keys,
         welcome: welcome(),
         newDeviceEphPub: newDevice.publicKey,
@@ -351,6 +360,7 @@ void main() {
     test('a welcome sealed to another key does not open', () async {
       final other = KemKey.fromSeed(bytes(64, 77));
       final blob = await sealWelcome(
+        signer: offerMemberKey,
         keys: keys,
         welcome: welcome(),
         newDeviceEphPub: other.publicKey,

@@ -111,6 +111,49 @@ void main() {
         throwsA(isA<TlsFailure>()),
       );
     });
+
+    test('Windows with no directory refuses a bare DLL name, which the loader '
+        'would read from the working directory', () {
+      expect(
+        () => openSslLibraryPath(
+          'libssl-4-x64.dll',
+          null,
+          operatingSystem: 'windows',
+        ),
+        throwsA(
+          isA<OpenSslFailure>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('KODSYNC_OPENSSL_DIR'),
+              contains('libssl-4-x64.dll'),
+              contains('SyncConfig'),
+            ),
+          ),
+        ),
+      );
+      expect(
+        openSslLibraryPath(
+          'libssl-4-x64.dll',
+          '/opt/kodsync',
+          operatingSystem: 'windows',
+        ),
+        '/opt/kodsync/libssl-4-x64.dll',
+      );
+    });
+
+    test('macOS and Linux keep the loader search for a bare library name', () {
+      for (final os in ['macos', 'linux', 'android']) {
+        expect(
+          openSslLibraryPath(
+            defaultLibraryName('crypto', os),
+            null,
+            operatingSystem: os,
+          ),
+          defaultLibraryName('crypto', os),
+        );
+      }
+    });
   });
 
   group('AES-256-GCM', () {

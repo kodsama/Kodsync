@@ -241,6 +241,7 @@ class IncomingWelcome {
     required this.replacesPoolKeyword,
     required this.compatibility,
     required this.digits,
+    required this.invitedBySignPub,
     this.open,
     this.routes = const [],
     this.standIns = const {},
@@ -249,6 +250,12 @@ class IncomingWelcome {
   /// Library internals; not part of the contract.
   @internal
   final Welcome welcome;
+
+  /// The signing key the answering member showed under the digits. The chain
+  /// must list it for [Welcome.invitedById] when the welcome is accepted.
+  /// Library internals; not part of the contract.
+  @internal
+  final Uint8List invitedBySignPub;
 
   /// Opens the pool's folder as this device reaches it. Nothing is opened
   /// before the person confirmed the digits: a welcome from someone who only

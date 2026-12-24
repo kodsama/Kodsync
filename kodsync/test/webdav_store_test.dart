@@ -167,7 +167,7 @@ void main() {
 
   group('a route that cannot be reached', () {
     for (final error in [
-      const PeerException('no address for dav.example.com'),
+      const PeerUnreachableException('no address for dav.example.com'),
       const TlsFailure('the handshake was refused'),
       const SocketException('connection refused'),
     ]) {
@@ -209,7 +209,7 @@ void main() {
           Uri.parse('https://dav.example.com/root'),
           client: MockClient.streaming(
             (_, _) async => http.StreamedResponse(
-              Stream.error(const PeerException('connection reset')),
+              Stream.error(const PeerUnreachableException('connection reset')),
               207,
             ),
           ),

@@ -14,6 +14,7 @@ import 'package:test/test.dart';
 import 'support/admit.dart';
 import 'support/folder_group.dart';
 import 'support/scenarios.dart';
+import 'support/member_key.dart';
 
 /// Writes a folder offer whose hello claims [deviceId] with keys that are not
 /// that device's, as an impostor copying a member's id would, and returns the
@@ -139,6 +140,7 @@ void main() {
       await revealOffer(a.sync, approval, b.sync, offer);
       await a.sync.admitDevice(approval);
       final real = await openWelcome(
+        signPub: a.sync.device.signPub,
         keys: offer.keys,
         app: 'notes',
         deviceId: b.sync.device.id,
@@ -146,6 +148,7 @@ void main() {
         blob: server.offers[offer.offerId]!.files['welcome']!,
       );
       server.offers[offer.offerId]!.files['welcome'] = await sealWelcome(
+        signer: await storedSignKey(a.secrets, 'notes'),
         keys: offer.keys,
         welcome: Welcome(
           app: real.app,
@@ -200,6 +203,7 @@ void main() {
       () async {
         // A server, or anyone without the QR, invents an answer.
         final forged = await sealAnswer(
+          signPub: offerMemberKey.publicKey,
           keys: await OfferKeys.fromSecret('notes', Uint8List(32)),
           app: 'notes',
           poolId: a.sync.pool!.poolId,
@@ -243,6 +247,7 @@ void main() {
       // A relay that holds the secret answers in the member's place: the
       // digits the joiner computed from it differ from the member's.
       final relayAnswer = await sealAnswer(
+        signPub: offerMemberKey.publicKey,
         keys: offer.keys,
         app: 'notes',
         poolId: a.sync.pool!.poolId,
@@ -373,6 +378,7 @@ void main() {
         await a.sync.admitDevice(approval);
         // Another holder of the QR swaps in a welcome naming another inviter.
         final real = await openWelcome(
+          signPub: a.sync.device.signPub,
           keys: offer.keys,
           app: 'notes',
           deviceId: b.sync.device.id,
@@ -380,6 +386,7 @@ void main() {
           blob: server.offers[offer.offerId]!.files['welcome']!,
         );
         server.offers[offer.offerId]!.files['welcome'] = await sealWelcome(
+          signer: await storedSignKey(a.secrets, 'notes'),
           keys: offer.keys,
           welcome: Welcome(
             app: real.app,
@@ -460,4 +467,97 @@ void main() {
       );
     },
   );
+
+  group('a welcome bound to the member that answered', () {
+    late FakeServer server;
+    late TestDevice a;
+    late TestDevice b;
+    late JoinOffer offer;
+    late Map<String, Uint8List> files;
+
+    setUp(() async {
+      server = FakeServer();
+      final env = Env(Uri.parse('https://sync.test'), server.client);
+      a = await TestDevice.create(env, 'A');
+      await a.sync.createPool();
+      b = await TestDevice.create(env, 'B');
+      offer = await b.sync.openOffer(adapter: b.adapter);
+      final approval = await a.sync.approveOffer(
+        await a.sync.readOffer(offer.qrText),
+      );
+      await revealOffer(a.sync, approval, b.sync, offer);
+      await a.sync.admitDevice(approval);
+      files = server.offers[offer.offerId]!.files;
+    });
+
+    Future<Welcome> welcomeOf(Uint8List blob) => openWelcome(
+      keys: offer.keys,
+      app: 'notes',
+      deviceId: b.sync.device.id,
+      ephemeral: offer.ephemeral,
+      signPub: a.sync.device.signPub,
+      blob: blob,
+    );
+
+    test('a welcome another key signed is refused, the member\'s own is '
+        'accepted', () async {
+      final real = files['welcome']!;
+      final welcome = await welcomeOf(real);
+      // A holder of the QR writes a welcome for the same pool, signed by a key
+      // of its own.
+      final forger = SignKey.fromSeed(randomBytes(Random(9), kSignSeedBytes));
+      files['welcome'] = await sealWelcome(
+        keys: offer.keys,
+        welcome: welcome,
+        newDeviceEphPub: offer.ephemeral.publicKey,
+        signer: forger,
+        random: Random(3),
+      );
+      await expectLater(
+        b.sync.waitForWelcome(offer),
+        throwsA(
+          isA<IntegrityException>().having(
+            (e) => e.message,
+            'message',
+            contains('not signed by the member that answered'),
+          ),
+        ),
+      );
+      expect(b.sync.pool, isNull);
+
+      files['welcome'] = real;
+      final accepted = await b.sync.waitForWelcome(offer);
+      await b.sync.acceptWelcome(
+        accepted!,
+        digits: accepted.digits,
+        adapter: b.adapter,
+      );
+      expect(b.sync.pool, isNotNull);
+    });
+
+    test('a welcome whose signing key the chain does not list for the inviter '
+        'is refused', () async {
+      final incoming = await b.sync.waitForWelcome(offer);
+      final otherKey = SignKey.fromSeed(randomBytes(Random(9), kSignSeedBytes))
+          .publicKey;
+      await expectLater(
+        b.sync.acceptWelcome(
+          IncomingWelcome(
+            welcome: incoming!.welcome,
+            replacesPoolKeyword: incoming.replacesPoolKeyword,
+            compatibility: incoming.compatibility,
+            digits: incoming.digits,
+            invitedBySignPub: otherKey,
+            open: incoming.open,
+            routes: incoming.routes,
+            standIns: incoming.standIns,
+          ),
+          digits: incoming.digits,
+          adapter: b.adapter,
+        ),
+        throwsA(isA<IntegrityException>()),
+      );
+      expect(b.sync.pool, isNull);
+    });
+  });
 }

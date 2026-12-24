@@ -14,6 +14,8 @@ import 'package:kodsync/src/wrap.dart' show EpochKey;
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
+import 'support/member_key.dart';
+
 import 'support/admit.dart';
 import 'support/folder_group.dart'
     show folderDescriptor, openTestFolder, storedPoolJson, writeStoredPoolJson;
@@ -527,6 +529,7 @@ void main() {
         folder: shared,
         keys: offer.keys,
         answer: await sealAnswer(
+          signPub: offerMemberKey.publicKey,
           keys: offer.keys,
           app: 'notes',
           poolId: 'POOLPOOLPOOLPOOL',
@@ -567,6 +570,7 @@ void main() {
         folder: shared,
         keys: offer.keys,
         welcome: await sealWelcome(
+          signer: offerMemberKey,
           keys: offer.keys,
           welcome: welcome,
           newDeviceEphPub: hello.ephPub,

@@ -167,35 +167,46 @@ const int kOfferNonceBytes = 32;
 Uint8List _answerAad(String app, String offerId) =>
     cat([versioned('offer-answer'), lpStr(app), lpStr(offerId)]);
 
-/// The member's answer: a fresh nonce, and the pool and device the welcome
-/// will come from, sealed under K_psk. It is posted before the new device
-/// reveals, so neither side can fit its value to the other's. The digits
-/// cover it, so once the person confirmed them, the new device accepts a
-/// welcome only from the pool and member the answer names.
+/// The version of the answer and welcome layouts. Version 2 carries the
+/// member's signing key in the answer and the member's signature in the
+/// welcome. A joiner refuses any other version, so a 1.4 member's answer or
+/// welcome fails with a message naming an older Kodsync, rather than opening
+/// with the wrong meaning.
+const int kOfferLayoutVersion = 2;
+
+/// The member's answer: a fresh nonce, and the pool, the member and the signing
+/// key the welcome will come from, sealed under K_psk. It is posted before the
+/// new device reveals, so neither side can fit its value to the other's. The
+/// digits cover it, so once the person confirmed them, the new device accepts
+/// a welcome only from the pool, member and key the answer names.
 Future<Uint8List> sealAnswer({
   required OfferKeys keys,
   required String app,
   required String poolId,
   required String memberId,
+  required Uint8List signPub,
   required Random random,
 }) => sealSym(
   key: keys.psk,
   label: 'offer-answer',
   context: _answerAad(app, keys.offerId),
   plain: _offerFrame({
+    'v': kOfferLayoutVersion,
     'nonce': b64u(randomBytes(random, kOfferNonceBytes)),
     'pool': poolId,
     'member': memberId,
+    'signPub': b64u(signPub),
   }),
   random: random,
 );
 
-/// What an opened answer binds: the pool and the member that will welcome.
-typedef AnswerFrom = ({String poolId, String memberId});
+/// What an opened answer binds: the pool, the member that will welcome, and the
+/// signing key that member signs the welcome with.
+typedef AnswerFrom = ({String poolId, String memberId, Uint8List signPub});
 
 /// Opens the answer, which shows it was sealed by a holder of the offer
-/// secret, and returns the pool and member it names. Its nonce is not used
-/// here: the digits take the whole sealed answer.
+/// secret, and returns the pool, member and signing key it names. Its nonce is
+/// not used here: the digits take the whole sealed answer.
 Future<AnswerFrom> openAnswer({
   required OfferKeys keys,
   required String app,
@@ -213,10 +224,15 @@ Future<AnswerFrom> openAnswer({
     final nonce = unb64u(j['nonce']! as String);
     final pool = j['pool']! as String;
     final member = j['member']! as String;
-    if (nonce.length != kOfferNonceBytes || pool.isEmpty || member.isEmpty) {
+    final signPub = unb64u(j['signPub']! as String);
+    if (j['v'] != kOfferLayoutVersion ||
+        nonce.length != kOfferNonceBytes ||
+        pool.isEmpty ||
+        member.isEmpty ||
+        signPub.length != kSignPubBytes) {
       throw const FormatException('answer fields');
     }
-    return (poolId: pool, memberId: member);
+    return (poolId: pool, memberId: member, signPub: signPub);
   } on Object {
     throw const IntegrityException(
       'the answer is malformed; the other device may run an older Kodsync',
@@ -313,7 +329,9 @@ class Welcome {
   }
 
   factory Welcome.fromJson(Map<String, Object?> j) {
-    if (j['v'] != 1) throw const FormatException('unsupported welcome version');
+    if (j['v'] != kOfferLayoutVersion) {
+      throw const FormatException('unsupported welcome version');
+    }
     final pool = j['pool']! as Map<String, Object?>;
     final by = j['invitedBy']! as Map<String, Object?>;
     final chainHash = unb64u(
@@ -387,7 +405,7 @@ class Welcome {
   final List<PoolRoute> routes;
 
   Map<String, Object?> toJson() => {
-    'v': 1,
+    'v': kOfferLayoutVersion,
     'app': app,
     'server': server,
     'pool': {
@@ -420,19 +438,31 @@ class Welcome {
 Uint8List _welcomeContext(String app, String offerId) =>
     cat([versioned('offer-welcome\n'), lpStr(app), lpStr(offerId)]);
 
+/// The context of the signature a welcome's inner layer carries: the app and
+/// offer it belongs to, over the framed welcome.
+Uint8List _welcomeSigned(String app, String offerId, Uint8List frame) =>
+    cat([versioned('offer-welcome-sig\n'), lpStr(app), lpStr(offerId), frame]);
+
 /// Seals the welcome in two layers. The inner layer is P2 to [newDeviceEphPub],
 /// the new device's one-time ML-KEM key, or for a device the chain already
-/// admits, its registered box key; only the holder of that key opens it. The outer layer is P3 under
-/// the offer secret, so a welcome re-sealed by a party without the QR code
-/// does not open. The six digits still bind the welcome's bytes.
+/// admits, its registered box key; only the holder of that key opens it. Ahead
+/// of the framed welcome it carries [signer]'s signature, the answering
+/// member's device key, so only the member the answer names can have written
+/// it. The outer layer is P3 under the offer secret, so a welcome re-sealed by
+/// a party without the QR code does not open.
 Future<Uint8List> sealWelcome({
   required OfferKeys keys,
   required Welcome welcome,
   required Uint8List newDeviceEphPub,
+  required SignKey signer,
   required Random random,
 }) async {
+  final frame = _offerFrame(welcome.toJson());
+  final signature = await signer.sign(
+    _welcomeSigned(welcome.app, keys.offerId, frame),
+  );
   final inner = await cmsSealTo(
-    _offerFrame(welcome.toJson()),
+    cat([signature, frame]),
     newDeviceEphPub,
     random,
   );
@@ -447,12 +477,14 @@ Future<Uint8List> sealWelcome({
 
 /// Opens a welcome for the device holding the one-time [ephemeral] key. Throws
 /// [IntegrityException] for a wrong offer secret, a changed byte, another app,
-/// another offer or a welcome addressed to another device id.
+/// another offer, a welcome addressed to another device id, or a welcome not
+/// signed by [signPub], the key the answer names.
 Future<Welcome> openWelcome({
   required OfferKeys keys,
   required String app,
   required String deviceId,
   required KemKey ephemeral,
+  required Uint8List signPub,
   required Uint8List blob,
 }) async {
   final inner = await openSym(
@@ -461,12 +493,24 @@ Future<Welcome> openWelcome({
     context: _welcomeContext(app, keys.offerId),
     sealed: blob,
   );
+  final plain = await cmsOpenWith(inner, ephemeral);
+  // A plain shorter than a signature fails the check below, since no signature
+  // of that length verifies.
+  final cut = min(kSignatureBytes, plain.length);
+  final frame = plain.sublist(cut);
+  if (!await verifySignature(
+    signPub,
+    _welcomeSigned(app, keys.offerId, frame),
+    plain.sublist(0, cut),
+  )) {
+    throw const IntegrityException(
+      'the welcome is not signed by the member that answered',
+    );
+  }
   final Welcome welcome;
   try {
     welcome = Welcome.fromJson(
-      jsonDecode(
-        utf8.decode(unframePadded(await cmsOpenWith(inner, ephemeral))),
-      ) as Map<String, Object?>,
+      jsonDecode(utf8.decode(unframePadded(frame))) as Map<String, Object?>,
     );
   } on TypeError {
     throw const IntegrityException('malformed welcome');

@@ -82,6 +82,8 @@ The order is: the `SyncConfig` paths when set, then the directory in the `KODSYN
 | Android | `libssl.so`, `libcrypto.so` |
 | iOS | the process itself, no path |
 
+On Windows, a bare DLL name resolves in the working directory, so the library does not search for `libssl-4-x64.dll` by name there. With no bundled library, set `KODSYNC_OPENSSL_DIR` to an absolute folder or the `SyncConfig` paths; without either, loading throws `OpenSslFailure` and says what to set. macOS and Linux still search the system loader paths.
+
 On this machine, with Homebrew: `export KODSYNC_OPENSSL_DIR=$(brew --prefix openssl@4)/lib`. `tool/check.sh` and `tool/coverage.sh` set it to that Homebrew path when it is unset.
 
 A copy that lives elsewhere, or under another name, goes in `openSslLibssl` and `openSslLibcrypto`. Both paths are used together; set both or neither. A process loads one explicit pair: a second `Kodsync` given different explicit paths throws `StateError`. A pair loaded from the default names is replaced by the first explicit pair. Plain `http` is refused, loopback included: a server URL, a server route and a WebDAV base are https only.
@@ -261,7 +263,7 @@ When `waitForWelcome` returns a welcome, show before accepting:
 - if the adapter `hasData()`: offer a backup first (below)
 - Accept and Cancel. Cancel changes nothing. Enable Accept only after the person confirmed on this device that the digits match.
 
-The welcome is accepted only if it comes from the pool and member that answered; one from anyone else throws `IntegrityException`.
+The welcome is accepted only if it comes from the pool, member and signing key that answered, and the chain lists that key for the member. One from anyone else throws `IntegrityException`.
 
 `acceptWelcome(welcome, digits: ..., adapter: ..., deleteOldPoolIfLast: ...)` takes the digits the person confirmed and throws `DigitsMismatchException` on any difference, so it never accepts silently. A failure before the join changes this device leaves the old pool and data in place, and the same call can be made again. Once the join has changed this device, the welcome is spent: a second `acceptWelcome` with it throws `StateError`. Then check `pool`. When it names the welcome's pool the join landed, so call `sync(adapter)` to finish the first sync that failed. Otherwise make a new offer. `acceptWelcome` syncs the pool once before it returns, so the app has its data when the join returns. Show progress and the retry.
 
@@ -372,7 +374,7 @@ A start is contested only when another device's write lands on the route between
 | `SyncReport.oversized` not empty | A record is too big to sync (a sealed record is at most 256 KiB). Each entry names the collection and id. The record stays dirty and the rest of the batch syncs. Log which collection; the app should keep records under 256 KiB sealed. |
 | `SyncApiException` `server_busy` (503) | "The sync server is busy. Trying again shortly." Retry after `details['retryAfter']`. From `sync`, read it on the route's `error.cause`. |
 | `ImpostorOfferException` (an `InvalidCodeException`) from `approveOffer` | "This QR belongs to a device pretending to be one of yours. Do not add it." |
-| `RouteOutcome.error` is a `RouteUnavailableException` without a `code` | The route could not be reached: no DNS answer, a refused connection, a timeout or a TLS refusal. A sync does not throw for it; other routes still sync. "Could not reach the sync server." Retry later; never wipe on a network error. |
+| `RouteOutcome.error` is a `RouteUnavailableException` without a `code` | The route could not be reached: no DNS answer, a refused connection, a timeout or a TLS handshake that broke off. A sync does not throw for it; other routes still sync. A TLS pin or certificate that does not match, or a peer that breaks the protocol, is not a route failure and is never reported as one: the error goes to the caller. "Could not reach the sync server." Retry later; never wipe on a network error. |
 | other `SyncApiException`, and socket or timeout errors from a call outside sync | "Could not reach the sync server." Retry later; never wipe on a network error. |
 
 `KodsyncException.code` is a short string, or null when none is set; branch on it, never on `message`. `SyncApiException` carries `status`, `code`, `message` and `details`; branch on `code`, show your own translated text, never the English `message`.

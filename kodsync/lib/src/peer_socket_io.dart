@@ -7,6 +7,27 @@ import 'dart:typed_data';
 import 'errors.dart';
 import 'peer_session.dart';
 
+/// The bucket a socket from [address] counts against while its handshake runs.
+/// An IPv6 source counts by its /64, since a host holds a whole prefix and a
+/// per-address cap would stop nothing. An IPv4-mapped IPv6 address counts as
+/// the IPv4 address it carries, so it cannot sidestep the IPv4 bucket.
+String inboundBucket(String address) {
+  final parsed = InternetAddress.tryParse(address);
+  if (parsed == null || parsed.type == InternetAddressType.IPv4) {
+    return address;
+  }
+  final raw = parsed.rawAddress;
+  final mapped =
+      raw.sublist(0, 10).every((b) => b == 0) &&
+      raw[10] == 0xff &&
+      raw[11] == 0xff;
+  if (mapped) return InternetAddress.fromRawAddress(raw.sublist(12)).address;
+  final prefix = raw
+      .sublist(0, 8)
+      .map((b) => b.toRadixString(16).padLeft(2, '0'));
+  return 'ipv6:${prefix.join()}';
+}
+
 /// A [PeerChannel] over a TCP socket.
 class StreamPeerChannel implements PeerChannel {
   StreamPeerChannel({
@@ -67,13 +88,15 @@ class StreamPeerChannel implements PeerChannel {
       try {
         more = await _chunks.moveNext().timeout(timeout);
       } on TimeoutException {
-        throw const PeerException('peer timed out');
+        throw const PeerUnreachableException('peer timed out');
       } on SocketException catch (e) {
         throw _socketFailed(e);
       } on OSError catch (e) {
         throw _socketFailed(e);
       }
-      if (!more) throw const PeerException('peer closed the connection');
+      if (!more) {
+        throw const PeerUnreachableException('peer closed the connection');
+      }
       final current = _chunks.current;
       if (current.isEmpty) continue;
       _queue.add(current);
@@ -90,8 +113,8 @@ class StreamPeerChannel implements PeerChannel {
 
 /// A socket failure as a peer session sees it: a [PeerException], so the
 /// session closes and the caller meets one error type for a peer.
-PeerException _socketFailed(Object error) =>
-    PeerException('the socket failed: $error');
+PeerUnreachableException _socketFailed(Object error) =>
+    PeerUnreachableException('the socket failed: $error');
 
 /// A [PeerChannel] over a connected socket. A close waits up to [kCloseWait]
 /// for queued bytes to leave, since a peer that stopped reading would hold it
@@ -108,7 +131,7 @@ StreamPeerChannel socketChannel(Socket socket) => StreamPeerChannel(
       await socket.flush().timeout(kPeerTimeout);
     } on TimeoutException {
       socket.destroy();
-      throw const PeerException('the peer stopped reading');
+      throw const PeerUnreachableException('the peer stopped reading');
     }
   },
   closeOutput: () async {
@@ -135,7 +158,7 @@ Future<PeerChannel> dialPeer(
         // The connect keeps running after the deadline. Its socket has no
         // other owner, so it is destroyed here when it lands.
         connect.then((late) => late.destroy(), onError: (_) {});
-        throw const PeerException('connect timed out');
+        throw const PeerUnreachableException('connect timed out');
       },
     );
   });
@@ -248,7 +271,7 @@ Future<List<InternetAddress>> _dialable(String host) async {
   try {
     found = literal != null ? [literal] : await InternetAddress.lookup(host);
   } on SocketException {
-    throw PeerException('no address for $host');
+    throw PeerUnreachableException('no address for $host');
   }
   if (found.isEmpty || !found.every((a) => _routesToPeer(_judged(a)))) {
     throw PeerException('not a peer address: $host');

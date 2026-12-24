@@ -11,6 +11,8 @@ import 'package:kodsync/src/wrap.dart' show EpochKey;
 import 'package:kodsync/testing.dart' show MemoryAdapter;
 import 'package:test/test.dart';
 
+import 'support/member_key.dart';
+
 import 'support/folder_group.dart';
 
 const _poolId = 'POOLPOOLPOOLPOOL';
@@ -44,6 +46,7 @@ Future<IncomingWelcome?> _welcomed(
     folder: shared,
     keys: offer.keys,
     answer: await sealAnswer(
+      signPub: offerMemberKey.publicKey,
       keys: offer.keys,
       app: folderTestApp,
       poolId: _poolId,
@@ -61,6 +64,7 @@ Future<IncomingWelcome?> _welcomed(
     folder: shared,
     keys: offer.keys,
     welcome: await sealWelcome(
+      signer: offerMemberKey,
       keys: offer.keys,
       welcome: make(joiner.device.id),
       newDeviceEphPub: hello.ephPub,

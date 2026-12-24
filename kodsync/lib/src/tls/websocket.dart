@@ -63,7 +63,9 @@ final class WebSocketChannel implements PeerChannel {
         sha1Sync(utf8.encode('$key$_handshakeGuid')),
       );
       if (head.status != 101) {
-        throw PeerException('websocket upgrade refused: ${head.status}');
+        throw PeerUnreachableException(
+          'websocket upgrade refused: ${head.status}',
+        );
       }
       if (head['sec-websocket-accept'] != expected) {
         throw const PeerException('websocket accept key mismatch');
@@ -77,7 +79,7 @@ final class WebSocketChannel implements PeerChannel {
 
   @override
   Future<void> write(Uint8List bytes) async {
-    if (_closed) throw const PeerException('websocket is closed');
+    if (_closed) throw const PeerUnreachableException('websocket is closed');
     var offset = 0;
     do {
       final end = offset + _writeFrameBytes < bytes.length
@@ -93,7 +95,7 @@ final class WebSocketChannel implements PeerChannel {
   @override
   Future<Uint8List> read(int count, Duration timeout) async {
     while (_pending.length < count) {
-      if (_closed) throw const PeerException('websocket is closed');
+      if (_closed) throw const PeerUnreachableException('websocket is closed');
       final (fin, opcode, payload) = await _readFrame(timeout);
       switch (opcode) {
         case _opBinary:
@@ -106,7 +108,7 @@ final class WebSocketChannel implements PeerChannel {
         case _opClose:
           _closed = true;
           await _transport.write(_frame(_opClose, Uint8List(0)));
-          throw const PeerException('websocket closed by peer');
+          throw const PeerUnreachableException('websocket closed by peer');
         default:
           throw PeerException('unsupported websocket opcode $opcode');
       }

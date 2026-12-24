@@ -6,6 +6,9 @@ import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/members.dart';
 import 'package:kodsync/src/offers.dart';
 import 'package:kodsync/src/wrap.dart';
+
+import 'support/member_key.dart';
+
 import 'package:test/test.dart';
 
 void main() {
@@ -36,6 +39,7 @@ void main() {
       replacesPoolKeyword: null,
       compatibility: Compatibility.ok,
       digits: '123 456',
+      invitedBySignPub: offerMemberKey.publicKey,
     );
     expect(view.poolId, 'ABCDEFGH23456789');
     expect(view.invitedAtMs, 1234);

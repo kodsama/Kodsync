@@ -17,6 +17,7 @@ import 'package:kodsync/src/peer_socket_io.dart';
 import 'package:kodsync/src/tls/identity.dart';
 import 'package:kodsync/testing.dart';
 import 'package:kodsync/src/api.dart';
+import 'package:kodsync/src/tls/openssl.dart' show TlsIntegrityFailure;
 import 'package:test/test.dart';
 
 import 'support/folder_group.dart' show TestClock;
@@ -710,7 +711,7 @@ void main() {
         ]);
         // The handshake refuses the kit key. The membership check, which
         // names an active member, is reached only when the handshake admits it.
-        expect(res[1], isA<PeerException>());
+        expect(res[1], isA<TlsIntegrityFailure>());
         expect(res[1].toString(), isNot(contains('not an active member')));
       },
     );

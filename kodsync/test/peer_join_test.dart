@@ -18,6 +18,8 @@ import 'package:kodsync/src/folder_pairing.dart'
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
+import 'support/member_key.dart';
+
 import 'support/folder_group.dart' show ClockFolderStore, TestClock;
 import 'support/scenarios.dart';
 import 'support/admit.dart';
@@ -274,6 +276,7 @@ void main() {
       expect(blob, isNotNull, reason: 'the re-welcome was written');
       await expectLater(
         openWelcome(
+          signPub: offerMemberKey.publicKey,
           keys: keys,
           app: 'notes',
           deviceId: member.id,

@@ -23,6 +23,14 @@ class TlsFailure extends KodsyncException {
   const TlsFailure(super.message);
 }
 
+/// A TLS failure that says the peer is not the one pinned or trusted, or that
+/// it broke the TLS profile or the record format. A connection that dies
+/// during a handshake is a plain [TlsFailure] instead: the route is down, but
+/// nothing is wrong with the peer.
+class TlsIntegrityFailure extends TlsFailure {
+  const TlsIntegrityFailure(super.message);
+}
+
 /// An opaque OpenSSL object pointer.
 typedef Handle = Pointer<Void>;
 
@@ -1161,8 +1169,21 @@ const String kOpenSslDirVariable = 'KODSYNC_OPENSSL_DIR';
 /// The path to open for the library file [name]: inside [dir] when it is set,
 /// the bare name (the loader's search) when not. A relative [dir] would resolve
 /// against the working directory, so it is refused.
-String openSslLibraryPath(String name, String? dir) {
-  if (dir == null || dir.isEmpty) return name;
+///
+/// Windows resolves a bare DLL name in the current directory too, so with no
+/// [dir] there it refuses: a copy planted there would load in place of the
+/// library. The other systems search their loader paths only, which is safe.
+String openSslLibraryPath(String name, String? dir, {String? operatingSystem}) {
+  if (dir == null || dir.isEmpty) {
+    if ((operatingSystem ?? Platform.operatingSystem) == 'windows') {
+      throw OpenSslFailure(
+        'no OpenSSL library is bundled for this platform, and none is '
+        'configured: set $kOpenSslDirVariable to an absolute folder holding '
+        '$name, or pass openSslLibssl and openSslLibcrypto in SyncConfig',
+      );
+    }
+    return name;
+  }
   if (!File(dir).isAbsolute) {
     throw TlsFailure('$kOpenSslDirVariable must be an absolute path: $dir');
   }

@@ -186,3 +186,11 @@ class SyncApiException extends KodsyncException {
 class PeerException extends KodsyncException {
   const PeerException(super.message);
 }
+
+/// A peer this device could not reach or keep a connection to: refused, timed
+/// out, closed, or without an address. It says nothing about the peer's data,
+/// so it takes the route down, where a [PeerException] means the peer broke the
+/// protocol and reaches the caller as an error.
+class PeerUnreachableException extends PeerException {
+  const PeerUnreachableException(super.message);
+}

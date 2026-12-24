@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:kodsync/src/codec.dart' show constantTimeEquals;
 import 'package:kodsync/src/errors.dart';
 import 'package:kodsync/src/peer_session.dart';
+import 'package:kodsync/src/tls/openssl.dart' show TlsIntegrityFailure;
 import 'package:test/test.dart';
 
 import 'tls/support/peer_support.dart';
@@ -190,7 +191,7 @@ void main() {
       ]);
       // The member refuses the handshake. The joiner's client side finishes
       // before that refusal arrives, so its session fails at the first read.
-      expect(results[1], isA<PeerException>());
+      expect(results[1], isA<TlsIntegrityFailure>());
     }, skip: openSslSkip);
   });
 
