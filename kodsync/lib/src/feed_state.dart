@@ -564,6 +564,49 @@ bool? _beats(_Candidate a, _Candidate b, _ChainState s) {
 bool _removes(ChainEntry remove, String actor) =>
     ChainBody.parse(remove.kind, remove.payload).deviceId == actor;
 
+/// The state a verified genesis entry starts: its creator is the only member
+/// and the owner, and the kit is the one the entry names.
+_ChainState _genesisState(ChainBody body) {
+  final id = body.deviceId!;
+  return _ChainState(
+    members: {
+      id: FeedMember(id: id, signPub: body.signPub!, boxPub: body.boxPub!),
+    },
+    owner: id,
+    removedBy: {},
+    kitSignPub: body.kitSignPub,
+    kitId: body.kitId,
+    kitPackage: body.kitPackage,
+    kitBoxPub: body.kitBoxPub,
+    kitWrapCommit: body.kitWrapCommit,
+  );
+}
+
+/// Moves the actor of rekey [e] to its new keys in [next]. False when the new
+/// key would start before the current one: a later rekey cannot reopen seqs
+/// an earlier key already gave up.
+bool _applyRekey(_ChainState next, ChainEntry e, ChainBody body) {
+  final actor = next.members[e.actor]!;
+  final fromSeq = body.fromSeq!;
+  if (fromSeq < actor.signFromSeq) return false;
+  actor.formerSignEras = [
+    ...actor.formerSignEras,
+    KeyEra(
+      signPub: actor.signPub,
+      fromSeq: actor.signFromSeq,
+      untilSeq: fromSeq,
+    ),
+  ];
+  actor.signPub = body.signPub!;
+  actor.signFromSeq = fromSeq;
+  actor.boxPub = body.boxPub!;
+  next.rotationAfter(
+    e,
+    othersActive: next.members.values.any((m) => m.id != e.actor && m.active),
+  );
+  return true;
+}
+
 /// The state after [c], or null when it does not verify or breaks a rule.
 /// Only genesis applies to an empty state.
 Future<_ChainState?> _apply(
@@ -587,21 +630,7 @@ Future<_ChainState?> _apply(
     verdicts: reader.verdicts,
   );
   if (refusal != null) return null;
-  if (e.kind == ChainKind.genesis) {
-    final id = body.deviceId!;
-    return _ChainState(
-      members: {
-        id: FeedMember(id: id, signPub: body.signPub!, boxPub: body.boxPub!),
-      },
-      owner: id,
-      removedBy: {},
-      kitSignPub: body.kitSignPub,
-      kitId: body.kitId,
-      kitPackage: body.kitPackage,
-      kitBoxPub: body.kitBoxPub,
-      kitWrapCommit: body.kitWrapCommit,
-    );
-  }
+  if (e.kind == ChainKind.genesis) return _genesisState(body);
   final next = s!.copy();
   switch (e.kind) {
     case ChainKind.add:
@@ -645,29 +674,7 @@ Future<_ChainState?> _apply(
       );
       next.rotationAfter(e, othersActive: false);
     case ChainKind.rekey:
-      final actor = next.members[e.actor]!;
-      final newPub = body.signPub!;
-      final fromSeq = body.fromSeq!;
-      // Each new key starts no earlier than the one before it, so a later
-      // rekey cannot reopen seqs an earlier key already gave up.
-      if (fromSeq < actor.signFromSeq) return null;
-      actor.formerSignEras = [
-        ...actor.formerSignEras,
-        KeyEra(
-          signPub: actor.signPub,
-          fromSeq: actor.signFromSeq,
-          untilSeq: fromSeq,
-        ),
-      ];
-      actor.signPub = newPub;
-      actor.signFromSeq = fromSeq;
-      actor.boxPub = body.boxPub!;
-      next.rotationAfter(
-        e,
-        othersActive: next.members.values.any(
-          (m) => m.id != e.actor && m.active,
-        ),
-      );
+      if (!_applyRekey(next, e, body)) return null;
     case ChainKind.recoverStart:
       final id = body.deviceId!;
       next.pending = FeedMember(

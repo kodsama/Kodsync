@@ -254,22 +254,7 @@ Future<String?> _refuseRule({
       }
       return null;
     case ChainKind.rekey:
-      // The device names itself: the entry's actor is the device whose keys
-      // change, and the new key signs the entry's position.
-      final message = await chainRekeyMessage(
-        app: app,
-        poolId: poolId,
-        seq: entry.seq,
-        prev: entry.prev,
-        actor: entry.actor,
-        signPub: body.signPub!,
-        boxPub: body.boxPub!,
-        fromSeq: body.fromSeq!,
-      );
-      if (!await wireVerifies(body.signPub!, message, body.newSignature!)) {
-        return 'the new key does not sign the rekey entry';
-      }
-      return null;
+      return _refuseRekey(app, poolId, entry, body);
     case ChainKind.recoverStart:
       final id = body.deviceId!;
       final idRefusal = _refuseNewDevice(id);
@@ -291,6 +276,31 @@ Future<String?> _refuseRule({
       }
       return null;
   }
+}
+
+/// Why rekey [entry] is refused, or null. The device names itself: the entry's
+/// actor is the device whose keys change, and the new key signs the entry's
+/// position, so an old key alone cannot move a device to a key it lacks.
+Future<String?> _refuseRekey(
+  String app,
+  String poolId,
+  ChainEntry entry,
+  ChainBody body,
+) async {
+  final message = await chainRekeyMessage(
+    app: app,
+    poolId: poolId,
+    seq: entry.seq,
+    prev: entry.prev,
+    actor: entry.actor,
+    signPub: body.signPub!,
+    boxPub: body.boxPub!,
+    fromSeq: body.fromSeq!,
+  );
+  if (!await wireVerifies(body.signPub!, message, body.newSignature!)) {
+    return 'the new key does not sign the rekey entry';
+  }
+  return null;
 }
 
 /// Why [id] may not be a device the chain admits, or null. The kit's own
