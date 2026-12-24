@@ -60,6 +60,8 @@ Write checks the server runs:
   device's current key, and the device must not be removed. Any member may relay a segment. The
   relayer does not need to be the writer.
 - Feed files of another device may be deleted only by the owner. A device may delete its own feed.
+  Any member may delete a file under `wraps/`, `offers/`, `recover/`, `clock/` or `blobs/`, another
+  member's included. The kit deletes only `clock/` files.
 - A recovery start or complete must be signed by the kit. The server applies it only after the
   signature checks.
 - A chain entry in a stored segment changes the server's rows only when its actor is a device that
@@ -209,8 +211,8 @@ holds none of these as proof of membership.
   epoch 1 key must name the pool, as feed reads check it: a welcome whose naming key differs is
   refused.
 - Recovery opens with a kit-signed recover-start. The recovering device signs in as the kit, which
-  reads the pool and writes only `recover/` and `clock/` files. It gets no member session, no wraps
-  and no device row. The recover-start is verified under the kit the chain holds (genesis or the
+  reads the pool, its wraps included, and writes only `recover/` and `clock/` files. It gets no member
+  session and no device row. The recover-start is verified under the kit the chain holds (genesis or the
   latest kit entry). So words that match no recorded kit cannot open a recovery. Only the kit's
   recover-complete admits the device. Clients refuse a complete until the wait has passed on the
   route's clock (see Recovery clocks).
@@ -222,8 +224,9 @@ holds none of these as proof of membership.
 - The recovery kit is the pool's root credential. It reads every epoch from the floor up, adds a
   device after the wait, and replaces itself. Its controls, in order:
   1. The wait. It is 72 hours, fixed in the client and measured on the route's store clock
-     (`x-kodsync-written-ms` on a server route). The server enforces no wait. Clients refuse a
-     complete under 72 hours.
+     (`x-kodsync-written-ms` on a server route). A server route holds it too: it applies a complete
+     only once 72 hours have passed from the start file's store time. Clients refuse a complete under
+     72 hours.
   2. Veto. Any active member who syncs within the wait refuses the recovery. The pool then waits
      for a kit that replaces the refused one.
   3. Alert. Each sync shows every open recovery to every member. The server sends no push notice.
@@ -256,12 +259,15 @@ holds none of these as proof of membership.
 - Deleting a pool needs a fresh signature by the device key, on top of the session token. A leaked
   token cannot destroy a pool. A removal is a chain entry, which the removing device signs.
 - An offer has an owner token (64 random bytes), which only the new device holds. The server keeps
-  its SHA-512, and the token alone may write the hello or delete the offer. A QR holder can read
+  its SHA-512, and the token alone may delete the offer. The first hello sets that token, so anyone
+  holding the offer id, a QR holder included, may post the first hello. A QR holder can read
   the hello, and can write a later file of the offer first. The write-once rule then blocks the
   real member's file of that name. The new device refuses that file, because the digits do not match
   the member's answer, so the pairing fails. It cannot read the member's pool.
-- The recovery limit per pool counts only attempts whose signature holds, so a stranger who knows a
-  pool id cannot lock its kit out.
+- One recovery is open per pool, and only the kit's signature starts one. A start that does not
+  verify, or that arrives while a recovery is open or the kit is spent, changes nothing. So a stranger
+  who knows a pool id cannot open a recovery or lock the kit out. A start counts only as a file under
+  `recover/`, whose store time starts the wait: a copy in a segment changes nothing.
 - Ids of deleted pools are not reused. A device still holding an old cursor cannot land in a new pool
   under the same id. An entitlement token bound to the id stays single use.
 - Record inflating stops before a write passes 8 MiB, so a small record cannot allocate more. A
@@ -518,6 +524,13 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
   at most two of them, so a LAN host that opens sockets and sends nothing cannot take every slot and
   starve the members' dials. A source that completes its handshake is not counted again. A relayed
   connection has no source address and is not counted this way.
+- **Device budget on a server route**: the files any member writes (`wraps/`, `offers/`, `clock/`,
+  `recover/`, `blobs/`) count against the device that wrote them. A device may hold half the pool's
+  byte limit (`KODSYNC_POOL_BYTES`) on those paths; a write past it answers `507 device_quota_exceeded`.
+  A feed does not count, since each segment in it is signed by its device. Files written before this
+  budget existed count against nobody. A recovery file is at most one chain entry, 20 KB.
+- **Read budget on a server route**: each device may make 20,000 file reads a minute, listing and
+  reading alike, and past it answers `429 rate_limited`. Writes have their own budget.
 - **Metadata**: file counts, padded sizes (the bucket: a coarse length class, never the exact length),
   write timing, device count, platforms, app and library versions.
 - **Blob metadata**: a server route sees each blob's random id, its chunk count, the times chunks are

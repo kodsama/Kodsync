@@ -470,8 +470,11 @@ paths:
         and may be relayed by any member. Its chain entries then apply. A file
         under `recover/` whose name ends in `.start` or `.complete` must be a
         kit-signed chain entry; the kit device may write only under `recover/` and
-        `clock/`. `201` when written, `409 file_exists` when the path holds a file
-        already. Authority rules for the chain entries are in the description of
+        `clock/`. A file under `recover/` is at most 20 KB. A device's files under
+        `wraps/`, `offers/`, `clock/`, `recover/` and `blobs/` count against its
+        budget of half the pool's byte limit, and past it answer `507
+        device_quota_exceeded`. `201` when written, `409 file_exists` when the path
+        holds a file already. Authority rules for the chain entries are in the description of
         `/v1/pools/{poolId}/files` and `info`.
       security: [{ session: [] }]
       responses:
@@ -619,7 +622,8 @@ components:
         (409, a taken or retired pool id), `pool_mismatch` (400), `pool_creation_closed`
         (403), `entitlement_required` (403), `not_permitted` (403), `not_found` (404),
         `file_exists` (409), `file_too_large` (413), `body_too_large` (413),
-        `quota_exceeded` (507, the pool's byte budget), `offer_gone` (410),
+        `quota_exceeded` (507, the pool's byte budget), `device_quota_exceeded`
+        (507, a device's half of it on the shared paths), `offer_gone` (410),
         `protocol_unsupported` (426), `protocol_retired` (426),
         `kit_exists` (409), `kit_not_found` (404), `rate_limited` (429, with
         `Retry-After`), `server_busy` (503, with `Retry-After`), `request_timeout`

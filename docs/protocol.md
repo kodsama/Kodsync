@@ -390,8 +390,13 @@ actor's right to make the change. A server route checks less:
   its type needs (below). It then does this for each type:
   - `add`: records the device as invited. The device becomes active when it signs in. A device id
     the pool removed is never invited again, even after its device row is gone.
-  - `recover-start`: keeps the recovering device's keys until the matching complete.
-  - `recover-complete`: admits the recovering device, if its start was kept.
+  - `recover-start`: keeps the recovering device's keys until the matching complete. It counts only
+    as a kit-signed file under `recover/`, whose store time starts the wait. It applies only while
+    no recovery is open and the kit is not spent.
+  - `recover-cancel`: closes the open recovery when it names that device, and spends the kit.
+  - `recover-complete`: admits the recovering device, if its start was kept and 72 hours have passed
+    from the start's store time to this complete's application. A countersign after the device id
+    does not shorten the wait. Completing spends the kit.
   - `remove`: marks the device removed, ends its sessions, and keeps the signed entry as the
     device's removal proof.
   - `rekey`: replaces the device's stored keys.
@@ -414,7 +419,7 @@ then whoever an applied `owner` entry names. For an entry in a stored segment:
 - A device may remove itself. The owner may remove itself only when no other device is left: it
   transfers ownership first. Any member's `add` applies. A `rekey` changes the actor's own keys
   only.
-- `rotate`, `recover-cancel`, `upgrade` and `delete` change nothing on the server.
+- `rotate`, `upgrade` and `delete` change nothing on the server.
 
 An entry that fails a check changes nothing and is not an error. The segment is still stored, and
 the devices judge the chain. The server's rows only decide who may write; they do not decide
@@ -440,13 +445,15 @@ Who may sign each type. Clients refuse any other signer:
   shows the wait passed and no active member wrote past the start. A countersign by an active member
   is needed where no store clock can decide: a pool whose only route is peers, and a contested
   recovery (a member wrote past the start) in any pool. A store route's wait still applies on top of
-  the countersign (see Recovery kit and Peer sessions).
+  the countersign (see Recovery kit and Peer sessions). A server route applies only the wait, not the
+  folder's contest rule: a member's segment stored after the start does not hold a complete there,
+  so a member's veto on a server route is its recover-cancel.
 
 A recovery is one at a time per pool. Its device has no device row, session or wrap until its
 recover-complete is applied. The wait runs on the store clock of the route, never on the device's
 clock. That clock is the write time the route keeps for the recover-start file: the
 `x-kodsync-written-ms` header on a server route, or the provider's time on a shared folder. Clients
-enforce a fixed wait of 72 hours. The server enforces no wait. A recovering device refuses a recover-complete whose store
+enforce a fixed wait of 72 hours, and a server route holds the same wait on its own store clock. A recovering device refuses a recover-complete whose store
 time is less than that after the recover-start's.
 
 ### Owner
@@ -1025,6 +1032,7 @@ ledger, and the sync server never sees who bought what. Checked before the chall
 | 503 | `server_busy` | A cap is reached (live challenges, offers, pools, relay pairings, or request body bytes), or the server is at its concurrency limit. Retry after `Retry-After` seconds. |
 | 503 | `unhealthy` | `GET /healthz` only: the database does not answer. |
 | 507 | `quota_exceeded` | The pool's byte limit (`KODSYNC_POOL_BYTES`) would be passed by a file write. Has `limit`. |
+| 507 | `device_quota_exceeded` | A file write would take the writing device past half the pool's byte limit on `wraps/`, `offers/`, `clock/`, `recover/` or `blobs/`. Has `limit`. |
 
 ## Shared shapes
 
@@ -1208,12 +1216,12 @@ refused and reported, and it is never applied.
 | `POST /v1/feed-pools` | signed genesis entry, entitlement when gated | Creates a pool on this server. Body `{"poolId", "app", "protocol", "device": DeviceIn, "chain", "entries", "challenge", "signature", "entitlement"}`, where `entitlement` is needed only on a gated server. `challenge` and `signature` are a fresh challenge and the registering device's `create-pool` signature over it, checked against the key the chain holds for that device (`401 signature_invalid` otherwise; the challenge is spent only by a registration that succeeds). `chain` is the genesis entry, signed by its creator's own key; it names the recovery kit and carries its package. `entries` is optional: the chain entries after genesis, base64url, in seq order. The server applies them as it applies a segment's entries. Then the registering device must be a member with the keys it sent, else `403 device_not_member`. The owner is the genesis creator, then `owner` entries apply. `201 {"session"}`. `409 pool_exists`. A device that adds this server as a route to a pool it already has sends the same call with that pool's genesis entry and the entries since. |
 | `POST /v1/sessions` | signed `session` | Body `{"poolId", "deviceId", "challenge", "signature", "client", "library", "protocolMin", "protocolMax"}`. Activates an invited device and updates its versions. `200 {"session", "status", "poolProtocol"}`. An unknown pool or device answers `401 signature_invalid`, as a bad signature does. |
 | `DELETE /v1/pools/{poolId}` | token + signed `delete-pool` | Body `{"challenge", "signature"}`. Owner only. Deletes the pool and every file in it, the kit package included. `204`. |
-| `GET /v1/pools/{poolId}/files?dir=<path>` | token | `{"names": [...]}`: the names one level below `dir`, files and folders alike. |
-| `GET /v1/pools/{poolId}/files/{path}` | token | The file's bytes as `application/octet-stream`, with `x-kodsync-written-ms`: the time the route stored the file. `404` when absent. |
-| `PUT /v1/pools/{poolId}/files/{path}` | token | Writes a file once. `201`. `409 file_exists` when the path holds a file. `413 file_too_large` above 8 MiB. `507 quota_exceeded`. Feed segments are checked (see Feed files). |
-| `DELETE /v1/pools/{poolId}/files/{path}` | token | Removes a file, or a folder with everything in it. `204`. Only the device that owns a feed, or the owner, removes a feed's files. |
+| `GET /v1/pools/{poolId}/files?dir=<path>` | token | `{"names": [...]}`: the names one level below `dir`, files and folders alike, each once and sorted. Charged to the device's read budget. |
+| `GET /v1/pools/{poolId}/files/{path}` | token | The file's bytes as `application/octet-stream`, with `x-kodsync-written-ms`: the time the route stored the file. `404` when absent. Charged to the device's read budget. |
+| `PUT /v1/pools/{poolId}/files/{path}` | token | Writes a file once. `201`. `409 file_exists` when the path holds a file. `413 file_too_large` above 8 MiB, or above 20 KB under `recover/`. `507 quota_exceeded` or `507 device_quota_exceeded`. Feed segments are checked (see Feed files). |
+| `DELETE /v1/pools/{poolId}/files/{path}` | token | Removes a file, or a folder with everything in it. `204`. A device removes its own feed. The owner removes another device's feed or the `feeds/` folder. Any member removes a file under `wraps/`, `offers/`, `recover/`, `clock/` or `blobs/`. |
 | `GET /v1/kits/{kitId}` | none | `200 {"package"}`, the sealed kit package of the pool whose current kit has this id. `kitId` is 32 bytes of canonical base64url. `404 kit_not_found` for an unknown or retired id. Rate limited per address. |
-| `PUT /v1/offers/{offerId}/hello` | owner token (`Authorization: Bearer`) | The raw sealed hello, at most 16 KiB. `201`. `409` with no body when a hello is already live under the id. `401 token_invalid` without a valid token. The offer lives 15 minutes. |
+| `PUT /v1/offers/{offerId}/hello` | owner token (`Authorization: Bearer`) | The raw sealed hello, at most 16 KiB. `201`. `409` with no body when a hello is already live under the id. `401 token_invalid` without a valid token. The offer lives 15 minutes. The first hello sets the owner token, so whoever holds the offer id, the QR holder included, can post it first. The joiner's digits, not this token, bind the pairing. |
 | `PUT /v1/offers/{offerId}/answer` | none | The raw sealed answer, at most 16 KiB. Written once: `201`, then `409` with no body. `410 offer_gone` when no hello is live. |
 | `PUT /v1/offers/{offerId}/reveal` | none | The raw sealed nonce, at most 1 KiB. Same rules as the answer. |
 | `PUT /v1/offers/{offerId}/welcome` | none | The raw sealed welcome, at most 64 KiB. Same rules as the answer. |
