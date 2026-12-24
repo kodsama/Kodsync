@@ -12,6 +12,11 @@ const int kMlDsaSeedBytes = 32;
 /// `MBSTRING_ASC`, the ASCII string type for `X509_NAME_add_entry_by_txt`.
 const int _mbstringAscii = 0x1001;
 
+/// The common name is spliced into the `DNS:` SAN conf string, where a comma
+/// starts another entry and a colon or equals sign is read as a separator.
+/// Whitespace is left out for the same reason.
+final _dnsNameChars = RegExp(r'^[A-Za-z0-9.-]+$');
+
 /// A device or kit key: an ML-DSA-87 X.509 v3 self-signed certificate over a
 /// key rebuilt from a 32-byte seed. The certificate is the TLS identity; its
 /// [publicKey] is what peers pin.
@@ -31,13 +36,20 @@ final class TlsIdentity {
 
   /// Builds the identity. Equal seeds give equal keys. The certificate is
   /// valid for ten years and names [commonName] in its subject and as its
-  /// DNS subjectAltName, so it must be a valid DNS name.
+  /// DNS subjectAltName, so it must be letters, digits, hyphens and dots.
   factory TlsIdentity.fromSeed(
     Uint8List seed, {
     String commonName = 'kodsync',
   }) {
     if (seed.length != kMlDsaSeedBytes) {
       throw ArgumentError.value(seed.length, 'seed', 'must be 32 bytes');
+    }
+    if (!_dnsNameChars.hasMatch(commonName)) {
+      throw ArgumentError.value(
+        commonName,
+        'commonName',
+        'must be letters, digits, hyphens and dots',
+      );
     }
     final lib = OpenSsl.instance;
     final key = _keyFromSeed(lib, seed);

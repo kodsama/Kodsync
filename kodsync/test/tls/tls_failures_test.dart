@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/errors.dart';
 import 'package:kodsync/src/peer_session.dart';
 import 'package:kodsync/src/peer_socket_io.dart';
@@ -266,11 +267,33 @@ void main() {
   });
 
   group('an identity certificate name', () {
-    test('that is not a DNS name is refused, not issued', () {
-      expect(
-        () => TlsIdentity.fromSeed(Uint8List(32), commonName: 'a,b'),
-        throwsA(isA<TlsFailure>()),
+    test('with a character that is not a DNS label is refused, not issued', () {
+      for (final name in [
+        'a,b',
+        'a,DNS:evil.example',
+        'a:b',
+        'a=b',
+        'a b',
+        'a\tb',
+        'a\n',
+        '',
+        'héllo',
+      ]) {
+        expect(
+          () => TlsIdentity.fromSeed(Uint8List(32), commonName: name),
+          throwsArgumentError,
+          reason: 'name ${name.codeUnits}',
+        );
+      }
+    });
+
+    test('of letters, digits, hyphens and dots is issued', () {
+      final id = TlsIdentity.fromSeed(
+        Uint8List(32),
+        commonName: 'node-1.kodsync.local',
       );
+      addTearDown(id.close);
+      expect(id.publicKey, hasLength(kSignPubBytes));
     }, skip: openSslSkip);
   });
 
