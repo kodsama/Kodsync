@@ -54,22 +54,21 @@ pub async fn put(
     })?;
     let now = crate::now();
     let source = state.site_of(&ip);
-    let mut tx = begin_write(&state, Scope::Server).await?;
-    let hello: Option<i64> = sqlx::query_scalar(
-        "SELECT expires_at FROM offer_files WHERE offer_id = $1 AND name = 'hello' AND expires_at > $2",
-    )
-    .bind(&offer_id)
-    .bind(now)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let (expires_at, owner_hash) = if name == "hello" {
+    // The offer gauge reads on a pool connection of its own. It is admitted
+    // before the write transaction takes one, since a transaction holding a
+    // connection while another waits for one can exhaust the pool under a burst.
+    let owner = if name == "hello" {
         let token = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or_else(ApiError::token_invalid)?;
-        let owner = sha512(&decode_exact::<64>("Authorization", token)?);
-        if hello.is_some() {
+        Some(sha512(&decode_exact::<64>("Authorization", token)?))
+    } else {
+        None
+    };
+    if owner.is_some() {
+        if live_hello(&state.db, &offer_id, now).await?.is_some() {
             return Ok(StatusCode::CONFLICT);
         }
         state
@@ -77,6 +76,10 @@ pub async fn put(
             .offers
             .admit(&state.db, state.config.max_offers)
             .await?;
+    }
+    let mut tx = begin_write(&state, Scope::Server).await?;
+    let hello = live_hello(&mut *tx, &offer_id, now).await?;
+    let (expires_at, owner_hash) = if let Some(owner) = owner {
         check_share(
             &mut *tx,
             OFFERS_HELD,
@@ -84,9 +87,12 @@ pub async fn put(
             state.config.max_offers_per_address,
         )
         .await?;
-        // An expired offer under this id is gone; its files go with it.
-        sqlx::query("DELETE FROM offer_files WHERE offer_id = $1")
+        // An expired offer under this id is gone; its files go with it. A live
+        // hello, one a concurrent request wrote, is kept: the insert below then
+        // answers 409.
+        sqlx::query("DELETE FROM offer_files WHERE offer_id = $1 AND expires_at <= $2")
             .bind(&offer_id)
+            .bind(now)
             .execute(&mut *tx)
             .await?;
         (now + INVITE_TTL_SECS, Some(owner.to_vec()))
@@ -112,6 +118,21 @@ pub async fn put(
     } else {
         StatusCode::CONFLICT
     })
+}
+
+/// The expiry of an offer's live hello, if it has one.
+async fn live_hello<'c>(
+    db: impl sqlx::Executor<'c, Database = sqlx::Any>,
+    offer_id: &str,
+    now: i64,
+) -> Result<Option<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT expires_at FROM offer_files WHERE offer_id = $1 AND name = 'hello' AND expires_at > $2",
+    )
+    .bind(offer_id)
+    .bind(now)
+    .fetch_optional(db)
+    .await
 }
 
 /// One file of a live offer, or `404`.

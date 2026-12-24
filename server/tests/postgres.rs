@@ -268,3 +268,32 @@ async fn a_sweep_keeps_a_daily_counter_for_its_whole_day() {
             .unwrap();
     assert_eq!(left, vec!["kept".to_owned()]);
 }
+
+/// A shared window dated after the clock, because the wall clock stepped back
+/// since it opened, restarts. Refusing until the clock caught up would lock the
+/// client out for the whole step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shared_window_dated_after_a_clock_step_back_restarts() {
+    let Some((_a, _b, db)) = two_instances().await else {
+        return;
+    };
+    let clock_secs = Arc::new(AtomicU64::new(1_000));
+    let reading = Arc::clone(&clock_secs);
+    let clock: Clock = Arc::new(move || Duration::from_secs(reading.load(Ordering::SeqCst)));
+    let pool = sqlx::AnyPool::connect(db.url()).await.unwrap();
+    let limiter = RateLimiter::shared(
+        "stepped",
+        pool,
+        b"test secret".to_vec(),
+        1,
+        Duration::from_secs(60),
+    )
+    .with_clock(clock);
+    assert!(limiter.check("client").await.is_ok());
+    assert!(limiter.check("client").await.is_err());
+    clock_secs.store(500, Ordering::SeqCst);
+    assert!(
+        limiter.check("client").await.is_ok(),
+        "a window dated after the clock restarts"
+    );
+}

@@ -418,7 +418,8 @@ then whoever an applied `owner` entry names. For an entry in a stored segment:
 - `owner`, `kit` and `remove` of another device apply only from the owner. `owner` must name
   another device that is not removed.
 - A device may remove itself. The owner may remove itself only when no other device is left: it
-  transfers ownership first. Any member's `add` applies. A `rekey` changes the actor's own keys
+  transfers ownership first. Any member's `add` applies, unless its device id or one of its keys has been held by a
+  device of the pool, removed ones included. A `rekey` changes the actor's own keys
   only.
 - `rotate`, `upgrade` and `delete` change nothing on the server.
 
@@ -437,7 +438,7 @@ Who may sign each type. Clients refuse any other signer:
 - `upgrade`: parsed, then refused by chain rules while no protocol above this build's exists. A
   device never applies one, so a build that cannot follow a protocol refuses its entry.
 - `recover-start`: the recovery kit. No recovery is open, the kit is not spent, and the chain does
-  not know the device id: no member, removed device or earlier recovery used it. A recover-cancel or a recover-complete spends the kit until a kit entry replaces it,
+  not know the device id or its keys: no member, removed device or earlier recovery used them. A recover-cancel or a recover-complete spends the kit until a kit entry replaces it,
   so words that recovered once do not recover again.
 - `recover-cancel`: an active member, naming the device of the open recovery. The recovery closes,
   the device is refused, and the kit is due for replacement.
@@ -1048,8 +1049,8 @@ ledger, and the sync server never sees who bought what. Checked before the chall
 | 500 | `internal` | The server failed. It logs the cause and says nothing about it here. Retry later. |
 | 503 | `server_busy` | A cap is reached (live challenges, offers, pools, relay pairings, or request body bytes), or the server is at its concurrency limit. Retry after `Retry-After` seconds. |
 | 503 | `unhealthy` | `GET /healthz` only: the database does not answer. |
-| 507 | `quota_exceeded` | The pool's byte limit (`KODSYNC_POOL_BYTES`) would be passed by a file write. Has `limit`. |
-| 507 | `device_quota_exceeded` | A file write would take the writing device past half the pool's byte limit on `wraps/`, `offers/`, `clock/`, `recover/` or `blobs/`. Has `limit`. |
+| 507 | `quota_exceeded` | The pool's byte limit (`KODSYNC_POOL_BYTES`) would be passed by a file write. A write that applies no chain entry stops at three quarters of it. Has `limit`. |
+| 507 | `device_quota_exceeded` | A file write would take the writing device past half the pool's byte limit on `feeds/`, `wraps/`, `offers/`, `clock/`, `recover/` or `blobs/`. A segment that removes a member is not refused. Has `limit`. |
 
 ## Shared shapes
 

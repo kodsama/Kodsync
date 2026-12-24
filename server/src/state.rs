@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::db::Backend;
 use crate::error::ApiError;
 use crate::protocol::BUSY_RETRY_SECS;
-use crate::ratelimit::{Clock, RateLimiter, bucket_of, site_key, system_clock};
+use crate::ratelimit::{Clock, RateLimiter, bucket_of, monotonic_clock, site_key, system_clock};
 use crate::relay::Relay;
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -53,7 +53,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    fn new(enabled: bool, shared: Option<(AnyPool, Vec<u8>)>, clock: Clock) -> Self {
+    fn new(enabled: bool, shared: Option<(AnyPool, Vec<u8>)>, clock: Clock, timer: Clock) -> Self {
         let limiter = |name: &'static str, limit, window| {
             let l = match &shared {
                 Some((db, secret)) => {
@@ -61,7 +61,7 @@ impl Limits {
                 }
                 None => RateLimiter::new(limit, window),
             }
-            .with_clock(clock.clone());
+            .with_clocks(clock.clone(), timer.clone());
             if enabled { l } else { l.off() }
         };
         Self {
@@ -222,24 +222,35 @@ impl AppState {
     /// Opens the database `config` names and builds the state on it. Every
     /// process on a shared database opens it this way.
     pub async fn open(config: Config) -> Result<Self, sqlx::Error> {
-        Self::open_with_clock(config, system_clock()).await
+        Self::open_timed(config, system_clock(), monotonic_clock()).await
     }
 
-    /// As `open`, with the rate limiters reading `clock`. Tests hold time still
-    /// with it; the server itself always uses the wall clock.
+    /// As `open`, with the server and the rate limiters reading `clock`. Tests
+    /// hold time still with it; the server itself always uses the wall clock.
     pub async fn open_with_clock(config: Config, clock: Clock) -> Result<Self, sqlx::Error> {
+        Self::open_timed(config, clock.clone(), clock).await
+    }
+
+    /// `clock` is the wall time the server stores; `timer` is what local rate
+    /// windows count on.
+    async fn open_timed(config: Config, clock: Clock, timer: Clock) -> Result<Self, sqlx::Error> {
         let db = crate::db::open(&config.database_url).await?;
         let secret = crate::db::rate_secret(&db).await?;
-        Ok(Self::new(config, db, secret, clock))
+        Ok(Self::new(config, db, secret, clock, timer))
     }
 
     /// `rate_secret` keys every address bucket. Postgres also shares its limits
     /// across processes under it.
-    fn new(config: Config, db: AnyPool, rate_secret: Vec<u8>, clock: Clock) -> Self {
+    fn new(config: Config, db: AnyPool, rate_secret: Vec<u8>, clock: Clock, timer: Clock) -> Self {
         let backend = config.backend();
         let bucket_secret: Arc<[u8]> = Arc::from(rate_secret.as_slice());
         let shared = (backend == Backend::Postgres).then(|| (db.clone(), rate_secret));
-        let limits = Arc::new(Limits::new(config.rate_limits, shared, clock.clone()));
+        let limits = Arc::new(Limits::new(
+            config.rate_limits,
+            shared,
+            clock.clone(),
+            timer,
+        ));
         let gauges = Arc::new(Gauges {
             challenges: Gauge::new(
                 "SELECT COUNT(*) FROM challenges WHERE expires_at > $1",

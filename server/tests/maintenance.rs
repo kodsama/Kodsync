@@ -4,6 +4,7 @@
 mod common;
 
 use common::*;
+use kodsync::chain::Kind;
 use kodsync::db::Backend;
 use kodsync::maintenance::{run, sweep};
 use kodsync::now;
@@ -102,4 +103,74 @@ async fn a_failing_sweep_does_not_stop_the_timer() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!timer.is_finished());
     timer.abort();
+}
+
+/// A removed device's byte charge goes with its row. Its files stay in the
+/// pool, charged to nobody.
+#[tokio::test]
+async fn a_swept_device_takes_its_byte_charge_with_its_row() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let add = (
+        SEG_CHAIN,
+        entry(
+            &pool.app,
+            &pool.id,
+            1,
+            &[0; 64],
+            Kind::Add,
+            &pool.owner.id,
+            &device_payload(&bob),
+            &pool.owner.key,
+        ),
+    );
+    h.write_segment(&pool, &pool.token, &pool.owner, 1, &[add])
+        .await
+        .expect(201);
+    let bob_token = h.token(&pool.id, &bob).await;
+    h.put_file(&pool.id, &bob_token, "wraps/bob", vec![0; 4096])
+        .await
+        .expect(201);
+    let remove = (
+        SEG_CHAIN,
+        entry(
+            &pool.app,
+            &pool.id,
+            2,
+            &[0; 64],
+            Kind::Remove,
+            &pool.owner.id,
+            &remove_payload(&bob.id),
+            &pool.owner.key,
+        ),
+    );
+    h.write_segment(&pool, &pool.token, &pool.owner, 2, &[remove])
+        .await
+        .expect(201);
+    sqlx::query("UPDATE devices SET removed_on = '2000-01-01' WHERE pool_id = $1 AND id = $2")
+        .bind(&pool.id)
+        .bind(&bob.id)
+        .execute(&h.state.db)
+        .await
+        .unwrap();
+    let charged: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM device_bytes WHERE device_id = $1")
+        .bind(&bob.id)
+        .fetch_one(&h.state.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        charged, 1,
+        "the removed device holds a charge until the sweep"
+    );
+    sweep(&h.state, now()).await.unwrap();
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM device_bytes WHERE device_id = $1")
+        .bind(&bob.id)
+        .fetch_one(&h.state.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "the sweep drops the charge with the device row");
+    h.get_file(&pool.id, &pool.token, "wraps/bob")
+        .await
+        .expect(200);
 }

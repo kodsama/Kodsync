@@ -69,7 +69,11 @@ Write checks the server runs:
   is not removed (the kit, for recover-start and recover-complete alone). Only the owner's `owner`,
   `kit` and `remove` of another device apply. A device may remove itself, any member's `add`
   applies, and a `rekey` changes the actor's own keys. A refused entry changes nothing, and the
-  segment is still stored: devices judge the chain.
+  segment is still stored: devices judge the chain. An owner entry that names a device the server
+  has not seen waits and applies when that device's add lands. An add or a recovery start for a
+  device id the pool has held, removed ones included, or for a public key a device of the pool has
+  held, is refused. A recovery complete moves ownership only for a device it admitted, and only
+  when it is newer than the owner entry already applied.
 - `POST /v1/feed-pools` applies the `entries` it carries by the same rules. The registering device
   must then be a member with the keys it sent, else `403 device_not_member`. It must also sign
   `create-pool` over a fresh challenge with the key the chain holds for it, else `401
@@ -547,11 +551,13 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
   source counts by its /64, since a host holds a whole prefix, and an IPv4-mapped address counts as
   its IPv4 address. A relayed connection has no source address of its own, and a relayed dialer
   cannot be told apart before its handshake, so all relayed connections share one cap of four.
-- **Device budget on a server route**: the files any member writes (`wraps/`, `offers/`, `clock/`,
-  `recover/`, `blobs/`) count against the device that wrote them. A device may hold half the pool's
-  byte limit (`KODSYNC_POOL_BYTES`) on those paths; a write past it answers `507 device_quota_exceeded`.
-  A feed does not count, since each segment in it is signed by its device. Files written before this
-  budget existed count against nobody. A recovery file is at most one chain entry, 20 KB.
+- **Device budget on a server route**: the files any member writes (feed segments, `wraps/`, `clock/`,
+  `recover/`, `blobs/`, `offers/`) count against the device that wrote them. A device may hold half the
+  pool's byte limit (`KODSYNC_POOL_BYTES`) on those; a write past it answers `507 device_quota_exceeded`.
+  A segment that removes a member who is still active is exempt, so the owner can remove a device while others fill the pool.
+  Writes that apply no chain entry stop at three quarters of the limit (`507 quota_exceeded`), so the
+  rest stays free for chain entries. A member relaying another device's segment does not move its cost.
+  Files written before these budgets count against nobody. A recovery file is at most one chain entry, 20 KB.
 - **Read budget on a server route**: each device may make 20,000 file reads a minute, listing and
   reading alike, and past it answers `429 rate_limited`. Writes have their own budget.
 - **Metadata**: file counts, padded sizes (the bucket: a coarse length class, never the exact length),

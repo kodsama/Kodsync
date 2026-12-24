@@ -68,9 +68,25 @@ create pools. Set the keys or bind a loopback address.
 
 Everything else is a constant: a pool file at most 8 MiB, a feed segment at most
 8 MiB, a chain entry at most 20 KiB, offers open for 15 minutes, session tokens
-3600 s, challenges 60 s. Each pool file costs at least 1 KiB of the pool's bytes, so
-empty files cannot fill the store with rows. A JSON body over 1 MiB answers
+3600 s, challenges 60 s. A JSON body over 1 MiB answers
 `413 body_too_large`.
+
+Budgets. A file costs at least 1 KiB of the pool's byte limit (`KODSYNC_POOL_BYTES`).
+Two more limits apply inside it:
+
+- A device holds at most half the limit across its own files: its feed segments and its
+  files under `wraps/`, `offers/`, `clock/`, `recover/` and `blobs/`. A segment that removes
+  a member (the owner removing another device, or a device removing itself) is not refused
+  for this budget.
+- A write that applies no chain entry stops at three quarters of the limit. The last quarter
+  is kept for chain entries, so a removal is not refused for quota while other writes fill
+  the pool. Writes that apply chain entries, and recovery starts and completes, may use the
+  whole limit.
+
+The budgets bound each device, not a group of members who fill the pool together. A delete
+frees what its file was charged. A file written before the 1 KiB minimum was charged its
+length, so deleting it frees up to 1 KiB more than it counted, and the count stops at zero.
+Files written before the budgets were added count against no device.
 
 Each device may make 2048 file writes a minute, across all its pools. A device past
 it answers `429 rate_limited`. An address may write 40 offer files an hour (one
@@ -140,7 +156,8 @@ What the processes share, through the database:
 
 - Every write. Writes to one pool take an advisory lock on that pool, so its files
   and quota stay exact across processes. Writes that check a server-wide cap (pool
-  creation, offers) take one server-wide lock.
+  creation, offers) take one server-wide lock, but the count they check is the cached
+  one described below.
   Writes to different pools run in parallel. SQLite has one write lock for all.
 - Rate limits: one counter per client key and limit, in the `rate_windows` table.
   The key is an HMAC-SHA512 of the address, under a random secret that every process
@@ -390,6 +407,12 @@ holds the authority its kind needs. The owner alone makes an owner, a kit, or a
 removal of another device. A device may add a member, rekey its own keys, or
 remove itself. The recovery kit signs only recovery entries. An entry that fails
 this changes nothing, and the segment that carries it is still stored.
+An owner entry that names a device the server has not seen yet waits: the server keeps it
+with its segment and applies it once that device's add lands, so both orders end with the
+same owner. A device id the pool has held, removed ones included, cannot be added or
+recovered again, and neither can a public key a device of the pool has held, past keys
+included. A recovery complete moves ownership only when its device was admitted and the
+complete is newer than the owner entry already applied.
 
 Offer files. An `answer`, `reveal` or `welcome` file does not need the owner token.
 Every offer file is sealed and authenticated under keys derived from the QR secret,

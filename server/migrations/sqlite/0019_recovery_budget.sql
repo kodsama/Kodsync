@@ -19,3 +19,24 @@ CREATE TABLE device_bytes (
     bytes INTEGER NOT NULL,
     PRIMARY KEY (pool_id, device_id)
 ) STRICT, WITHOUT ROWID;
+-- Every public key a device of the pool has held, sign or box, past keys
+-- included. A new device may not take one of them.
+CREATE TABLE pool_keys (
+    pool_id TEXT NOT NULL REFERENCES pools (id) ON DELETE CASCADE,
+    public_key BLOB NOT NULL,
+    PRIMARY KEY (pool_id, public_key)
+) STRICT, WITHOUT ROWID;
+INSERT INTO pool_keys (pool_id, public_key) SELECT pool_id, sign_pub FROM devices WHERE true
+    ON CONFLICT DO NOTHING;
+INSERT INTO pool_keys (pool_id, public_key) SELECT pool_id, box_pub FROM devices WHERE true
+    ON CONFLICT DO NOTHING;
+-- Chain entries from feed segments the server could not apply yet, with the
+-- segment's path and the entry's place in it. An owner entry names a device
+-- the server has not seen; it applies when that device lands.
+CREATE TABLE pending_entries (
+    pool_id TEXT NOT NULL REFERENCES pools (id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    entry_index INTEGER NOT NULL,
+    entry BLOB NOT NULL,
+    PRIMARY KEY (pool_id, path, entry_index)
+) STRICT, WITHOUT ROWID;

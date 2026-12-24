@@ -72,8 +72,18 @@ async fn sweep_all(state: &AppState, now: i64) -> Result<(), ApiError> {
     // An offer's files expire together with its hello.
     purge_expired(state, "offer_files", "offer_id, name", now, "").await?;
     let mut tx = begin_write(state, Scope::Rows).await?;
+    // A device's byte charge goes with its row. Its files stay, and count
+    // against the pool, but no device is charged for them any more.
+    let gone = crate::day(now - REMOVED_KEEP_DAYS * 86_400);
+    sqlx::query(
+        "DELETE FROM device_bytes WHERE (pool_id, device_id) IN
+         (SELECT pool_id, id FROM devices WHERE status = 'removed' AND removed_on <= $1)",
+    )
+    .bind(&gone)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM devices WHERE status = 'removed' AND removed_on <= $1")
-        .bind(crate::day(now - REMOVED_KEEP_DAYS * 86_400))
+        .bind(&gone)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;

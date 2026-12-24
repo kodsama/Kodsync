@@ -7,8 +7,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::marker::PhantomData;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::sync::OnceLock;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::HeaderMap;
@@ -38,6 +39,13 @@ pub fn system_clock() -> Clock {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
     })
+}
+
+/// Time since the first call, on the monotonic clock. Local windows count on
+/// it, so a step of the wall clock cannot end or stretch a window.
+pub fn monotonic_clock() -> Clock {
+    static START: OnceLock<Instant> = OnceLock::new();
+    Arc::new(|| START.get_or_init(Instant::now).elapsed())
 }
 
 struct Window {
@@ -94,19 +102,26 @@ pub struct RateLimiter {
     limit: u32,
     max_keys: usize,
     window: Duration,
+    /// The wall clock shared rows are dated by.
     clock: Clock,
+    /// The clock local windows count on.
+    timer: Clock,
     table: Mutex<Table>,
     shared: Option<Shared>,
 }
 
 /// One statement counts the request and returns the window's count and start.
-/// A window that has run out (started at or before `now - window`) restarts.
+/// A window that has run out restarts. So does one dated after `now`: the wall
+/// clock stepped back since it opened, and it would otherwise refuse until the
+/// clock caught up with it.
 const SHARED_COUNT: &str = "INSERT INTO rate_windows (limiter, bucket, started_at, hits)
      VALUES ($1, $2, CAST($3 AS BIGINT), 1)
      ON CONFLICT (limiter, bucket) DO UPDATE SET
        started_at = CASE WHEN rate_windows.started_at <= CAST($3 AS BIGINT) - CAST($4 AS BIGINT)
+                           OR rate_windows.started_at > CAST($3 AS BIGINT)
                          THEN CAST($3 AS BIGINT) ELSE rate_windows.started_at END,
        hits = CASE WHEN rate_windows.started_at <= CAST($3 AS BIGINT) - CAST($4 AS BIGINT)
+                        OR rate_windows.started_at > CAST($3 AS BIGINT)
                    THEN 1 ELSE rate_windows.hits + 1 END
      RETURNING hits, started_at";
 
@@ -118,6 +133,7 @@ impl RateLimiter {
             max_keys: MAX_KEYS,
             window,
             clock: system_clock(),
+            timer: monotonic_clock(),
             table: Mutex::new(Table::default()),
             shared: None,
         }
@@ -138,8 +154,15 @@ impl RateLimiter {
         }
     }
 
-    pub fn with_clock(mut self, clock: Clock) -> Self {
+    /// Reads `clock` for both the shared rows and the local windows. Tests move
+    /// time with it.
+    pub fn with_clock(self, clock: Clock) -> Self {
+        self.with_clocks(clock.clone(), clock)
+    }
+
+    pub fn with_clocks(mut self, clock: Clock, timer: Clock) -> Self {
         self.clock = clock;
+        self.timer = timer;
         self
     }
 
@@ -186,7 +209,7 @@ impl RateLimiter {
         let Ok(mut table) = self.table.lock() else {
             return Err(ApiError::rate_limited(self.window.as_secs().max(1)));
         };
-        let now = (self.clock)();
+        let now = (self.timer)();
         table.drop_expired(now, self.window);
         if let Some(window) = table.windows.get_mut(key) {
             if window.count >= self.limit {
@@ -568,5 +591,23 @@ mod tests {
     fn a_forwarded_ipv6_address_is_reduced_to_its_slash_64() {
         let h = headers(&["2001:db8:aa:bb:1:2:3:4"]);
         assert_eq!(client_key(true, &h, peer()), "2001:db8:aa:bb::/64");
+    }
+
+    #[tokio::test]
+    async fn a_local_window_counts_on_its_timer_not_the_wall_clock() {
+        let wall_secs = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
+        let wall_read = wall_secs.clone();
+        let wall: Clock = Arc::new(move || {
+            Duration::from_secs(wall_read.load(std::sync::atomic::Ordering::SeqCst))
+        });
+        let timer: Clock = Arc::new(|| Duration::from_secs(0));
+        let limiter = RateLimiter::new(1, Duration::from_secs(60)).with_clocks(wall.clone(), timer);
+        assert_eq!(wall(), Duration::from_secs(1_000));
+        assert!(limiter.check("key").await.is_ok());
+        wall_secs.store(10 * 86_400, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            limiter.check("key").await.is_err(),
+            "the window is open on its own timer, whatever the wall clock reads"
+        );
     }
 }

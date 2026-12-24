@@ -19,6 +19,28 @@ CREATE TABLE device_bytes (
     bytes BIGINT NOT NULL,
     PRIMARY KEY (pool_id, device_id)
 );
--- Path ranges compare in byte order, so a listing's prefix range uses the
--- primary key whatever the database's locale.
-ALTER TABLE pool_files ALTER COLUMN path TYPE TEXT COLLATE "C";
+-- Path ranges compare in byte order, so a listing's prefix range uses this
+-- index whatever the database's locale. It is an index on an expression, so
+-- the column keeps its collation and no table rewrite runs.
+CREATE INDEX pool_files_path_c ON pool_files (pool_id, (path COLLATE "C"));
+-- Every public key a device of the pool has held, sign or box, past keys
+-- included. A new device may not take one of them.
+CREATE TABLE pool_keys (
+    pool_id TEXT NOT NULL REFERENCES pools (id) ON DELETE CASCADE,
+    public_key BYTEA NOT NULL,
+    PRIMARY KEY (pool_id, public_key)
+);
+INSERT INTO pool_keys (pool_id, public_key) SELECT pool_id, sign_pub FROM devices
+    ON CONFLICT DO NOTHING;
+INSERT INTO pool_keys (pool_id, public_key) SELECT pool_id, box_pub FROM devices
+    ON CONFLICT DO NOTHING;
+-- Chain entries from feed segments the server could not apply yet, with the
+-- segment's path and the entry's place in it. An owner entry names a device
+-- the server has not seen; it applies when that device lands.
+CREATE TABLE pending_entries (
+    pool_id TEXT NOT NULL REFERENCES pools (id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    entry_index BIGINT NOT NULL,
+    entry BYTEA NOT NULL,
+    PRIMARY KEY (pool_id, path, entry_index)
+);
