@@ -6,7 +6,7 @@
 use axum::http::header::{AUTHORIZATION, HOST};
 use axum::http::{HeaderValue, Request};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use kodsync::auth::{bearer, origins};
+use kodsync::auth::{bearer, sign_in_origin};
 use kodsync::wire::decode_signature;
 use libfuzzer_sys::fuzz_target;
 
@@ -25,10 +25,9 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(token, token.trim());
         }
         parts.headers.insert(HOST, value);
-        for origin in origins(None, &parts.headers) {
-            assert!(origin.starts_with("https://"), "{origin}");
-            assert_eq!(origin, origin.to_ascii_lowercase());
-        }
+        let origin = sign_in_origin(None, &parts.headers);
+        assert!(origin.starts_with("https://"), "{origin}");
+        assert_eq!(origin, origin.to_ascii_lowercase());
     }
     let Ok(text) = std::str::from_utf8(signature) else {
         return;
