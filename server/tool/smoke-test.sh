@@ -25,12 +25,14 @@ done
 # curl from a runner's OpenSSL cannot offer ML-KEM, so the client is the OpenSSL that the
 # workflow built, reached through OPENSSL_BIN.
 openssl_bin="${OPENSSL_BIN:-openssl}"
+# The host port compose publishes the proxy on; CI picks a free one, since a runner may hold 443.
+https_port="${KODSYNC_HTTPS_PORT:-443}"
 tls_out=$(printf 'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' |
   LD_LIBRARY_PATH="${KODSYNC_OPENSSL_DIR:-}" "$openssl_bin" s_client \
-    -connect 127.0.0.1:443 -servername localhost -verify_hostname localhost \
+    -connect "127.0.0.1:$https_port" -servername localhost -verify_hostname localhost \
     -CAfile "$server/secrets/tls/fullchain.pem" -verify_return_error -ign_eof \
     -tls1_3 -groups MLKEM1024 -sigalgs mldsa87 -ciphersuites TLS_AES_256_GCM_SHA384 2>&1) ||
-  fail "the TLS handshake or request on 127.0.0.1:443 failed"
+  fail "the TLS handshake or request on 127.0.0.1:$https_port failed"
 grep -q 'Negotiated TLS1.3 group: MLKEM1024' <<<"$tls_out" || fail "the handshake did not use ML-KEM-1024"
 grep -q 'HTTP/1.1 200' <<<"$tls_out" || fail "/healthz through the public listener did not return 200"
 grep -q '^ok' <<<"$tls_out" || fail "/healthz through the public listener did not return ok"
