@@ -19,6 +19,11 @@ Fixes from a second audit of the package.
   `SocketException`, `http.ClientException`, `PeerException` or `TlsFailure`.
 - `RecordTooLargeException` is no longer exported; no public call throws it.
 
+### Added
+
+- `MalformedListingException`: a store raises it for a listing it cannot read as names. At a
+  top-level listing it takes the route down, as `FolderLimitException` does.
+
 ### Security
 
 - A recovery kit entry no longer outranks a member's entry at the same seq. Such a fork has no

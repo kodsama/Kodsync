@@ -13,6 +13,7 @@ export 'src/local_discovery.dart' show LocalDiscovery;
 export 'src/folder_store.dart'
     show
         FolderLimitException,
+        MalformedListingException,
         FolderLimits,
         FolderStore,
         RouteUnavailableException;
