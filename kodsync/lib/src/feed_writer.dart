@@ -126,6 +126,10 @@ class FeedWriter {
   }) async {
     final high = await archive.highestSeq(deviceId);
     if (high == null) return;
+    final floor = _deletionFloor(view, activeMembers);
+    // A snapshot that deletes nothing only adds a segment, so it waits until
+    // every other active member has verified some of this feed.
+    if (floor == null) return;
     final carried = <FeedEntry>[];
     final kept = <String>{};
     for (var seq = 0; seq <= high; seq++) {
@@ -151,19 +155,38 @@ class FeedWriter {
       );
     }
     await append(carried);
+    await _deleteThrough(floor);
+  }
 
-    var floor = high;
+  /// The highest seq whose segments may be deleted, or null while a member
+  /// blocks it. Every active member that has verified a segment of this feed
+  /// must claim the seq, and the floor never passes what this read verified of
+  /// this feed. A claim cannot pass that bound: the read ignores a seen entry
+  /// past the newest segment it holds (see [FeedView.seenBy]).
+  int? _deletionFloor(FeedView view, Set<String> activeMembers) {
+    final own = view.seen[deviceId];
+    if (own == null) return null;
+    var floor = own;
     for (final member in activeMembers) {
       if (member == deviceId) continue;
       // A member with no verified segment has read nothing yet. It reads the
       // snapshot when it arrives, so it cannot need what is deleted.
       if (!view.seen.containsKey(member)) continue;
       final verified = view.seenBy[member]?[deviceId];
-      if (verified == null || verified < 0) return;
-      if (verified < floor) floor = verified;
+      if (verified == null || verified < 0) return null;
+      floor = min(floor, verified);
     }
-    for (var seq = 0; seq <= floor; seq++) {
-      await folder.delete(segmentPath(deviceId, seq));
+    return floor;
+  }
+
+  /// Deletes this device's segments at or below [floor] that the folder still
+  /// holds. The listing finds them, so a run starts where the last one stopped
+  /// instead of walking every seq from 0.
+  Future<void> _deleteThrough(int floor) async {
+    final dir = 'feeds/$deviceId';
+    for (final name in await folder.list(dir)) {
+      final seq = segmentSeqOf(name);
+      if (seq != null && seq <= floor) await folder.delete('$dir/$name');
     }
   }
 

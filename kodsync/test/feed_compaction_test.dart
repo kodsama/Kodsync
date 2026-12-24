@@ -20,8 +20,14 @@ const _pool = 'K7M2XD4RTPV9QW3H';
 class _Folder implements FolderStore {
   final Map<String, Uint8List> files = {};
 
+  /// Every path a compaction deleted, in order.
+  final List<String> deleted = [];
+
   @override
-  Future<List<String>> list(String dir) async => const [];
+  Future<List<String>> list(String dir) async => [
+    for (final p in files.keys)
+      if (p.startsWith('$dir/')) p.substring(dir.length + 1),
+  ]..sort();
 
   @override
   Future<Uint8List?> read(String path) async => files[path];
@@ -34,7 +40,10 @@ class _Folder implements FolderStore {
   }
 
   @override
-  Future<void> delete(String path) async => files.remove(path);
+  Future<void> delete(String path) async {
+    deleted.add(path);
+    files.remove(path);
+  }
 
   @override
   Future<int?> modifiedMs(String path) async => null;
@@ -176,10 +185,12 @@ void main() {
         p.folder.files.containsKey(segmentPath('AAAAAAAAAAAAAAAAAAAAAA', 1)),
         isTrue,
       );
+      // Blocked before the snapshot is written, so no segment is added either.
       expect(
         p.folder.files.containsKey(segmentPath('AAAAAAAAAAAAAAAAAAAAAA', 3)),
-        isTrue,
+        isFalse,
       );
+      expect(p.folder.deleted, isEmpty);
     });
 
     test('once every member has verified a segment it is deleted, and the '
@@ -300,6 +311,50 @@ void main() {
         );
       },
     );
+
+    test('a later compaction deletes only what the last one left, not from '
+        'seq 0 again', () async {
+      final p = await _Pool.make();
+      const a = 'AAAAAAAAAAAAAAAAAAAAAA';
+      const b = 'BAAAAAAAAAAAAAAAAAAAAA';
+      await p.ownerWriter.append([_record(1)]);
+      await p.bobWriter.publishSeen({a: 1});
+      await p.ownerWriter.compact(
+        view: await p.view(p.ownerArchive),
+        activeMembers: {a, b},
+      );
+      expect(p.folder.deleted, [segmentPath(a, 0), segmentPath(a, 1)]);
+
+      p.folder.deleted.clear();
+      await p.ownerWriter.append([_record(2)]);
+      await p.bobWriter.publishSeen({a: 3});
+      await p.ownerWriter.compact(
+        view: await p.view(p.ownerArchive),
+        activeMembers: {a, b},
+      );
+      expect(p.folder.deleted, [segmentPath(a, 2), segmentPath(a, 3)]);
+    });
+
+    test('a feed this read did not verify is never compacted', () async {
+      final p = await _Pool.make();
+      await p.ownerWriter.append([_record(1)]);
+      await p.bobWriter.publishSeen({'AAAAAAAAAAAAAAAAAAAAAA': 1});
+      final bobOnly = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [(await p.bobArchive.segment('BAAAAAAAAAAAAAAAAAAAAA', 1))!],
+        archive: MemoryFeedArchive(),
+      );
+      expect(bobOnly.seen.containsKey('AAAAAAAAAAAAAAAAAAAAAA'), isFalse);
+
+      await p.ownerWriter.compact(
+        view: bobOnly,
+        activeMembers: {'AAAAAAAAAAAAAAAAAAAAAA', 'BAAAAAAAAAAAAAAAAAAAAA'},
+      );
+      expect(p.folder.deleted, isEmpty);
+      expect(await p.ownerArchive.highestSeq('AAAAAAAAAAAAAAAAAAAAAA'), 1);
+    });
 
     test('an admitted member with no segment is reported silent until it '
         'writes', () async {
