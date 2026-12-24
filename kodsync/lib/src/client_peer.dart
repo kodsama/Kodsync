@@ -42,6 +42,13 @@ const int kInboundUnauthedPerSource = 2;
 /// connection has no source address of its own.
 const String kRelayedBucket = 'relayed';
 
+/// Most relayed connections that may be in their TLS handshake at once. A relayed
+/// dialer cannot be told apart before its handshake: each pairing is a fresh
+/// relay socket on the same token. A cap per pairing would never bind, so one
+/// flood would take every queue slot and starve direct peers; one shared cap
+/// keeps a stalled pairing from holding more than its share.
+const int kRelayedUnauthedMax = 4;
+
 /// Most time an inbound connection may take to complete its TLS handshake and
 /// be admitted. Only a member or the kit gets past it, so the wait is short.
 const Duration kInboundHandshakeMax = Duration(seconds: 10);
@@ -960,13 +967,16 @@ extension _PeerServing on Kodsync {
     required String endpoint,
     bool relayed = false,
   }) async {
-    // A relayed connection has no address of its own, so all of them count
-    // against one bucket; the relay cannot be flooded past the cap either.
+    // A relayed connection has no address of its own, so the relayed ones share
+    // one bucket; the relay cannot be flooded past its cap either.
     final source = relayed || channel is! StreamPeerChannel
         ? kRelayedBucket
         : inboundBucket(channel.remoteAddress ?? '');
+    final cap = source == kRelayedBucket
+        ? kRelayedUnauthedMax
+        : kInboundUnauthedPerSource;
     if (server._inbound >= kInboundQueueMax ||
-        (server._unauthed[source] ?? 0) >= kInboundUnauthedPerSource) {
+        (server._unauthed[source] ?? 0) >= cap) {
       await closeQuietly(channel);
       return;
     }

@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/client.dart'
-    show kInboundUnauthedPerSource, kRelayRetryEvery;
+    show kInboundUnauthedPerSource, kRelayedUnauthedMax, kRelayRetryEvery;
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
@@ -113,9 +113,12 @@ void main() {
       host: '127.0.0.1',
     );
     addTearDown(serve.close);
+    // Relayed handshakes share a cap above the per-source one, so one stalled
+    // relayed peer does not hold the second one out.
+    expect(kRelayedUnauthedMax, greaterThan(kInboundUnauthedPerSource));
     expect(
       await firstClosed.future.timeout(const Duration(seconds: 5)),
-      kInboundUnauthedPerSource,
+      kRelayedUnauthedMax,
     );
   });
 }
