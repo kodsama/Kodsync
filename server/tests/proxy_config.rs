@@ -98,6 +98,25 @@ fn the_toggle_gates_the_admin_location_on_the_public_listener() {
 
 /// The admin routes are served on their own port, which the public listener's
 /// `/` never proxies to: a request on the public port cannot reach them.
+/// Only a request whose Host is the configured name reaches the sync server. The
+/// default server answers every other name with 421, and the public listener is
+/// not the default.
+#[test]
+fn an_unknown_host_is_refused_before_the_api() {
+    let public = rendered("false");
+    let default = servers(&public)
+        .into_iter()
+        .find(|s| s.contains("default_server"))
+        .expect("default server");
+    assert!(default.contains("listen 8443 ssl default_server;"));
+    assert!(default.contains("server_name _;"));
+    assert!(default.contains("return 421;"));
+    assert!(!default.contains("proxy_pass"));
+    let public_server = &servers(&public)[0];
+    assert!(!public_server.contains("default_server"));
+    assert!(public_server.contains("server_name sync.example.com;"));
+}
+
 #[test]
 fn the_public_listener_proxies_the_api_to_the_public_port_only() {
     let public = rendered("false");
@@ -327,7 +346,7 @@ fn connections_and_timeouts_are_bounded() {
         "client_header_timeout 10s;",
         "client_body_timeout 15s;",
         "send_timeout 15s;",
-        "keepalive_timeout 15s;",
+        "keepalive_timeout 10s;",
         "keepalive_requests 200;",
     ] {
         assert!(conf.contains(line), "{line}");

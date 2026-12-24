@@ -296,9 +296,9 @@ what they ask for. It opens nothing and checks only who may write. The server's 
 [protocol.md](protocol.md#routes); this section covers what the route does to the pool.
 
 - **Registration.** `createPool` with a server route, or `addRoute` with one, registers the pool on
-  the server with `POST /v1/feed-pools`. The request carries the genesis entry, the chain entries after it, the device and an
-  optional entitlement. The registering device must be a member once the entries apply, else
-  `403 device_not_member`. An `addRoute` on a server that does not know the pool pushes every file the
+  the server with `POST /v1/feed-pools`. The request carries the genesis entry, the chain entries after it, the device, a
+  challenge with the device's signature over it, and an optional entitlement. The registering device must be a member
+  once the entries apply, else `403 device_not_member`, and its signature must verify with the key the chain holds for it. An `addRoute` on a server that does not know the pool pushes every file the
   replica holds (see Catch-up).
 - **Roots.** A pool's files live under `feeds`, `wraps`, `recover`, `offers`, `clock` and `blobs`.
   Other paths are refused. A file is at most 8 MiB (`413 file_too_large`). Each pool has a byte quota on the server (`507 quota_exceeded`).

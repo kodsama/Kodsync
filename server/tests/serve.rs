@@ -11,11 +11,35 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 async fn listening() -> SocketAddr {
+    listening_with_cap(1024).await
+}
+
+async fn listening_with_cap(max_connections: usize) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("address");
     let app = Router::new().route("/", get(|| async { "ok" }));
-    tokio::spawn(serve(listener, app, std::future::pending()));
+    tokio::spawn(serve(
+        listener,
+        app,
+        max_connections,
+        std::future::pending(),
+    ));
     addr
+}
+
+/// Sends one request on `stream` and reads until the response body arrives.
+async fn get_ok(stream: &mut TcpStream) {
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: t\r\n\r\n")
+        .await
+        .expect("send a request");
+    let mut response = Vec::new();
+    while !response.ends_with(b"ok") {
+        let mut chunk = [0u8; 256];
+        let read = stream.read(&mut chunk).await.expect("read response");
+        assert_ne!(read, 0, "closed before the response");
+        response.extend_from_slice(&chunk[..read]);
+    }
 }
 
 /// True when the server closes the socket within a margin past the header timeout.
@@ -45,19 +69,37 @@ async fn an_idle_keep_alive_connection_is_dropped() {
     let mut stream = TcpStream::connect(listening().await)
         .await
         .expect("connect");
-    stream
+    get_ok(&mut stream).await;
+
+    assert!(closed_by_server(&mut stream).await);
+}
+
+/// At the cap, the next connection waits in the backlog until a slot frees.
+#[tokio::test]
+async fn a_connection_past_the_cap_waits_for_a_slot() {
+    let addr = listening_with_cap(1).await;
+    let mut first = TcpStream::connect(addr).await.expect("connect");
+    get_ok(&mut first).await;
+
+    let mut second = TcpStream::connect(addr).await.expect("connect");
+    second
         .write_all(b"GET / HTTP/1.1\r\nHost: t\r\n\r\n")
         .await
         .expect("send a request");
-    let mut response = Vec::new();
-    while !response.ends_with(b"ok") {
-        let mut chunk = [0u8; 256];
-        let read = stream.read(&mut chunk).await.expect("read response");
-        assert_ne!(read, 0, "closed before the response");
-        response.extend_from_slice(&chunk[..read]);
-    }
+    let mut chunk = [0u8; 256];
+    let early = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        second.read(&mut chunk),
+    )
+    .await;
+    assert!(early.is_err(), "answered while the cap was full");
 
-    assert!(closed_by_server(&mut stream).await);
+    drop(first);
+    let read = tokio::time::timeout(std::time::Duration::from_secs(5), second.read(&mut chunk))
+        .await
+        .expect("answered once a slot frees")
+        .expect("read response");
+    assert_ne!(read, 0);
 }
 
 #[tokio::test]
@@ -66,7 +108,7 @@ async fn shutdown_closes_an_open_connection_and_returns() {
     let addr = listener.local_addr().expect("address");
     let app = Router::new().route("/", get(|| async { "ok" }));
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve(listener, app, async {
+    let server = tokio::spawn(serve(listener, app, 1024, async {
         let _ = stopped.await;
     }));
     let mut stream = TcpStream::connect(addr).await.expect("connect");
@@ -107,7 +149,7 @@ async fn shutdown_returns_while_a_stream_stays_open() {
         }),
     );
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve(listener, app, async {
+    let server = tokio::spawn(serve(listener, app, 1024, async {
         let _ = stopped.await;
     }));
     let mut stream = TcpStream::connect(addr).await.expect("connect");

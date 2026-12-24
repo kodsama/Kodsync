@@ -721,20 +721,17 @@ Future<({Uint8List ct, Uint8List secret})> encapsulate(
 /// one app does not verify for another. [origin], `https://host[:port]` of
 /// the server the device dialed, binds the signature to that server: one
 /// that relays another server's challenge gets a signature the other refuses.
-/// Null gives the 1.3.0 form, which servers still take from older clients.
 Uint8List challengeMessage({
   required String purpose,
   required String app,
   required String challenge,
   required String poolId,
   required String deviceId,
-  String? origin,
+  required String origin,
 }) => cat([
   versioned('$purpose\n'),
   lpStr(app),
-  utf8.encode(
-    '$challenge\n$poolId\n$deviceId${origin == null ? '' : '\n$origin'}',
-  ),
+  utf8.encode('$challenge\n$poolId\n$deviceId\n$origin'),
 ]);
 
 void _ok(OpenSsl lib, int result, String call) {

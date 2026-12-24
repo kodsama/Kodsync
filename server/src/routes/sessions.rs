@@ -9,7 +9,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::AnyConnection;
 
-use crate::auth::{consume_challenge, issue_session, new_challenge, verify_signature};
+use crate::auth::{
+    consume_challenge, issue_session, new_challenge, sign_in_origin, verify_signature,
+};
 use crate::chain;
 use crate::db::{Scope, begin_write};
 use crate::error::ApiError;
@@ -88,6 +90,13 @@ pub struct FeedPoolBody {
     /// the genesis cannot register.
     #[serde(default)]
     entries: Vec<String>,
+    /// A fresh challenge from `POST /v1/challenges`, which `signature` answers.
+    challenge: String,
+    /// The registering device's signature over the `create-pool` message: the
+    /// genesis names the creator's key, and a member added by the chain has
+    /// the key its add entry names. The genesis alone is public, so it proves
+    /// nothing about who holds the key.
+    signature: String,
 }
 
 /// Registers a feed pool: the server then takes its files from members. The
@@ -99,6 +108,7 @@ pub async fn create_feed_pool(
     State(state): State<AppState>,
     _gate: Admit<CreatePool>,
     _day: Admit<CreatePoolDay>,
+    headers: HeaderMap,
     Body(body): Body<FeedPoolBody>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     if state.config.entitlement_keys.is_empty() && !state.config.open_pool_creation {
@@ -215,6 +225,20 @@ pub async fn create_feed_pool(
             ));
         }
     }
+    // The key is the chain's for this device, so the signature proves the
+    // registering device holds the key the chain names for it. Checked inside
+    // the transaction, which rolls back on refusal and leaves no pool row.
+    verify_signature(
+        "create-pool",
+        &body.app,
+        &body.challenge,
+        &body.pool_id,
+        &device.id,
+        &sign_in_origin(state.config.public_origin.as_deref(), &headers),
+        &device.sign_pub,
+        &body.signature,
+    )?;
+    consume_challenge(&mut tx, &body.challenge, now).await?;
     put_device(&mut tx, &body.pool_id, &device, "active", protocol, now).await?;
     let session = issue_session(&mut tx, &body.pool_id, &device.id, now).await?;
     tx.commit().await?;
@@ -272,7 +296,7 @@ pub async fn create_session(
         &body.challenge,
         &body.pool_id,
         &body.device_id,
-        &crate::auth::origins(state.config.public_origin.as_deref(), &headers),
+        &sign_in_origin(state.config.public_origin.as_deref(), &headers),
         &sign_pub,
         &body.signature,
     )?;

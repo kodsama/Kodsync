@@ -808,19 +808,23 @@ Every signed request uses a fresh server challenge, so no clock has to agree.
 POST /v1/challenges -> {"challenge": b64u(32 bytes), "expiresAt"}      (60 s, single use)
 message   = utf8("kodsync/2/" + purpose + "\n") || lp(app)
             || utf8(challenge + "\n" + poolId + "\n" + deviceId + "\n" + origin)
-purpose   = "session" | "delete-pool"
+purpose   = "session" | "delete-pool" | "create-pool"
 origin    = "https://" + host [+ ":" + port], host lower case, port only when the URL names one
 signature = b64u(P1(message)) by the device's key
 ```
 
 - `origin` binds the signature to the server the device dialed. A server that relays another
-  server's challenge gets a signature the real one refuses. The server takes `origin` equal to
-  `KODSYNC_PUBLIC_ORIGIN`, or to `https://` and the request's `Host`. An `http` origin is never
-  taken. Libraries before 1.4.0 sign the message without `"\n" + origin`; the server still takes
-  that form.
+  server's challenge gets a signature the real one refuses. A server with `KODSYNC_PUBLIC_ORIGIN`
+  takes that origin alone, whatever `Host` the request carries. A server without it runs on a
+  loopback address only (a development server) and takes `https://` and the request's `Host`. An
+  `http` origin is never taken. The form without the origin, which libraries before 1.4.0 sign, is
+  refused. Those libraries cannot sign in to a server of this version.
 
 - `session` is signed with the device's own key and sent to `POST /v1/sessions`. A device that
-  creates a pool on a server gets its session from `POST /v1/feed-pools` instead.
+  creates a pool on a server signs `create-pool` with its own key, over a challenge sent in the
+  same `POST /v1/feed-pools` body. The key is the one the chain holds for the registering device:
+  the creator's genesis key, or the key of the device's add entry. The genesis entry alone is
+  public and proves nothing about who holds the key.
 - An invited device activates on its first sign-in.
 - Deleting a pool needs a fresh `delete-pool` signature on top of the session token, by the caller's
   own key. Only the owner may delete (`403 not_permitted` otherwise).
@@ -993,7 +997,7 @@ ledger, and the sync server never sees who bought what. Checked before the chall
 | --- | --- | --- |
 | 400 | `invalid_request` | A field is missing, malformed or out of range, or a file path is not under a known root. `field` names it. |
 | 400 | `chain_invalid` | A chain entry does not parse, is of another type than its route takes, or its payload does not describe the request. |
-| 401 | `token_invalid` | Unknown or expired session token. Sign a new challenge. Also a delete or hello with an offer token that is not the owner's. |
+| 401 | `token_invalid` | Unknown or expired session token. Sign a new challenge. Also a delete or hello with an offer token that is not the owner's, or one that is not 64 bytes of base64url. |
 | 401 | `challenge_invalid` | Unknown, used or expired challenge. |
 | 401 | `signature_invalid` | The signature does not verify. Also an unknown pool or device at sign-in, so sign-in does not reveal which ids exist. |
 | 403 | `pool_mismatch` | The token belongs to another pool. |
@@ -1201,7 +1205,7 @@ refused and reported, and it is never applied.
 | `GET /healthz` | none | `200 ok`. `503 unhealthy` when the database does not answer. |
 | `GET /v1/meta` | none | `{"server": "kodsync", "api": 1, "protocol": {"min", "max", "recommended"}, "notices"}`. `"relay": true` when peers are on. The version is not published here. |
 | `POST /v1/challenges` | none | `201 {"challenge", "expiresAt"}`. Rate limited per address. |
-| `POST /v1/feed-pools` | signed genesis entry, entitlement when gated | Creates a pool on this server. Body `{"poolId", "app", "protocol", "device": DeviceIn, "chain", "entries", "entitlement"}`, where `entitlement` is needed only on a gated server. `chain` is the genesis entry, signed by its creator's own key; it names the recovery kit and carries its package. `entries` is optional: the chain entries after genesis, base64url, in seq order. The server applies them as it applies a segment's entries. Then the registering device must be a member with the keys it sent, else `403 device_not_member`. The owner is the genesis creator, then `owner` entries apply. `201 {"session"}`. `409 pool_exists`. A device that adds this server as a route to a pool it already has sends the same call with that pool's genesis entry and the entries since. |
+| `POST /v1/feed-pools` | signed genesis entry, entitlement when gated | Creates a pool on this server. Body `{"poolId", "app", "protocol", "device": DeviceIn, "chain", "entries", "challenge", "signature", "entitlement"}`, where `entitlement` is needed only on a gated server. `challenge` and `signature` are a fresh challenge and the registering device's `create-pool` signature over it, checked against the key the chain holds for that device (`401 signature_invalid` otherwise; the challenge is spent only by a registration that succeeds). `chain` is the genesis entry, signed by its creator's own key; it names the recovery kit and carries its package. `entries` is optional: the chain entries after genesis, base64url, in seq order. The server applies them as it applies a segment's entries. Then the registering device must be a member with the keys it sent, else `403 device_not_member`. The owner is the genesis creator, then `owner` entries apply. `201 {"session"}`. `409 pool_exists`. A device that adds this server as a route to a pool it already has sends the same call with that pool's genesis entry and the entries since. |
 | `POST /v1/sessions` | signed `session` | Body `{"poolId", "deviceId", "challenge", "signature", "client", "library", "protocolMin", "protocolMax"}`. Activates an invited device and updates its versions. `200 {"session", "status", "poolProtocol"}`. An unknown pool or device answers `401 signature_invalid`, as a bad signature does. |
 | `DELETE /v1/pools/{poolId}` | token + signed `delete-pool` | Body `{"challenge", "signature"}`. Owner only. Deletes the pool and every file in it, the kit package included. `204`. |
 | `GET /v1/pools/{poolId}/files?dir=<path>` | token | `{"names": [...]}`: the names one level below `dir`, files and folders alike. |

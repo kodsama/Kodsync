@@ -128,9 +128,9 @@ pub async fn delete(
     Body(proof): Body<Proof>,
 ) -> Result<StatusCode, ApiError> {
     auth.for_pool(&pool_id)?;
-    let origins = crate::auth::origins(state.config.public_origin.as_deref(), &headers);
+    let origin = crate::auth::sign_in_origin(state.config.public_origin.as_deref(), &headers);
     let verified = auth
-        .check_confirm(&state.db, "delete-pool", &auth.device_id, &origins, &proof)
+        .check_confirm(&state.db, "delete-pool", &auth.device_id, &origin, &proof)
         .await?;
     let mut tx = begin_write(&state, Scope::Pool(&pool_id)).await?;
     auth.recheck(&mut tx).await?;

@@ -821,6 +821,43 @@ class Kodsync {
     _DeviceKeys keys,
   ) => _openSessionFor(server, poolId, keys.id, keys.sign);
 
+  /// Registers a pool with [server] from its genesis [chain]. The request
+  /// carries a fresh challenge, signed with this device's key over the pool,
+  /// so the server takes the pool only from the device its chain names.
+  Future<Session> _createFeedPoolOn(
+    Uri server, {
+    required String poolId,
+    required int protocol,
+    required Uint8List chain,
+    List<Uint8List> entries = const [],
+    String? entitlement,
+  }) async {
+    final api = _apiFor(server);
+    final ch = await api.challenge();
+    final signature = await wireSign(
+      _dev.sign,
+      challengeMessage(
+        purpose: 'create-pool',
+        app: config.appId,
+        challenge: ch.challenge,
+        poolId: poolId,
+        deviceId: _dev.id,
+        origin: originOf(server),
+      ),
+    );
+    return api.createFeedPool(
+      poolId: poolId,
+      app: config.appId,
+      protocol: protocol,
+      device: _deviceIn(_descriptor),
+      chain: chain,
+      challenge: ch.challenge,
+      signature: signature,
+      entries: entries,
+      entitlement: entitlement,
+    );
+  }
+
   /// A session on [server] for [id] in pool [poolId], signed with [sign]: a
   /// device's own key, or a recovery kit's as [kKitDevice].
   Future<SessionGrant> _openSessionFor(
@@ -1264,11 +1301,10 @@ class Kodsync {
     try {
       await reachRoute(
         'the server',
-        () => _apiFor(origin).createFeedPool(
+        () => _createFeedPoolOn(
+          origin,
           poolId: p.keys.poolId,
-          app: config.appId,
           protocol: p.protocol,
-          device: _deviceIn(_descriptor),
           chain: entries.first,
           entries: entries.sublist(1),
         ),

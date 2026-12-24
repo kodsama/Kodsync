@@ -163,7 +163,14 @@ fn serves_health_and_warns_about_unsafe_settings() {
 #[test]
 fn open_pool_creation_refuses_to_start_on_a_public_address() {
     let dir = TempDir::new().expect("temp dir");
-    let child = spawn(&dir, "0.0.0.0:0", &[("KODSYNC_OPEN_POOL_CREATION", "true")]);
+    let child = spawn(
+        &dir,
+        "0.0.0.0:0",
+        &[
+            ("KODSYNC_OPEN_POOL_CREATION", "true"),
+            ("KODSYNC_PUBLIC_ORIGIN", "https://sync.example.com"),
+        ],
+    );
     let output = child.wait_with_output().expect("wait for exit");
 
     assert!(!output.status.success());
@@ -239,7 +246,14 @@ fn an_admin_address_opens_its_own_listener() {
 #[test]
 fn a_public_address_without_rate_limits_refuses_to_start() {
     let dir = TempDir::new().expect("temp dir");
-    let child = spawn(&dir, "0.0.0.0:0", &[("KODSYNC_RATE_LIMITS", "off")]);
+    let child = spawn(
+        &dir,
+        "0.0.0.0:0",
+        &[
+            ("KODSYNC_RATE_LIMITS", "off"),
+            ("KODSYNC_PUBLIC_ORIGIN", "https://sync.example.com"),
+        ],
+    );
     let output = child.wait_with_output().expect("wait for exit");
 
     assert!(!output.status.success());
@@ -247,10 +261,39 @@ fn a_public_address_without_rate_limits_refuses_to_start() {
     assert!(log.contains("KODSYNC_RATE_LIMITS"), "stderr: {log}");
 }
 
+/// Sign-ins are bound to the configured origin, so a public server must name it.
+#[test]
+fn a_public_address_without_an_origin_refuses_to_start() {
+    let dir = TempDir::new().expect("temp dir");
+    let child = spawn(&dir, "0.0.0.0:0", &[]);
+    let output = child.wait_with_output().expect("wait for exit");
+
+    assert!(!output.status.success());
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(log.contains("KODSYNC_PUBLIC_ORIGIN"), "stderr: {log}");
+}
+
+/// The admin routes run over plain http, so their listener stays on this machine
+/// unless the operator opts in.
+#[test]
+fn a_public_admin_address_refuses_to_start_without_the_opt_in() {
+    let dir = TempDir::new().expect("temp dir");
+    let child = spawn(&dir, "127.0.0.1:0", &[("KODSYNC_ADMIN_ADDR", "0.0.0.0:0")]);
+    let output = child.wait_with_output().expect("wait for exit");
+
+    assert!(!output.status.success());
+    let log = String::from_utf8_lossy(&output.stderr);
+    assert!(log.contains("KODSYNC_ADMIN_ADDR"), "stderr: {log}");
+}
+
 #[test]
 fn sqlite_on_a_public_address_warns_at_start() {
     let dir = TempDir::new().expect("temp dir");
-    let running = serve(&dir, "0.0.0.0", &[]);
+    let running = serve(
+        &dir,
+        "0.0.0.0",
+        &[("KODSYNC_PUBLIC_ORIGIN", "https://sync.example.com")],
+    );
     let status = health(&running);
     let log = stop(running);
 

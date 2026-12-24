@@ -8,6 +8,7 @@
 mod common;
 
 use common::*;
+use kodsync::auth::challenge_message;
 use kodsync::chain::{KIT_ACTOR, Kind};
 use serde_json::json;
 
@@ -296,7 +297,7 @@ async fn a_member_may_remove_itself() {
         .expect_error(410, "device_removed");
 }
 
-/// The registration body for `device` with `entries` after genesis.
+/// The registration of `device`, signed by `device`, with `entries` after genesis.
 async fn register(
     h: &Harness,
     id: &str,
@@ -305,19 +306,11 @@ async fn register(
     device: &Dev,
     entries: &[Vec<u8>],
 ) -> Reply {
-    h.post(
-        "/v1/feed-pools",
-        None,
-        json!({
-            "poolId": id,
-            "app": "app",
-            "protocol": 2,
-            "device": device.json(2, 2),
-            "chain": b64u(&genesis_entry("app", id, owner, recovery)),
-            "entries": entries.iter().map(|e| b64u(e)).collect::<Vec<_>>(),
-        }),
-    )
-    .await
+    let chain = genesis_entry("app", id, owner, recovery);
+    let body = h
+        .registration_body(id, "app", device, &chain, entries)
+        .await;
+    h.post("/v1/feed-pools", None, body).await
 }
 
 #[tokio::test]
@@ -336,20 +329,68 @@ async fn a_stranger_holding_the_genesis_is_refused_and_leaves_no_pool() {
     assert_eq!(rows, 0, "a refused registration leaves no pool row");
 }
 
+/// The genesis is public, so registering takes a signature by the creator's key
+/// over a fresh challenge. Without one, or with another key's, no pool appears.
 #[tokio::test]
-async fn the_creator_registers_with_no_entries() {
+async fn the_creator_registers_only_with_a_signature_by_its_key() {
     let h = Harness::new().await;
     let owner = Dev::new();
     let recovery = signing_key();
     let id = pool_id();
-    register(&h, &id, &owner, &recovery, &owner, &[])
+    let chain = genesis_entry("app", &id, &owner, &recovery);
+    let body = h.registration_body(&id, "app", &owner, &chain, &[]).await;
+    let challenge = body["challenge"].as_str().unwrap().to_owned();
+
+    let mut unsigned = body.clone();
+    unsigned.as_object_mut().unwrap().remove("signature");
+    h.post("/v1/feed-pools", None, unsigned)
         .await
-        .expect(201);
+        .expect_error(400, "invalid_request");
+
+    let mut forged = body.clone();
+    forged["signature"] = json!(Dev::new().sign("app", "create-pool", &challenge, &id));
+    h.post("/v1/feed-pools", None, forged)
+        .await
+        .expect_error(401, "signature_invalid");
+    assert_eq!(
+        h.sql_i64("SELECT COUNT(*) FROM pools WHERE id = $1", &id)
+            .await,
+        0,
+        "a refused registration leaves no pool row"
+    );
+
+    h.post("/v1/feed-pools", None, body).await.expect(201);
     assert_eq!(
         h.sql_i64("SELECT COUNT(*) FROM pools WHERE id = $1", &id)
             .await,
         1
     );
+}
+
+/// The signature names the origin the device dialed, so one made for another
+/// server does not register here, even with the challenge and key right.
+#[tokio::test]
+async fn a_registration_signed_for_another_origin_is_refused() {
+    let h = Harness::new().await;
+    let owner = Dev::new();
+    let recovery = signing_key();
+    let id = pool_id();
+    let chain = genesis_entry("app", &id, &owner, &recovery);
+    let mut body = h.registration_body(&id, "app", &owner, &chain, &[]).await;
+    let challenge = body["challenge"].as_str().unwrap().to_owned();
+    let message = challenge_message(
+        "create-pool",
+        "app",
+        &challenge,
+        &id,
+        &owner.id,
+        "https://relay.example.net",
+    )
+    .unwrap();
+    body["signature"] = json!(b64u(&owner.key.sign(&message)));
+    h.post("/v1/feed-pools", None, body)
+        .await
+        .expect_error(401, "signature_invalid");
 }
 
 #[tokio::test]

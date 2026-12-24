@@ -176,11 +176,26 @@ void main() {
         challenge: 'CH',
         poolId: 'POOL',
         deviceId: 'DEV',
+        origin: 'https://sync.example.com',
       );
       expect(message('notes'), isNot(equals(message('tasks'))));
+    });
+
+    test('is the label, the app, then the fields and the origin', () {
       expect(
-        message('notes'),
-        equals(utf8.encode('kodsync/2/session\n\x00\x05notesCH\nPOOL\nDEV')),
+        challengeMessage(
+          purpose: 'create-pool',
+          app: 'notes',
+          challenge: 'CH',
+          poolId: 'POOL',
+          deviceId: 'DEV',
+          origin: 'https://sync.example.com',
+        ),
+        equals(
+          utf8.encode(
+            'kodsync/2/create-pool\n\x00\x05notesCH\nPOOL\nDEV\nhttps://sync.example.com',
+          ),
+        ),
       );
     });
 

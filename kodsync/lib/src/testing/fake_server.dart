@@ -245,7 +245,7 @@ class FakeServer {
     final rendezvous = m('/v1/rendezvous/([^/]+)');
     if (rendezvous != null) return _rendezvous(method, rendezvous[1]!, body());
     if (method == 'POST' && path == '/v1/feed-pools') {
-      return _createPool(body());
+      return _createPool(body(), originOf(r.url));
     }
     if (method == 'POST' && path == '/v1/sessions') {
       return _session(body(), originOf(r.url));
@@ -401,14 +401,15 @@ class FakeServer {
     FakePool pool,
     String deviceId,
     Uint8List key,
-    String origin,
-  ) {
+    String origin, {
+    String purpose = 'session',
+  }) {
     final c = body['challenge']! as String;
     if (!challenges.remove(c)) return Future.value(false);
     return wireVerifies(
       key,
       challengeMessage(
-        purpose: 'session',
+        purpose: purpose,
         app: pool.app,
         challenge: c,
         poolId: pool.id,
@@ -442,7 +443,7 @@ class FakeServer {
     });
   }
 
-  Future<http.Response> _createPool(J body) async {
+  Future<http.Response> _createPool(J body, String origin) async {
     final poolId = body['poolId']! as String;
     if (pools.containsKey(poolId)) return _err(409, 'pool_exists');
     final gate = entitlementFor;
@@ -492,6 +493,16 @@ class FakeServer {
         b64u(known.signPub) != device['signPub'] ||
         b64u(known.boxPub) != device['boxPub']) {
       return _err(403, 'device_not_member');
+    }
+    if (!await _verify(
+      body,
+      pool,
+      registrant,
+      known.signPub,
+      origin,
+      purpose: 'create-pool',
+    )) {
+      return _err(401, 'signature_invalid');
     }
     known.status = 'active';
     pools[poolId] = pool;

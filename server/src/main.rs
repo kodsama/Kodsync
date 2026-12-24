@@ -14,6 +14,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     config::log_settings(&config);
     let addr = config.addr.clone();
     let admin_addr = config.admin_addr.clone();
+    let max_connections = config.max_connections;
     let state = AppState::open(config).await?;
     tokio::spawn(maintenance::run(state.clone()));
     if let Some(admin_addr) = admin_addr {
@@ -29,7 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut terminate = signal(SignalKind::terminate())?;
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!(addr = %listener.local_addr()?, "sync server listening");
-    routes::serve(listener, routes::router(state), async {
+    routes::serve(listener, routes::router(state), max_connections, async {
         tokio::select! {
             _ = interrupt.recv() => {}
             _ = terminate.recv() => {}

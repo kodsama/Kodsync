@@ -57,7 +57,7 @@ async fn gated(backend: &SignKey) -> Harness {
 
 async fn create(h: &Harness, pool: &str, app: &str, entitlement: Option<String>) -> Reply {
     let recovery = signing_key();
-    let mut body = h.create_body(pool, app, &Dev::new(), &recovery);
+    let mut body = h.create_body(pool, app, &Dev::new(), &recovery).await;
     if let Some(t) = entitlement {
         body["entitlement"] = t.into();
     }
@@ -138,7 +138,7 @@ async fn a_refused_create_does_not_spend_the_challenge() {
     let pool = pool_id();
     let recovery = signing_key();
     let owner = Dev::new();
-    let mut body = h.create_body(&pool, "photos", &owner, &recovery);
+    let mut body = h.create_body(&pool, "photos", &owner, &recovery).await;
     h.post("/v1/feed-pools", None, body.clone())
         .await
         .expect_error(403, "entitlement_required");
@@ -159,7 +159,9 @@ async fn an_open_server_ignores_the_field() {
 #[tokio::test]
 async fn pool_creation_is_closed_without_keys_unless_opened() {
     let h = Harness::with_config(|c| c.open_pool_creation = false).await;
-    let body = h.create_body(&pool_id(), "notes", &Dev::new(), &signing_key());
+    let body = h
+        .create_body(&pool_id(), "notes", &Dev::new(), &signing_key())
+        .await;
     h.post("/v1/feed-pools", None, body)
         .await
         .expect_error(403, "pool_creation_closed");

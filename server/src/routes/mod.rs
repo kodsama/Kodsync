@@ -59,7 +59,13 @@ pub fn admin_router(state: AppState) -> Router {
 pub async fn serve_admin(state: AppState, addr: &str) -> std::io::Result<std::net::SocketAddr> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
-    tokio::spawn(serve(listener, admin_router(state), std::future::pending()));
+    let max_connections = state.config.max_connections;
+    tokio::spawn(serve(
+        listener,
+        admin_router(state),
+        max_connections,
+        std::future::pending(),
+    ));
     Ok(bound)
 }
 
@@ -74,10 +80,13 @@ const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 /// Serves `app` on `listener` until `shutdown` resolves, then waits for open
 /// connections. `axum::serve` gives hyper no timer, so hyper's header read
 /// timeout never fires there and a client that trickles its headers, or idles
-/// after a response, holds its socket for good.
+/// after a response, holds its socket for good. At most `max_connections` are
+/// open at once: the accept loop waits for one to close before it accepts
+/// another, so the rest queue in the kernel's backlog.
 pub async fn serve(
     listener: tokio::net::TcpListener,
     app: Router,
+    max_connections: usize,
     shutdown: impl std::future::Future<Output = ()>,
 ) {
     use hyper_util::rt::{TokioIo, TokioTimer};
@@ -87,8 +96,17 @@ pub async fn serve(
     // last connection's receiver is gone.
     let (stop, stopped) = tokio::sync::watch::channel(());
     let (done, open) = tokio::sync::watch::channel(());
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(max_connections));
     let mut shutdown = std::pin::pin!(shutdown);
     loop {
+        // Taken before the accept, so a connection is not pulled off the backlog
+        // until there is a slot for it. The semaphore is never closed.
+        let slot = tokio::select! {
+            slot = slots.clone().acquire_owned() => {
+                slot.expect("the connection semaphore is never closed")
+            }
+            () = &mut shutdown => break,
+        };
         let (stream, peer) = tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
@@ -118,6 +136,8 @@ pub async fn serve(
         // A client that resets or times out is routine, not a server fault, so
         // connection errors are dropped.
         tokio::spawn(async move {
+            // The slot frees when the connection ends, whichever way it ends.
+            let _slot = slot;
             let mut connection = std::pin::pin!(connection);
             tokio::select! {
                 _ = connection.as_mut() => {}

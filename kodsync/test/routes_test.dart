@@ -387,6 +387,8 @@ void main() {
             protocolMax: kProtocolVersion,
           ),
           chain: genesis.bytes,
+          challenge: 'unanswered',
+          signature: Uint8List(0),
         ),
         throwsA(
           isA<SyncApiException>().having(
@@ -397,6 +399,55 @@ void main() {
         ),
       );
       expect(stranger.pools, isEmpty);
+    });
+
+    test('a registration by the creator whose signature does not verify is '
+        'refused and leaves no pool', () async {
+      final fake = FakeServer();
+      final share = _Share();
+      final g = await folderGroup(2, folder: share);
+      final seg = Segment.parse(
+        (await share.read('feeds/${g.owner.device.id}/0.seg'))!,
+      );
+      final genesis = seg.entries.firstWhere(
+        (e) =>
+            e.kind == FeedKind.chain &&
+            ChainEntry.parse(e.bytes).kind == ChainKind.genesis,
+      );
+      final body = ChainBody.parse(
+        ChainKind.genesis,
+        ChainEntry.parse(genesis.bytes).payload,
+      );
+      final api = SyncApi(Uri.parse('https://sync.test'), client: fake.client);
+      final challenge = await api.challenge();
+      await expectLater(
+        api.createFeedPool(
+          poolId: normalizePoolId(g.poolId)!,
+          app: folderTestApp,
+          protocol: kProtocolVersion,
+          device: DeviceIn(
+            id: body.deviceId!,
+            signPub: body.signPub!,
+            boxPub: body.boxPub!,
+            platform: 'test',
+            client: 'x/1',
+            library: kLibraryVersion,
+            protocolMin: kProtocolVersion,
+            protocolMax: kProtocolVersion,
+          ),
+          chain: genesis.bytes,
+          challenge: challenge.challenge,
+          signature: Uint8List(1),
+        ),
+        throwsA(
+          isA<SyncApiException>().having(
+            (e) => e.code,
+            'code',
+            'signature_invalid',
+          ),
+        ),
+      );
+      expect(fake.pools, isEmpty);
     });
 
     test(

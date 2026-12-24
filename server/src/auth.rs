@@ -64,43 +64,43 @@ pub async fn consume_challenge(
 }
 
 /// What a challenge signature covers: a label, the app, then the challenge,
-/// pool and device. The app is in it so a signature made for one app is not
-/// valid for another that shares the device key and server. `origin` is the
+/// pool, device and origin. The app is in it so a signature made for one app is
+/// not valid for another that shares the device key and server. `origin` is the
 /// server the device dialed: a server that relays another's challenge gets a
-/// signature the other refuses. None is the 1.3.0 form, without it.
+/// signature the other refuses.
 pub fn challenge_message(
     purpose: &str,
     app: &str,
     challenge: &str,
     pool_id: &str,
     device_id: &str,
-    origin: Option<&str>,
+    origin: &str,
 ) -> Result<Vec<u8>, ApiError> {
     let mut m = format!("kodsync/2/{purpose}\n").into_bytes();
     push_lp(&mut m, app.as_bytes())?;
-    m.extend_from_slice(format!("{challenge}\n{pool_id}\n{device_id}").as_bytes());
-    if let Some(origin) = origin {
-        m.extend_from_slice(format!("\n{origin}").as_bytes());
-    }
+    m.extend_from_slice(format!("{challenge}\n{pool_id}\n{device_id}\n{origin}").as_bytes());
     Ok(m)
 }
 
-/// The origins a device may have dialed to reach this server: the configured
-/// public origin, and https with the Host the request names. Only https: a
-/// client never signs in over plain http.
-pub fn origins(public_origin: Option<&str>, headers: &HeaderMap) -> Vec<String> {
-    let mut out: Vec<String> = public_origin.map(str::to_owned).into_iter().collect();
-    if let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) {
-        let origin = format!("https://{}", host.to_ascii_lowercase());
-        if !out.contains(&origin) {
-            out.push(origin);
-        }
-    }
-    out
+/// The origin a signed request must name. With `KODSYNC_PUBLIC_ORIGIN` set,
+/// that origin alone: the request's Host is not trusted. Without it the server
+/// runs on a loopback address only (see `config`), and the origin is https with
+/// the Host the request names. A client never signs over plain http.
+pub fn sign_in_origin(public_origin: Option<&str>, headers: &HeaderMap) -> String {
+    public_origin.map_or_else(
+        || {
+            let host = headers
+                .get(header::HOST)
+                .and_then(|h| h.to_str().ok())
+                .unwrap_or_default();
+            format!("https://{}", host.to_ascii_lowercase())
+        },
+        str::to_owned,
+    )
 }
 
-/// `purpose` is `session` or `delete-pool`. The signature verifies for one of
-/// `origins`, or in the 1.3.0 form that names none.
+/// `purpose` is `session`, `delete-pool` or `create-pool`. The signature must
+/// verify for `origin` exactly.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_signature(
     purpose: &str,
@@ -108,20 +108,18 @@ pub fn verify_signature(
     challenge: &str,
     pool_id: &str,
     device_id: &str,
-    origins: &[String],
+    origin: &str,
     public_key: &[u8],
     signature_b64: &str,
 ) -> Result<(), ApiError> {
     let signature = decode_signature("signature", signature_b64)?;
     let key = SignPub::cached(public_key).ok_or_else(ApiError::signature_invalid)?;
-    let forms = origins.iter().map(|o| Some(o.as_str())).chain([None]);
-    for origin in forms {
-        let message = challenge_message(purpose, app, challenge, pool_id, device_id, origin)?;
-        if key.verify(&message, &signature) {
-            return Ok(());
-        }
+    let message = challenge_message(purpose, app, challenge, pool_id, device_id, origin)?;
+    if key.verify(&message, &signature) {
+        Ok(())
+    } else {
+        Err(ApiError::signature_invalid())
     }
-    Err(ApiError::signature_invalid())
 }
 
 /// A fresh token for a device. Only its SHA-512 is stored.
@@ -224,7 +222,7 @@ impl Auth {
         db: &AnyPool,
         purpose: &str,
         target: &str,
-        origins: &[String],
+        origin: &str,
         proof: &Proof,
     ) -> Result<VerifiedKey, ApiError> {
         let (sign_pub, app): (Vec<u8>, String) = sqlx::query_as(
@@ -241,7 +239,7 @@ impl Auth {
             &proof.challenge,
             &self.pool_id,
             target,
-            origins,
+            origin,
             &sign_pub,
             &proof.signature,
         )?;
@@ -364,7 +362,10 @@ impl FromRequestParts<AppState> for OfferOwner {
 
     async fn from_request_parts(parts: &mut Parts, _: &AppState) -> Result<Self, ApiError> {
         let token = bearer(parts).ok_or_else(ApiError::token_invalid)?;
-        let raw: [u8; 64] = decode_exact("Authorization", token)?;
+        // A token of the wrong shape is no owner token at all: the same 401 as
+        // a wrong one, so the reply does not show how the token was malformed.
+        let raw: [u8; 64] =
+            decode_exact("Authorization", token).map_err(|_| ApiError::token_invalid())?;
         Ok(Self(sha512(&raw)))
     }
 }
@@ -406,19 +407,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_host_that_is_the_public_origin_is_listed_once() {
+    fn a_configured_origin_wins_over_the_host_and_none_takes_the_host() {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, "Pool.Example".parse().unwrap());
         assert_eq!(
-            origins(Some("https://pool.example"), &headers),
-            ["https://pool.example"]
+            sign_in_origin(Some("https://other.example"), &headers),
+            "https://other.example"
         );
-        assert_eq!(
-            origins(Some("https://other.example"), &headers),
-            ["https://other.example", "https://pool.example"]
-        );
-        assert_eq!(origins(None, &headers), ["https://pool.example"]);
-        assert!(origins(None, &HeaderMap::new()).is_empty());
+        assert_eq!(sign_in_origin(None, &headers), "https://pool.example");
     }
 
     #[test]

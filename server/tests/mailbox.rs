@@ -100,6 +100,27 @@ async fn the_reveal_and_welcome_follow_the_answer_within_their_sizes() {
     h.get_offer(&offer, "welcome").await.expect(200);
 }
 
+/// A token of the wrong shape gets the same refusal as a wrong one.
+#[tokio::test]
+async fn a_malformed_owner_token_is_refused_as_a_bad_token() {
+    let h = Harness::new().await;
+    let offer = offer_id();
+    h.put_offer(
+        &offer,
+        "hello",
+        Some(&owner_token(&offer)),
+        b"hello".to_vec(),
+    )
+    .await
+    .expect(201);
+    h.delete_offer(&offer, "not base64url!")
+        .await
+        .expect_error(401, "token_invalid");
+    h.delete_offer(&offer, &b64u(&random::<8>()))
+        .await
+        .expect_error(401, "token_invalid");
+}
+
 #[tokio::test]
 async fn only_the_hello_owner_closes_an_offer() {
     let h = Harness::new().await;

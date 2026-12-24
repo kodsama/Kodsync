@@ -55,7 +55,7 @@ async fn a_genesis_entry_works_once() {
     let owner = Dev::new();
     let recovery = signing_key();
     let id = pool_id();
-    let body = h.create_body(&id, "notes", &owner, &recovery);
+    let body = h.create_body(&id, "notes", &owner, &recovery).await;
     h.post("/v1/feed-pools", None, body.clone())
         .await
         .expect(201);
@@ -70,12 +70,12 @@ async fn a_genesis_entry_is_bound_to_its_pool_and_app() {
     let owner = Dev::new();
     let recovery = signing_key();
     let id = pool_id();
-    let mut other_pool = h.create_body(&id, "notes", &owner, &recovery);
+    let mut other_pool = h.create_body(&id, "notes", &owner, &recovery).await;
     other_pool["poolId"] = json!(pool_id());
     h.post("/v1/feed-pools", None, other_pool)
         .await
         .expect_error(401, "signature_invalid");
-    let mut other_app = h.create_body(&id, "notes", &owner, &recovery);
+    let mut other_app = h.create_body(&id, "notes", &owner, &recovery).await;
     other_app["app"] = json!("photos");
     h.post("/v1/feed-pools", None, other_app)
         .await
@@ -88,7 +88,7 @@ async fn a_genesis_signed_by_another_key_is_refused() {
     let owner = Dev::new();
     let recovery = signing_key();
     let id = pool_id();
-    let mut body = h.create_body(&id, "notes", &owner, &recovery);
+    let mut body = h.create_body(&id, "notes", &owner, &recovery).await;
     let kit_box = box_pub();
     let payload = fields(&[
         owner.id.as_bytes(),
@@ -122,7 +122,7 @@ async fn a_genesis_must_be_well_formed() {
     let owner = Dev::new();
     let recovery = signing_key();
     let id = pool_id();
-    let mut body = h.create_body(&id, "notes", &owner, &recovery);
+    let mut body = h.create_body(&id, "notes", &owner, &recovery).await;
     // A kit id that is not 32 bytes: the genesis payload does not parse.
     let payload = fields(&[
         owner.id.as_bytes(),
@@ -159,7 +159,7 @@ async fn creating_a_pool_returns_the_session() {
         .post(
             "/v1/feed-pools",
             None,
-            h.create_body(&id, "notes", &owner, &recovery),
+            h.create_body(&id, "notes", &owner, &recovery).await,
         )
         .await;
     reply.expect(201);
@@ -185,7 +185,7 @@ async fn a_taken_pool_id_is_a_conflict() {
     h.post(
         "/v1/feed-pools",
         None,
-        h.create_body(&pool.id, "photos", &other, &recovery),
+        h.create_body(&pool.id, "photos", &other, &recovery).await,
     )
     .await
     .expect_error(409, "pool_exists");
@@ -215,7 +215,7 @@ async fn malformed_fields_are_named_in_the_error() {
         }),
     ];
     for (field, mutate) in cases {
-        let mut body = h.create_body(&pool_id(), "notes", &owner, &recovery);
+        let mut body = h.create_body(&pool_id(), "notes", &owner, &recovery).await;
         mutate(&mut body);
         let reply = h.post("/v1/feed-pools", None, body).await;
         reply.expect_error(400, "invalid_request");
@@ -238,7 +238,7 @@ async fn a_protocol_the_server_lacks_is_426() {
     let h = Harness::new().await;
     let owner = Dev::new();
     let recovery = signing_key();
-    let mut body = h.create_body(&pool_id(), "notes", &owner, &recovery);
+    let mut body = h.create_body(&pool_id(), "notes", &owner, &recovery).await;
     body["protocol"] = json!(3);
     body["device"]["protocolMax"] = json!(3);
     let reply = h.post("/v1/feed-pools", None, body).await;
@@ -289,7 +289,7 @@ async fn a_session_signature_for_another_app_is_refused() {
         &challenge,
         &pool.id,
         &pool.owner.id,
-        None,
+        ORIGIN,
     )
     .unwrap();
     let mut body = h.session_body(&pool.id, &pool.owner, &challenge);
@@ -416,7 +416,7 @@ async fn a_signature_needs_both_halves() {
         &challenge,
         &pool.id,
         &pool.owner.id,
-        None,
+        ORIGIN,
     )
     .unwrap();
     // A key whose halves do not come from one device.
@@ -444,7 +444,7 @@ async fn keys_of_the_wrong_size_are_refused() {
     // A signing key with a suite byte in front, and one cut short.
     let mut prefixed = vec![2u8];
     prefixed.extend(owner.key.public());
-    let mut body = h.create_body(&pool_id(), "notes", &owner, &recovery);
+    let mut body = h.create_body(&pool_id(), "notes", &owner, &recovery).await;
     body["device"]["signPub"] = json!(b64u(&prefixed));
     h.post("/v1/feed-pools", None, body.clone())
         .await
@@ -465,7 +465,7 @@ async fn keys_of_the_wrong_size_are_refused() {
         &random::<32>(),
         &kit_wrap_commit(),
     ]);
-    let mut body = h.create_body(&id, "notes", &owner, &recovery);
+    let mut body = h.create_body(&id, "notes", &owner, &recovery).await;
     body["chain"] = json!(b64u(&entry(
         "notes",
         &id,
@@ -537,7 +537,7 @@ async fn a_genesis_device_must_speak_the_pool_protocol() {
     let h = Harness::new().await;
     let owner = Dev::new();
     let recovery = signing_key();
-    let mut body = h.create_body(&pool_id(), "notes", &owner, &recovery);
+    let mut body = h.create_body(&pool_id(), "notes", &owner, &recovery).await;
     body["device"]["protocolMin"] = json!(1);
     body["device"]["protocolMax"] = json!(1);
     let reply = h.post("/v1/feed-pools", None, body).await;
@@ -561,7 +561,8 @@ async fn a_server_at_its_pool_cap_refuses_a_new_pool() {
         .post(
             "/v1/feed-pools",
             None,
-            h.create_body(&pool_id(), "notes", &owner, &signing_key()),
+            h.create_body(&pool_id(), "notes", &owner, &signing_key())
+                .await,
         )
         .await;
     refused.expect_error(503, "server_busy");
@@ -586,7 +587,7 @@ async fn sign_in_for(h: &Harness, origin: &str, host: &str) -> Reply {
         &challenge,
         &pool.id,
         &pool.owner.id,
-        Some(origin),
+        origin,
     )
     .unwrap();
     let mut body = h.session_body(&pool.id, &pool.owner, &challenge);
@@ -621,6 +622,36 @@ async fn a_sign_in_bound_to_another_server_is_refused() {
 async fn a_sign_in_bound_to_a_plain_http_origin_is_refused() {
     let h = Harness::new().await;
     sign_in_for(&h, "http://sync.example.com", "sync.example.com")
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+/// The 1.3.0 form signs the message with no origin. No server takes it now.
+#[tokio::test]
+async fn the_origin_less_form_of_1_3_0_is_refused() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let challenge = h.challenge().await;
+    let mut message = b"kodsync/2/session\n".to_vec();
+    message.extend_from_slice(&(pool.app.len() as u16).to_be_bytes());
+    message.extend_from_slice(pool.app.as_bytes());
+    message.extend_from_slice(format!("{challenge}\n{}\n{}", pool.id, pool.owner.id).as_bytes());
+    let mut body = h.session_body(&pool.id, &pool.owner, &challenge);
+    body["signature"] = json!(b64u(&pool.owner.key.sign(&message)));
+    h.post("/v1/sessions", None, body)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+/// Without a configured origin (a loopback development server), the origin is
+/// https with the Host the request names.
+#[tokio::test]
+async fn without_a_configured_origin_the_host_names_it() {
+    let h = Harness::with_config(|c| c.public_origin = None).await;
+    sign_in_for(&h, "https://sync.example.com", "sync.example.com")
+        .await
+        .expect(200);
+    sign_in_for(&h, "https://relay.example.net", "sync.example.com")
         .await
         .expect_error(401, "signature_invalid");
 }

@@ -40,7 +40,7 @@ async fn a_kit_id_of_another_pool_is_refused() {
     let first = h.create_pool("notes").await;
     let owner = Dev::new();
     let id = pool_id();
-    let body = h.create_body(&id, "notes", &owner, &first.recovery);
+    let body = h.create_body(&id, "notes", &owner, &first.recovery).await;
     h.post("/v1/feed-pools", None, body)
         .await
         .expect_error(409, "kit_exists");

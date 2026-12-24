@@ -358,11 +358,10 @@ extension _FolderPools on Kodsync {
       final token = await entitlement?.call(poolId, origin.origin);
       await reachRoute(
         'the server',
-        () => _apiFor(origin).createFeedPool(
+        () => _createFeedPoolOn(
+          origin,
           poolId: poolId,
-          app: config.appId,
           protocol: kProtocolVersion,
-          device: _deviceIn(_descriptor),
           chain: genesis,
           entitlement: token,
         ),

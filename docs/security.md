@@ -68,8 +68,10 @@ Write checks the server runs:
   applies, and a `rekey` changes the actor's own keys. A refused entry changes nothing, and the
   segment is still stored: devices judge the chain.
 - `POST /v1/feed-pools` applies the `entries` it carries by the same rules. The registering device
-  must then be a member with the keys it sent, else `403 device_not_member`. A stranger who holds
-  only the genesis entry cannot register.
+  must then be a member with the keys it sent, else `403 device_not_member`. It must also sign
+  `create-pool` over a fresh challenge with the key the chain holds for it, else `401
+  signature_invalid`. A stranger who holds only the genesis entry cannot register: the genesis is
+  public, and no key the stranger holds is the creator's.
 - The kit session writes only `recover/` and `clock/` files. It deletes only `clock/` files.
 - Writes are checked again inside the write transaction, so a device removed while its request
   waited for the lock cannot write.
@@ -271,8 +273,9 @@ holds none of these as proof of membership.
 - Joining stores the new keys before erasing old data. It finishes an interrupted erase before
   anything else syncs.
 - Load shedding on the server: live challenges and offers are capped per source (IPv6: per /48) and
-  in all. Requests past `KODSYNC_MAX_CONCURRENCY` in flight are refused at once.
-  Expiry sweeps delete in short batches.
+  in all. Requests past `KODSYNC_MAX_CONCURRENCY` in flight are refused at once. Connections past
+  `KODSYNC_MAX_CONNECTIONS` (1024) wait in the kernel's backlog until one closes, so a server with no
+  proxy in front keeps its descriptors. Expiry sweeps delete in short batches.
 - Several server processes on one Postgres database share their state through the database alone.
   The database URL carries the
   database password, and sqlx encrypts the connection only as the URL asks. Set `sslmode=require`
@@ -491,8 +494,9 @@ join snapshot is held to its device folder's `FolderLimits` (files and bytes per
 
 Sign-in is bound to the server: the signed message ends with the origin the device dialed
 (`https://host[:port]`). A server that relays another server's challenge gets a signature the real one
-refuses. The server takes its configured public origin, or `https://` and the request's Host; never
-an `http` origin.
+refuses. A server with `KODSYNC_PUBLIC_ORIGIN` takes that origin alone, whatever Host the request
+carries. A server without one refuses to start on a public address; on a loopback development server
+it takes `https://` and the request's Host. Never an `http` origin, and no signature without the origin.
 
 ## Limits
 

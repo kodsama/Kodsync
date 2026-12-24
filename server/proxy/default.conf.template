@@ -149,6 +149,16 @@ server {
     }
 }
 
+# Requests whose Host is not KODSYNC_DOMAIN never reach the sync server: a relay
+# that forwards another name to this address, or a stale record, gets 421 here.
+# nginx picks a server by the Host header, so only unknown names land on this block.
+server {
+    listen 8443 ssl default_server;
+    server_name _;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    return 421;
+}
+
 # Plain HTTP on a port that compose publishes on 127.0.0.1 only. Reach it with
 # an SSH tunnel. It serves the admin dashboard (its page, script and admin API),
 # the health route that tool/serve.sh and operators probe, and nginx's own

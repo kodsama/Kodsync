@@ -64,7 +64,7 @@ async fn a_full_pool_cap_refuses_creation_and_zero_means_no_cap() {
     h.create_pool("notes").await;
     let owner = Dev::new();
     let recovery = signing_key();
-    let body = h.create_body(&pool_id(), "notes", &owner, &recovery);
+    let body = h.create_body(&pool_id(), "notes", &owner, &recovery).await;
     h.post("/v1/feed-pools", None, body)
         .await
         .expect_error(503, "server_busy");
@@ -334,7 +334,9 @@ async fn a_stalled_body_releases_what_it_sent_at_the_read_timeout() {
 }
 
 async fn create_from(h: &Harness, ip: &str) -> Reply {
-    let body = h.create_body(&pool_id(), "notes", &Dev::new(), &signing_key());
+    let body = h
+        .create_body(&pool_id(), "notes", &Dev::new(), &signing_key())
+        .await;
     h.send(
         Method::POST,
         "/v1/feed-pools",

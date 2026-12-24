@@ -481,14 +481,17 @@ class SyncApi {
     );
   }
 
-  /// Registers a feed pool from its genesis entry. The pool's files follow
-  /// through [putFile]. Returns the creator's session.
+  /// Registers a feed pool from its genesis entry. [challenge] is a fresh one
+  /// from [challenge], and [signature] the device's `create-pool` signature over
+  /// it. The pool's files follow through [putFile]. Returns the creator's session.
   Future<Session> createFeedPool({
     required String poolId,
     required String app,
     required int protocol,
     required DeviceIn device,
     required Uint8List chain,
+    required String challenge,
+    required Uint8List signature,
     List<Uint8List> entries = const [],
     String? entitlement,
   }) async {
@@ -501,6 +504,8 @@ class SyncApi {
         'protocol': protocol,
         'device': device.toJson(),
         'chain': b64u(chain),
+        'challenge': challenge,
+        'signature': b64u(signature),
         if (entries.isNotEmpty) 'entries': [for (final e in entries) b64u(e)],
         'entitlement': ?entitlement,
       },

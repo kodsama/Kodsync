@@ -210,6 +210,9 @@ impl Dev {
     }
 }
 
+/// The server origin every test server runs as, and the origin signatures name.
+pub const ORIGIN: &str = "https://sync.example.com";
+
 pub fn sign_with(
     key: &SignKey,
     app: &str,
@@ -218,7 +221,7 @@ pub fn sign_with(
     pool_id: &str,
     device_id: &str,
 ) -> String {
-    let message = challenge_message(purpose, app, challenge, pool_id, device_id, None)
+    let message = challenge_message(purpose, app, challenge, pool_id, device_id, ORIGIN)
         .expect("a test challenge message");
     b64u(&key.sign(&message))
 }
@@ -368,6 +371,7 @@ impl Harness {
         let mut config = Config {
             database_url: db.url().to_owned(),
             trust_proxy: true,
+            public_origin: Some(ORIGIN.into()),
             // Most tests create pools with no entitlement keys. The closed
             // default is tested by overriding this.
             open_pool_creation: true,
@@ -403,10 +407,12 @@ impl Harness {
         if let Some(token) = token.or(owner.as_deref()) {
             builder = builder.header("authorization", format!("Bearer {token}"));
         }
+        // A client always names the host it dialed, which is the server's origin.
+        builder = builder.header("host", "sync.example.com");
         for (name, value) in headers {
-            // A caller-set address replaces the generated one.
-            if name.eq_ignore_ascii_case("x-forwarded-for") {
-                builder.headers_mut().unwrap().remove("x-forwarded-for");
+            // A caller-set address or host replaces the generated one.
+            if name.eq_ignore_ascii_case("x-forwarded-for") || name.eq_ignore_ascii_case("host") {
+                builder.headers_mut().unwrap().remove(*name);
             }
             builder = builder.header(*name, *value);
         }
@@ -648,23 +654,8 @@ impl Harness {
     pub async fn create_pool_owned_by(&self, app: &str, owner: Dev) -> Pool {
         let id = pool_id();
         let recovery = signing_key();
-        self.pools_app
-            .lock()
-            .unwrap()
-            .insert(id.clone(), app.to_owned());
-        let reply = self
-            .post(
-                "/v1/feed-pools",
-                None,
-                json!({
-                    "poolId": id,
-                    "app": app,
-                    "protocol": 2,
-                    "device": owner.json(2, 2),
-                    "chain": b64u(&genesis_entry(app, &id, &owner, &recovery)),
-                }),
-            )
-            .await;
+        let body = self.create_body(&id, app, &owner, &recovery).await;
+        let reply = self.post("/v1/feed-pools", None, body).await;
         reply.expect(201);
         let token = reply.body["session"]["token"].as_str().unwrap().to_owned();
         Pool {
@@ -676,18 +667,44 @@ impl Harness {
         }
     }
 
-    /// The body that registers a feed pool, as `POST /v1/feed-pools` takes it.
-    pub fn create_body(&self, pool: &str, app: &str, owner: &Dev, recovery: &SignKey) -> Value {
+    /// The body that registers a feed pool with `owner` as its creator, signed
+    /// by `owner` over a fresh challenge.
+    pub async fn create_body(
+        &self,
+        pool: &str,
+        app: &str,
+        owner: &Dev,
+        recovery: &SignKey,
+    ) -> Value {
+        let chain = genesis_entry(app, pool, owner, recovery);
+        self.registration_body(pool, app, owner, &chain, &[]).await
+    }
+
+    /// A `POST /v1/feed-pools` body in which `device` registers with the genesis
+    /// `chain` and the chain `entries` after it. `device` signs the `create-pool`
+    /// message over a fresh challenge with its own key.
+    pub async fn registration_body(
+        &self,
+        pool: &str,
+        app: &str,
+        device: &Dev,
+        chain: &[u8],
+        entries: &[Vec<u8>],
+    ) -> Value {
         self.pools_app
             .lock()
             .unwrap()
             .insert(pool.to_owned(), app.to_owned());
+        let challenge = self.challenge().await;
         json!({
             "poolId": pool,
             "app": app,
             "protocol": 2,
-            "device": owner.json(2, 2),
-            "chain": b64u(&genesis_entry(app, pool, owner, recovery)),
+            "device": device.json(2, 2),
+            "chain": b64u(chain),
+            "entries": entries.iter().map(|e| b64u(e)).collect::<Vec<_>>(),
+            "challenge": challenge,
+            "signature": device.sign(app, "create-pool", &challenge, pool),
         })
     }
 

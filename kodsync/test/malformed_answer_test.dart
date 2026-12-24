@@ -46,6 +46,8 @@ final _routes = <({String route, Future<Object?> Function(SyncApi api) call})>[
         protocolMax: 1,
       ),
       chain: _bytes,
+      challenge: 'c',
+      signature: _bytes,
     ),
   ),
   (

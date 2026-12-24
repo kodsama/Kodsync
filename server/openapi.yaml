@@ -26,10 +26,14 @@ info:
     when its signer holds the authority its kind needs (the owner alone may make
     an owner, a kit or a removal of another device).
 
-    A session or a pool deletion spends a challenge from `POST /v1/challenges`.
-    The signed message is the UTF-8 text
-    `kodsync/2/<purpose>\n<challenge>\n<poolId>\n<deviceId>` with
-    purpose `session` or `delete-pool`.
+    A session, a pool deletion or a pool registration spends a challenge from
+    `POST /v1/challenges`. The signed message is the UTF-8 text
+    `kodsync/2/<purpose>\n`, then the app as a 2-byte big-endian length and its
+    UTF-8 bytes, then the UTF-8 text `<challenge>\n<poolId>\n<deviceId>\n<origin>`.
+    Purpose is `session`, `delete-pool` or `create-pool`. `origin` is
+    `https://host[:port]` of the server the device dialed; the server takes only
+    its configured `KODSYNC_PUBLIC_ORIGIN`, or on a loopback development server the
+    https origin of the request's Host.
     The profile is CNSA 2.0 only: ML-DSA-87 (FIPS 204) for signatures,
     ML-KEM-1024 (FIPS 203) for KEM, AES-256-GCM, SHA-512, HMAC-SHA-512 and
     HKDF-SHA-512. Public keys are raw: ML-DSA-87 2592 bytes, ML-KEM-1024 1568 bytes,
@@ -353,8 +357,11 @@ paths:
         genesis, base64url, in seq order. They apply under the same rules as a
         segment's entries, and the registering device must be a member once they
         have applied. The registering device then becomes active and gets a
-        session. A stranger holding only the genesis is refused and no pool row
-        is written. `403 device_not_member` when the device is not a member, and
+        session. The request also carries a challenge and a `create-pool`
+        signature by the registering device's key, which the chain holds for that
+        device. A stranger holding only the genesis cannot sign for the creator's
+        key, and a refused registration writes no pool row. `401 signature_invalid`
+        for a bad signature, `403 device_not_member` when the device is not a member, and
         `409 pool_exists` for a taken or retired pool id. Pool creation is
         refused with `403 pool_creation_closed` unless entitlement keys are set
         or open creation is on, and with `403 entitlement_required` without a
@@ -883,7 +890,7 @@ components:
 
     FeedPoolCreate:
       type: object
-      required: [poolId, app, protocol, device, chain]
+      required: [poolId, app, protocol, device, chain, challenge, signature]
       properties:
         poolId: { $ref: "#/components/schemas/PoolId" }
         app: { $ref: "#/components/schemas/App" }
@@ -896,6 +903,8 @@ components:
           default: []
           description: The chain entries after genesis, in seq order. Applied as a segment's entries are.
           items: { $ref: "#/components/schemas/B64u" }
+        challenge: { $ref: "#/components/schemas/B64u", description: "A fresh challenge from POST /v1/challenges, spent by this request." }
+        signature: { $ref: "#/components/schemas/Signature", description: "The registering device's create-pool signature over the challenge." }
     FeedPoolCreated:
       type: object
       required: [session]

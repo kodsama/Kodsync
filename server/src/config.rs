@@ -54,6 +54,10 @@ pub struct Config {
     pub max_body_bytes_per_address: usize,
     /// Requests in flight at once. Past it new requests get `server_busy`.
     pub max_concurrency: usize,
+    /// Connections open at once, whatever they carry. Past it the accept loop
+    /// waits for one to close, so a server with no proxy in front cannot run
+    /// out of descriptors. A proxy's own connection limits sit in front of this.
+    pub max_connections: usize,
     /// Off makes every rate limiter allow all. For test runs from one address.
     pub rate_limits: bool,
     /// ML-DSA-87 keys of app backends that sign entitlement tokens, by app id.
@@ -94,6 +98,7 @@ impl Default for Config {
             max_body_bytes: 256 * 1024 * 1024,
             max_body_bytes_per_address: 8 * 1024 * 1024,
             max_concurrency: 512,
+            max_connections: 1024,
             rate_limits: true,
             entitlement_keys: HashMap::new(),
             public_origin: None,
@@ -238,6 +243,24 @@ impl Config {
         }
 
         let addr = set("KODSYNC_ADDR").unwrap_or(defaults.addr);
+        // Without a configured origin, a sign-in would take its origin from the
+        // Host header, which any client may set. A public server must name itself.
+        if public_origin.is_none() && !addr_is_loopback(&addr) {
+            return Err(ConfigError::Invalid(
+                "KODSYNC_PUBLIC_ORIGIN",
+                "required on a public KODSYNC_ADDR: sign-ins are bound to this origin, and a loopback KODSYNC_ADDR is for development only".into(),
+            ));
+        }
+        let admin_addr = set("KODSYNC_ADMIN_ADDR");
+        // The admin routes take their token over plain http, so they stay on this
+        // machine unless the operator opts in, as when a proxy on another host reaches them.
+        let admin_public_bind = flag("KODSYNC_ADMIN_ALLOW_PUBLIC_BIND", false)?;
+        if admin_addr.as_deref().is_some_and(|a| !addr_is_loopback(a)) && !admin_public_bind {
+            return Err(ConfigError::Invalid(
+                "KODSYNC_ADMIN_ADDR",
+                "use a loopback address, or set KODSYNC_ADMIN_ALLOW_PUBLIC_BIND=true: the admin routes run over plain http".into(),
+            ));
+        }
         // Rate limits are what stands between a public address and a flood.
         if !rate_limits && !addr_is_loopback(&addr) {
             return Err(ConfigError::Invalid(
@@ -257,7 +280,7 @@ impl Config {
 
         Ok(Self {
             addr,
-            admin_addr: set("KODSYNC_ADMIN_ADDR"),
+            admin_addr,
             database_url: database_url(&set, &read_file)?,
             admin_token_hash,
             trust_proxy: flag("KODSYNC_TRUST_PROXY", defaults.trust_proxy)?,
@@ -281,6 +304,11 @@ impl Config {
                 "KODSYNC_MAX_OFFERS_PER_ADDRESS",
                 defaults.max_offers_per_address,
             )?,
+            max_connections: usize::try_from(positive(
+                "KODSYNC_MAX_CONNECTIONS",
+                defaults.max_connections as i64,
+            )?)
+            .unwrap_or(usize::MAX),
             max_body_bytes: usize::try_from(positive(
                 "KODSYNC_MAX_BODY_BYTES",
                 defaults.max_body_bytes as i64,
@@ -824,7 +852,8 @@ mod tests {
             load(
                 &[
                     ("KODSYNC_RATE_LIMITS", "off"),
-                    ("KODSYNC_ADDR", "0.0.0.0:8080")
+                    ("KODSYNC_ADDR", "0.0.0.0:8080"),
+                    ("KODSYNC_PUBLIC_ORIGIN", "https://sync.example.com"),
                 ],
                 ""
             )
@@ -839,5 +868,61 @@ mod tests {
         assert!(load(&[open[0], ("KODSYNC_ADDR", "127.0.0.1:8080")], "").is_ok());
         assert!(load(&[open[0], ("KODSYNC_ADDR", "[::1]:8080")], "").is_ok());
         assert!(load(&[open[0], ("KODSYNC_ADDR", "0.0.0.0:8080")], "").is_err());
+    }
+
+    const ORIGIN: (&str, &str) = ("KODSYNC_PUBLIC_ORIGIN", "https://sync.example.com");
+
+    #[test]
+    fn a_public_address_refuses_to_start_without_its_origin() {
+        let public = [("KODSYNC_ADDR", "0.0.0.0:8080")];
+        let error = load(&public, "").err().expect("refused").to_string();
+        assert!(
+            error.contains("KODSYNC_PUBLIC_ORIGIN is invalid"),
+            "{error}"
+        );
+        assert!(load(&[public[0], ORIGIN], "").is_ok());
+        assert!(load(&[("KODSYNC_ADDR", "[::]:8080")], "").is_err());
+    }
+
+    #[test]
+    fn a_loopback_development_server_may_run_without_an_origin() {
+        assert!(load(&[("KODSYNC_ADDR", "127.0.0.1:8080")], "").is_ok());
+        assert!(load(&[("KODSYNC_ADDR", "localhost:8080")], "").is_ok());
+    }
+
+    #[test]
+    fn an_admin_address_must_be_loopback_unless_opted_in() {
+        let public = [ORIGIN, ("KODSYNC_ADDR", "0.0.0.0:8080")];
+        let public_admin = [public[0], public[1], ("KODSYNC_ADMIN_ADDR", "0.0.0.0:8082")];
+        assert!(load(&public_admin, "").is_err());
+        let loopback_admin = [
+            public[0],
+            public[1],
+            ("KODSYNC_ADMIN_ADDR", "127.0.0.1:8082"),
+        ];
+        assert!(load(&loopback_admin, "").is_ok());
+        let opted_in = [
+            public_admin[0],
+            public_admin[1],
+            public_admin[2],
+            ("KODSYNC_ADMIN_ALLOW_PUBLIC_BIND", "true"),
+        ];
+        let config = load(&opted_in, "").unwrap();
+        assert_eq!(config.admin_addr.as_deref(), Some("0.0.0.0:8082"));
+        let not_a_flag = [
+            public_admin[0],
+            public_admin[1],
+            public_admin[2],
+            ("KODSYNC_ADMIN_ALLOW_PUBLIC_BIND", "yes"),
+        ];
+        assert!(load(&not_a_flag, "").is_err());
+    }
+
+    #[test]
+    fn the_connection_cap_defaults_and_takes_a_positive_number() {
+        assert_eq!(load(&[], "").unwrap().max_connections, 1024);
+        let capped = load(&[("KODSYNC_MAX_CONNECTIONS", "64")], "").unwrap();
+        assert_eq!(capped.max_connections, 64);
+        assert!(load(&[("KODSYNC_MAX_CONNECTIONS", "0")], "").is_err());
     }
 }

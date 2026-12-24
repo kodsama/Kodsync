@@ -53,7 +53,7 @@ fn base64_signature(pool: &Pool, challenge: &str) -> Vec<u8> {
         challenge,
         &pool.id,
         &pool.owner.id,
-        None,
+        ORIGIN,
     )
     .unwrap();
     pool.owner.key.sign(&message)

@@ -44,17 +44,19 @@ All from the environment. A bad value stops the server at start.
 | `KODSYNC_RATE_LIMITS` | `on` | `off` turns every rate limiter into allow-all and logs a warning at start. On a non-loopback `KODSYNC_ADDR` it refuses to start. For end-to-end runs from one address. Any other value refuses to start. |
 | `KODSYNC_POOL_BYTES` | `268435456` | Sealed bytes one pool may hold. |
 | `KODSYNC_ENTITLEMENT_KEYS` | unset | `app=key,app=key`: public keys (base64url; raw ML-DSA-87, 2592 bytes) of app backends that sign entitlement tokens. Set, pool creation needs a token, see `docs/protocol.md`. Unset, creation needs `KODSYNC_OPEN_POOL_CREATION`. A malformed entry refuses to start. |
-| `KODSYNC_PUBLIC_ORIGIN` | unset | Canonical origin of this server, `https://host[:port]`, with no path, query, user or uppercase. `http://` refuses to start. Entitlement tokens must name it as `aud`, and sign-ins bound to it verify. Required when `KODSYNC_ENTITLEMENT_KEYS` is set, and on a non-loopback `KODSYNC_ADDR`; startup fails otherwise. Compose requires it: `docker compose` stops when it is unset. |
+| `KODSYNC_PUBLIC_ORIGIN` | unset | Canonical origin of this server, `https://host[:port]`, with no path, query, user or uppercase. `http://` refuses to start. Required on a public `KODSYNC_ADDR`: a server that has none refuses to start there, since sign-ins are bound to this origin and the Host header is not trusted. Unset is accepted only on a loopback address (development), where the https origin of the request's Host is used. Entitlement tokens must name it as `aud`. Required when `KODSYNC_ENTITLEMENT_KEYS` is set; startup fails otherwise. Compose requires it: `docker compose` stops when it is unset. |
 | `KODSYNC_OPEN_POOL_CREATION` | `false` | `true` lets anyone create pools while `KODSYNC_ENTITLEMENT_KEYS` is unset; on a non-loopback `KODSYNC_ADDR` it refuses to start without the keys. Otherwise pool creation answers `403 pool_creation_closed`. The server logs its pool creation mode at start. |
 | `KODSYNC_MAX_CHALLENGES` | `100000` | Live challenges at which `POST /v1/challenges` answers `503 server_busy`. |
 | `KODSYNC_MAX_OFFERS` | `20000` | Live offers at which a new offer answers `503 server_busy`. |
 | `KODSYNC_MAX_POOLS` | `1000` | Pools at which pool creation answers `503 server_busy`. `0` is no limit. Bounds the disk pools can fill (256 MiB each by default). |
 | `KODSYNC_MAX_CONCURRENCY` | `512` | Requests in flight. A request past it answers `503 server_busy` at once; it is not queued. |
+| `KODSYNC_MAX_CONNECTIONS` | `1024` | Connections open at once. Past it the accept loop waits for one to close, so new connections queue in the kernel's backlog. A server with no proxy in front needs this bound; behind the bundled proxy it sits under the proxy's own limits. |
 | `KODSYNC_PEERS` | `false` | Opt-in for the peer features: rendezvous (`/v1/rendezvous/{topic}`) and the WebSocket relay at `/v1/relay/{token}`, which pairs two peers that cannot reach each other directly. The relay copies their bytes, opaque, so enable it only when you accept that. Off, those routes answer `404` and `/v1/meta` has no `relay`. Each pairing is capped at 64 MiB and 10 minutes; a listener waits 60 seconds for a dialer; a site may hold 4 relay sockets (IPv6: per /48). Compose passes it through, default off. |
 | `KODSYNC_MAX_RELAY_PAIRINGS` | `64` | Relayed pairings open at once. Past it a dialer gets `503 server_busy` before the upgrade. Waiting listeners are capped at four per allowed pairing, and a listener past that gets `503 server_busy` before the upgrade. |
 | `KODSYNC_MAX_CHALLENGES_PER_ADDRESS` | `200` | Live challenges per address (IPv6: per /48, so one site's /64s share it). Past it that source's `POST /v1/challenges` answers `503 server_busy`. |
 | `KODSYNC_MAX_OFFERS_PER_ADDRESS` | `200` | Live offers per address (IPv6: per /48). Past it that source's new offer answers `503 server_busy`. |
-| `KODSYNC_ADMIN_ADDR` | unset | Listen address for the admin routes alone, for example `127.0.0.1:8082`. Set, the public listener does not serve `/admin` at all. Unset, the admin routes share `KODSYNC_ADDR`, and answer on the public port, gated by the token (`404` without it). A non-loopback address refuses to start unless `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND=true`. The compose file sets `0.0.0.0:8082` with that opt-in, and publishes no host port for it. |
+| `KODSYNC_ADMIN_ADDR` | unset | Listen address for the admin routes alone, for example `127.0.0.1:8082`. A non-loopback address refuses to start unless `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND=true`. Set, the public listener does not serve `/admin` at all. Unset, the admin routes share `KODSYNC_ADDR`, and answer on the public port, gated by the token (`404` without it). The compose file sets `0.0.0.0:8082` with that opt-in, and publishes no host port for it. |
+| `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND` | `false` | `true` lets `KODSYNC_ADMIN_ADDR` name a non-loopback address. The admin routes take their token over plain http, so without this the server refuses to start with such an address. Set it only when a proxy on another host reaches the admin port, and keep that network private. |
 | `KODSYNC_MAX_BODY_BYTES` | `268435456` | Request body bytes held at once, across all requests (256 MiB). A request past it answers `503 server_busy`. Keep it, with the pool and database memory, under the container limit. |
 | `KODSYNC_MAX_BODY_BYTES_PER_ADDRESS` | `8388608` | Request body bytes held at once per site (IPv6: per /48), 8 MiB by default. A body holds budget only for the bytes it has sent. Past it that source's new request answers `503 server_busy`. |
 
@@ -249,7 +251,8 @@ The proxy bounds what reaches the app, per source address (IPv6: per /64):
 - Request bodies pass to the app as they arrive, so its body budget sees every byte. Bodies
   are capped at 1 MiB, and at 8 MiB for a pool file. The app then holds a file to its
   4 MiB plus envelope.
-- Headers, bodies and idle keep-alive connections time out after 10, 15 and 15 seconds.
+- Headers, bodies and idle keep-alive connections time out after 10, 15 and 10 seconds.
+- Requests whose Host is not `KODSYNC_DOMAIN` answer `421` at the proxy and never reach the sync server.
 - Container logs rotate at 10 MB, three files per service. The proxy logs no address or
   path.
 

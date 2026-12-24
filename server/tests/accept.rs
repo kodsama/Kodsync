@@ -44,7 +44,7 @@ async fn a_failed_accept_pauses_the_listener_and_the_next_one_serves() {
 
     let app = Router::new().route("/", get(|| async { "ok" }));
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve(listener, app, async {
+    let server = tokio::spawn(serve(listener, app, 1024, async {
         let _ = stopped.await;
     }));
     // The listener sleeps a second after a failed accept, so the limit is back
