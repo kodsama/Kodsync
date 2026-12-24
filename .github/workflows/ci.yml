@@ -267,12 +267,26 @@ jobs:
         with:
           persist-credentials: false
       - run: docker build --tag kodsync:ci server
+      # The deployment job runs this same image, so it is built once.
+      - name: Save the image
+        run: |
+          set -euo pipefail
+          docker save kodsync:ci | gzip > "$RUNNER_TEMP/kodsync-image.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kodsync-image
+          path: ${{ runner.temp }}/kodsync-image.tar.gz
+          if-no-files-found: error
+          retention-days: 1
 
   deploy:
     # The proxy renders its config from a template at start and runs read-only; a layout
     # that docker cannot start fails here, not on an operator's host. Docker is the only
     # way to see that, so this job is the check for server/docker-compose.yml and server/proxy.
+    # It then starts the stack with a throwaway origin and a dummy certificate, and checks it
+    # with server/tool/smoke-test.sh.
     name: Deployment files
+    needs: image
     runs-on: ubuntu-latest
     env:
       # Compose refuses to read the file without it; any https origin serves the checks.
@@ -288,8 +302,10 @@ jobs:
       - name: Dummy ML-DSA-87 certificate
         run: |
           mkdir -p server/secrets/tls
+          # OpenSSL checks the name against the subjectAltName, not the CN, so the smoke test needs both.
           LD_LIBRARY_PATH="$KODSYNC_OPENSSL_DIR" "$OPENSSL_BIN" req -x509 -newkey ML-DSA-87 -nodes -days 1 \
-            -subj /CN=localhost -keyout server/secrets/tls/privkey.pem -out server/secrets/tls/fullchain.pem
+            -subj /CN=localhost -addext "subjectAltName=DNS:localhost" \
+            -keyout server/secrets/tls/privkey.pem -out server/secrets/tls/fullchain.pem
           # As server/README.md, "TLS proxy", has the operator do: nginx starts as root
           # without DAC_OVERRIDE, so the key must be root's.
           sudo chown root:root server/secrets/tls/privkey.pem
@@ -303,3 +319,36 @@ jobs:
             run --rm --no-deps proxy nginx -T > "$RUNNER_TEMP/nginx.out"
           grep --quiet 'listen 8443' "$RUNNER_TEMP/nginx.out"
           grep --quiet 'listen 8081' "$RUNNER_TEMP/nginx.out"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kodsync-image
+          path: ${{ runner.temp }}/image
+      - name: Load the image
+        # The compose file names kodsync:local. The tag makes compose use the loaded image
+        # without building it again.
+        run: |
+          set -euo pipefail
+          gunzip --stdout "$RUNNER_TEMP/image/kodsync-image.tar.gz" | docker load
+          docker tag kodsync:ci kodsync:local
+      - name: Dummy secrets
+        # The database password is random per run and never leaves the runner. The modes and
+        # owners are those server/README.md, "Secrets", asks for; sync runs as uid 65532.
+        run: |
+          set -euo pipefail
+          mkdir -p server/secrets/sync server/secrets/postgres
+          pw=$(openssl rand -hex 32)
+          printf '%s' "postgres://kodsync:$pw@postgres:5432/kodsync" > server/secrets/sync/database_url
+          printf '%s' "$pw" > server/secrets/postgres/postgres_password
+          sudo chown 65532:65532 server/secrets/sync/database_url
+          sudo chmod 400 server/secrets/sync/database_url
+          chmod 600 server/secrets/postgres/postgres_password
+      - name: Start the stack
+        run: docker compose -f server/docker-compose.yml up --detach --no-build --wait --wait-timeout 180
+      - name: Smoke test the stack
+        run: bash server/tool/smoke-test.sh
+      - name: Show the logs on failure
+        if: failure()
+        run: docker compose -f server/docker-compose.yml logs --no-color --tail 200
+      - name: Tear the stack down
+        if: always()
+        run: docker compose -f server/docker-compose.yml down --volumes --remove-orphans --timeout 10
