@@ -1092,11 +1092,14 @@ extension _FolderPools on Kodsync {
         throw const KodsyncException('this device was removed from the pool');
       }
       final chainHash = view.chain.entryHashes[head.seq]!;
+      // Sealed to the box key the chain registers for this device: a hello
+      // only names the keys, so the hello's ephemeral key proves nothing.
       final blob = await _sealAdmissionWelcome(
         preview,
         view.chain,
         head.seq,
         chainHash,
+        prior.boxPub,
       );
       approval.folderAdmission = (
         seq: head.seq,
@@ -1127,6 +1130,7 @@ extension _FolderPools on Kodsync {
       view.chain,
       head.nextSeq,
       chainHash,
+      hello.ephPub,
     );
     approval.folderAdmission = (
       seq: head.nextSeq,
@@ -1142,13 +1146,16 @@ extension _FolderPools on Kodsync {
     await _appendAdmission(p, hello, entry);
   }
 
-  /// Member: the welcome for the offered device, sealed to its hello's
-  /// ephemeral key, naming the chain entry at [chainSeq] with [chainHash].
+  /// Member: the welcome for the offered device, sealed to [recipientPub], the
+  /// one-time key of a new device's hello or the registered box key of a
+  /// device the chain already admits. Names the chain entry at [chainSeq] with
+  /// [chainHash].
   Future<Uint8List> _sealAdmissionWelcome(
     OfferPreview preview,
     ChainView chain,
     int chainSeq,
     Uint8List chainHash,
+    Uint8List recipientPub,
   ) async {
     final p = _requirePool;
     final welcome = Welcome(
@@ -1174,7 +1181,7 @@ extension _FolderPools on Kodsync {
     return sealWelcome(
       keys: preview.keys,
       welcome: welcome,
-      newDeviceEphPub: preview.hello.ephPub,
+      newDeviceEphPub: recipientPub,
       random: _random,
     );
   }

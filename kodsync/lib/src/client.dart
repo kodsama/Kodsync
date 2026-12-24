@@ -1960,18 +1960,36 @@ class Kodsync {
     );
   }
 
+  /// Opens [blob] with the offer's one-time key. A welcome that does not open
+  /// under it is a re-welcome, sealed to the box key the chain registers for
+  /// this device, so that key is tried next. The refusal of the last try is
+  /// thrown.
+  Future<Welcome> _openSealedWelcome(JoinOffer offer, Uint8List blob) async {
+    try {
+      return await openWelcome(
+        keys: offer.keys,
+        app: config.appId,
+        deviceId: _dev.id,
+        ephemeral: offer.ephemeral,
+        blob: blob,
+      );
+    } on IntegrityException {
+      return openWelcome(
+        keys: offer.keys,
+        app: config.appId,
+        deviceId: _dev.id,
+        ephemeral: _dev.box,
+        blob: blob,
+      );
+    }
+  }
+
   Future<IncomingWelcome> _openWelcome(
     JoinOffer offer,
     Uint8List blob,
     String digits,
   ) async {
-    final welcome = await openWelcome(
-      keys: offer.keys,
-      app: config.appId,
-      deviceId: _dev.id,
-      ephemeral: offer.ephemeral,
-      blob: blob,
-    );
+    final welcome = await _openSealedWelcome(offer, blob);
     // The person confirmed digits that cover the answer, and the answer names
     // the pool and member that welcome. A welcome from anyone else, such as
     // another holder of the QR racing the member, is refused.

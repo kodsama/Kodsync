@@ -765,7 +765,10 @@ blob    = P3(derive(secret, "welcome", [context], 32), keyId = SHA-512(context)[
 The welcome names the add entry (`chain.seq`, `chain.hash`), which is the chain head unless the
 add commuted with another add at its seq (modes.md, fork rule 4), and carries each epoch key with
 its `auth`. A device the chain already admits, with the same keys, that offers again without a
-pool (its keys never arrived) gets a welcome naming the chain head, and the member appends nothing. The joiner reads the chain from genesis to that head, checks the hash, checks that the
+pool (its keys never arrived) gets a welcome naming the chain head, and the member appends nothing.
+The inner layer of that re-welcome is sealed to the box key the chain registers for the device, not to
+the hello's ephemeral key: the hello carries only public keys, so only the device's own box key opens
+it. The joiner tries its one-time key first, then its box key. The joiner reads the chain from genesis to that head, checks the hash, checks that the
 inviter was active there and that the add admitted its own keys, then checks each epoch against
 the chain's rotate entries.
 

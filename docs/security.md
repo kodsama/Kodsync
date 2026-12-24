@@ -141,6 +141,11 @@ holds none of these as proof of membership.
   on it. The answer names the pool and member that will welcome, and the digits cover it. So the
   new device refuses a welcome from anyone but the member that answered, even one written by
   another holder of the QR.
+- A device the chain already admits, offering again without a pool, gets a re-welcome sealed to
+  the box key the chain registers for it, not to its hello's one-time key. A hello names the
+  device's public keys, which the chain shows to everyone, so copying them proves nothing. Only the
+  holder of that box key opens the re-welcome, and a copying hello gets a welcome it cannot open.
+  The re-welcome adds no chain entry, so the member list does not change for it.
 - One offer travels on every route the new device has: the server's offer mailbox, each joined
   shared folder, and the direct listener. A holder of the QR may answer on a route the real member
   does not use. That changes nothing above. The first answer on any route fixes the route and the

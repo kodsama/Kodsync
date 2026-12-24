@@ -420,8 +420,9 @@ class Welcome {
 Uint8List _welcomeContext(String app, String offerId) =>
     cat([versioned('offer-welcome\n'), lpStr(app), lpStr(offerId)]);
 
-/// Seals the welcome in two layers. The inner layer is P2 to the new device's
-/// one-time ML-KEM key, so only that device opens it. The outer layer is P3 under
+/// Seals the welcome in two layers. The inner layer is P2 to [newDeviceEphPub],
+/// the new device's one-time ML-KEM key, or for a device the chain already
+/// admits, its registered box key; only the holder of that key opens it. The outer layer is P3 under
 /// the offer secret, so a welcome re-sealed by a party without the QR code
 /// does not open. The six digits still bind the welcome's bytes.
 Future<Uint8List> sealWelcome({

@@ -11,7 +11,10 @@ import 'package:kodsync/src/offers.dart';
 import 'package:kodsync/src/peer_session.dart' show kPeerTimeout;
 import 'package:kodsync/src/peer_socket_io.dart';
 import 'package:kodsync/src/rendezvous.dart';
-import 'package:kodsync/src/folder_pairing.dart' show answerPath, kInviteWindow;
+import 'package:kodsync/src/crypto.dart' show KemKey, drawKemSeed;
+import 'package:kodsync/src/members.dart' show DeviceDescriptor;
+import 'package:kodsync/src/folder_pairing.dart'
+    show answerPath, helloPath, kInviteWindow, revealPath, welcomePath;
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
@@ -205,6 +208,82 @@ void main() {
         (m) => m.status == 'active',
       );
       expect(active, hasLength(2));
+    });
+
+    test('a hello that copies a member\'s keys gets a re-welcome only that '
+        'member\'s box key opens', () async {
+      final b = await _peer(env, 'B');
+      final pair = _pair(a, b);
+      expect(await pair.joiner, isNotNull);
+      expect(await pair.member, isTrue);
+      final member = b.sync.device;
+
+      // An impostor posts a hello naming the member and carrying its public
+      // keys, which the chain holds in the open. It has only its own one-time
+      // key and the offer secret.
+      final random = Random(17);
+      final secret = randomBytes(random, kOfferSecretBytes);
+      final keys = await OfferKeys.fromSecret('notes', secret);
+      final eph = KemKey.fromSeed(drawKemSeed(random));
+      final nonce = randomBytes(random, kOfferNonceBytes);
+      final hello = Hello(
+        app: 'notes',
+        device: DeviceDescriptor(
+          id: member.id,
+          signPub: member.signPub,
+          boxPub: member.boxPub,
+          name: 'Copy',
+          platform: 'test',
+          client: 'notes/0',
+          library: '0',
+          protocolMin: kProtocolVersion,
+          protocolMax: kProtocolVersion,
+        ),
+        ephPub: eph.publicKey,
+        poolId: null,
+        poolKeyword: null,
+        hasData: false,
+        createdAtMs: DateTime.now().millisecondsSinceEpoch,
+        commit: await offerCommit(nonce),
+      );
+      final poolId = a.sync.pool!.poolId;
+      await storeA.writeOnce(
+        poolPath(poolId, helloPath(keys.offerId)),
+        await sealHello(keys: keys, hello: hello, random: random),
+      );
+      final approval = await a.sync.approveOffer(
+        await a.sync.readOffer(
+          buildQrText(app: 'notes', secret: secret, defaultServer: env.server),
+        ),
+      );
+      await storeA.writeOnce(
+        poolPath(poolId, revealPath(keys.offerId)),
+        await sealReveal(
+          keys: keys,
+          app: 'notes',
+          nonce: nonce,
+          random: random,
+        ),
+      );
+      await a.sync.confirmationDigits(approval);
+      await a.sync.admitDevice(approval);
+
+      final blob = await storeA.read(
+        poolPath(poolId, welcomePath(keys.offerId)),
+      );
+      expect(blob, isNotNull, reason: 'the re-welcome was written');
+      await expectLater(
+        openWelcome(
+          keys: keys,
+          app: 'notes',
+          deviceId: member.id,
+          ephemeral: eph,
+          blob: blob!,
+        ),
+        throwsA(isA<IntegrityException>()),
+      );
+      // No new member: the re-welcome adds no chain entry.
+      expect((await a.sync.status()).members, hasLength(2));
     });
 
     test('a peer offer no member reaches stops listening at its end', () async {
