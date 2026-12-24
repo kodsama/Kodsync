@@ -134,15 +134,18 @@ Future<EpochKey> unwrapEpochKey({
     context: _wrapContext(app, poolId, recipient, epoch),
     sealed: blob,
   );
-  final r = ByteReader(await cmsOpenWith(inner, box));
+  final plain = await cmsOpenWith(inner, box);
+  // Checked before the reads: once the AEAD has passed, a short plaintext would
+  // otherwise surface as a FormatException, not an integrity fault.
+  if (plain.length != _wrapPlainBytes) {
+    throw const IntegrityException('wrap plaintext has the wrong size');
+  }
+  final r = ByteReader(plain);
   final inner32 = r.readU32();
   if (inner32 != epoch) throw const IntegrityException('wrap epoch mismatch');
   final key = Uint8List.fromList(r.take(kKeyBytes));
   final naming = Uint8List.fromList(r.take(kNamingBytes));
   final auth = Uint8List.fromList(r.take(kAuthBytes));
-  if (r.remaining != 0) {
-    throw const IntegrityException('wrap has trailing bytes');
-  }
   return EpochKey(epoch: inner32, key: key, naming: naming, auth: auth);
 }
 

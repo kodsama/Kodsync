@@ -172,15 +172,20 @@ abstract final class SyncBackup {
   /// Throws [IntegrityException] for a wrong key or a changed byte.
   static Future<Uint8List> open(Uint8List bytes, BackupKey key) async {
     final parts = _splitForOpen(bytes);
-    final framed = unframePadded(
-      await openSym(
-        key: key.material,
-        label: _label,
-        context: parts.prefix,
-        sealed: parts.sealed,
-        maxLength: kMaxBackupSealed,
-      ),
+    final opened = await openSym(
+      key: key.material,
+      label: _label,
+      context: parts.prefix,
+      sealed: parts.sealed,
+      maxLength: kMaxBackupSealed,
     );
+    // The AEAD has passed, so a bad frame is a fault in the sealed data.
+    final Uint8List framed;
+    try {
+      framed = unframePadded(opened);
+    } on FormatException catch (e) {
+      throw IntegrityException('malformed backup frame: ${e.message}');
+    }
     if (framed.isEmpty) throw const IntegrityException('empty backup');
     final body = Uint8List.sublistView(framed, 1);
     final flags = framed[0];

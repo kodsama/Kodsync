@@ -175,19 +175,20 @@ void main() {
     const recipient = 'recovery';
     const epoch = 2;
 
-    Future<(KemKey, Uint8List, Uint8List)> sealWrap({
-      required int trailing,
-    }) async {
+    /// The plaintext of a wrap: epoch, key, naming and auth, then [trailing].
+    Uint8List fields({int trailing = 0}) => cat([
+      u32(epoch),
+      randomBytes(Random.secure(), 64),
+      randomBytes(Random.secure(), 64),
+      randomBytes(Random.secure(), 64),
+      randomBytes(Random.secure(), trailing),
+    ]);
+
+    /// [plain] sealed as a wrap under a fresh chain key, to a fresh KEM key.
+    Future<(KemKey, Uint8List, Uint8List)> sealWrap(List<int> plain) async {
       final random = Random.secure();
       final chain = randomBytes(random, 64);
       final box = KemKey.fromSeed(drawKemSeed(random));
-      final plain = cat([
-        u32(epoch),
-        randomBytes(random, 64),
-        randomBytes(random, 64),
-        randomBytes(random, 64),
-        randomBytes(random, trailing),
-      ]);
       final inner = await cmsSealTo(plain, box.publicKey, random);
       final blob = await sealSym(
         key: chain,
@@ -200,7 +201,7 @@ void main() {
     }
 
     test('a wrap of exactly the fields opens', () async {
-      final (box, chain, blob) = await sealWrap(trailing: 0);
+      final (box, chain, blob) = await sealWrap(fields());
       final ek = await unwrapEpochKey(
         app: app,
         poolId: pool,
@@ -214,7 +215,7 @@ void main() {
     });
 
     test('a wrap with trailing bytes is refused', () async {
-      final (box, chain, blob) = await sealWrap(trailing: 5);
+      final (box, chain, blob) = await sealWrap(fields(trailing: 5));
       await expectLater(
         unwrapEpochKey(
           app: app,
@@ -228,5 +229,27 @@ void main() {
         throwsA(isA<IntegrityException>()),
       );
     });
+
+    test(
+      'a wrap cut short after the AEAD passes is an integrity fault',
+      () async {
+        final whole = fields();
+        final (box, chain, blob) = await sealWrap(
+          whole.sublist(0, whole.length - 10),
+        );
+        await expectLater(
+          unwrapEpochKey(
+            app: app,
+            poolId: pool,
+            recipient: recipient,
+            box: box,
+            chain: chain,
+            epoch: epoch,
+            blob: blob,
+          ),
+          throwsA(isA<IntegrityException>()),
+        );
+      },
+    );
   });
 }

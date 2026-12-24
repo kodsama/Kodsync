@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:kodsync/src/backup.dart';
 import 'package:kodsync/src/chain.dart';
+import 'package:kodsync/src/cms.dart';
 import 'package:kodsync/src/codec.dart';
 import 'package:kodsync/src/codes.dart';
 import 'package:kodsync/src/crypto.dart';
@@ -182,5 +183,27 @@ void main() {
         );
       },
     );
+
+    test('a short frame under a valid seal is an integrity fault', () async {
+      final key = BackupKey.fromBytes(randomBytes(random, 64));
+      final headerBytes = utf8.encode(jsonEncode(header('d').toJson()));
+      final prefix = cat([
+        utf8.encode('KSBK'),
+        u8(kProtocolVersion),
+        u32(headerBytes.length),
+        headerBytes,
+      ]);
+      final sealed = await sealSym(
+        key: key.material,
+        label: 'backup',
+        context: prefix,
+        plain: Uint8List(2),
+        random: random,
+      );
+      await expectLater(
+        SyncBackup.open(cat([prefix, sealed]), key),
+        throwsA(isA<IntegrityException>()),
+      );
+    });
   });
 }
