@@ -44,6 +44,10 @@ pub struct Config {
     pub max_challenges_per_address: i64,
     /// Live offers one address or /48 may hold. See `max_challenges_per_address`.
     pub max_offers_per_address: i64,
+    /// Devices one pool holds at once: its members, the invited, and the kit.
+    /// Removed devices do not count. Past it the chain's adds are not admitted,
+    /// so the device gets no key. A recovery is not capped: its kit admits one device.
+    pub max_devices_per_pool: i64,
     /// Bytes of request bodies held at once, across all requests. A request
     /// past it gets `server_busy`. Sized to leave room under the container's
     /// 512 MiB memory limit.
@@ -95,6 +99,7 @@ impl Default for Config {
             max_pools: 1_000,
             max_challenges_per_address: 200,
             max_offers_per_address: 200,
+            max_devices_per_pool: 32,
             max_body_bytes: 256 * 1024 * 1024,
             max_body_bytes_per_address: 8 * 1024 * 1024,
             max_concurrency: 512,
@@ -303,6 +308,10 @@ impl Config {
             max_offers_per_address: positive(
                 "KODSYNC_MAX_OFFERS_PER_ADDRESS",
                 defaults.max_offers_per_address,
+            )?,
+            max_devices_per_pool: positive(
+                "KODSYNC_MAX_DEVICES_PER_POOL",
+                defaults.max_devices_per_pool,
             )?,
             max_connections: usize::try_from(positive(
                 "KODSYNC_MAX_CONNECTIONS",
@@ -770,6 +779,13 @@ mod tests {
                 config.max_concurrency
             ),
             (100_000, 20_000, 1_000, 512)
+        );
+        assert_eq!(config.max_devices_per_pool, 32);
+        assert_eq!(
+            load(&[("KODSYNC_MAX_DEVICES_PER_POOL", "8")], "")
+                .unwrap()
+                .max_devices_per_pool,
+            8
         );
         let none = load(&[("KODSYNC_MAX_POOLS", "0")], "").unwrap();
         assert_eq!(none.max_pools, 0, "0 means no limit");

@@ -473,9 +473,10 @@ paths:
         `clock/`. A file under `recover/` is at most 20 KB. A device's files under
         `feeds/`, `wraps/`, `offers/`, `clock/`, `recover/` and `blobs/` count against
         the budget of their writer, half the pool's byte limit, and past it answer `507
-        device_quota_exceeded`. A segment that removes a member is not refused for that
-        budget. A write that applies no chain entry stops at three quarters of the pool's
-        byte limit (`507 quota_exceeded`), and the rest is kept for chain entries.
+        device_quota_exceeded`. The budget is per device id. The owner's removal of
+        another device still in the pool is not refused for that budget. A write that
+        applies no chain entry stops at three quarters of the pool's byte limit
+        (`507 quota_exceeded`), and the rest is kept for chain entries.
         `201` when written, `409 file_exists` when the path
         holds a file already. Authority rules for the chain entries are in the description of
         `/v1/pools/{poolId}/files` and `info`.
@@ -627,7 +628,8 @@ components:
         `file_exists` (409), `file_too_large` (413), `body_too_large` (413),
         `quota_exceeded` (507, the pool's byte limit, three quarters of it for writes
         that apply no chain entry), `device_quota_exceeded` (507, a device's half of it),
-        `offer_gone` (410),
+        `offer_gone` (410), `pending_full` (507, the pool holds as many waiting chain
+        entries as it may),
         `protocol_unsupported` (426), `protocol_retired` (426),
         `kit_exists` (409), `kit_not_found` (404), `rate_limited` (429, with
         `Retry-After`), `server_busy` (503, with `Retry-After`), `request_timeout`

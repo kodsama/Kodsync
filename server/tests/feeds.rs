@@ -13,7 +13,7 @@ use common::*;
 use kodsync::chain::{KIT_ACTOR, Kind};
 use kodsync::protocol::CHAIN_ENTRY_MAX_BYTES;
 use kodsync::ratelimit::Clock;
-use kodsync::routes::files::KIT_DEVICE;
+use kodsync::routes::files::{KIT_DEVICE, PENDING_ENTRIES_PER_POOL};
 use kodsync::sign::SignKey;
 use serde_json::json;
 
@@ -1639,4 +1639,350 @@ async fn a_new_device_cannot_take_the_keys_of_a_removed_one() {
         .sql_i64("SELECT COUNT(*) FROM devices WHERE id = $1", &impostor)
         .await;
     assert_eq!(known, 0, "the removed device's keys admit nobody");
+}
+
+/// A segment's junk chain entry earns the same write limit as no entry: the
+/// pool's last quarter stays for writes that apply chain entries.
+#[tokio::test]
+async fn a_junk_chain_entry_earns_no_chain_limit() {
+    let h = Harness::with_config(|c| c.pool_bytes = 256 * 1024).await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let carol = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    add_member(&h, &pool, 2, &carol).await;
+    let mut seq = 0;
+    loop {
+        let reply = h.write_segment(&pool, &bob_token, &bob, seq, &[]).await;
+        if reply.status.as_u16() != 201 {
+            reply.expect_error(507, "device_quota_exceeded");
+            break;
+        }
+        seq += 1;
+    }
+    let carol_token = h.token(&pool.id, &carol).await;
+    let mut i = 0;
+    loop {
+        let reply = h
+            .put_file(&pool.id, &carol_token, &format!("wraps/{i}"), vec![0; 1024])
+            .await;
+        if reply.status.as_u16() != 201 {
+            reply.expect_error(507, "quota_exceeded");
+            break;
+        }
+        i += 1;
+    }
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        7,
+        &[(SEG_CHAIN, b"junk".to_vec())],
+    )
+    .await
+    .expect_error(507, "quota_exceeded");
+}
+
+/// Chain entries that fail to verify are not kept, so no number of them fills
+/// the parked table or waits for a device.
+#[tokio::test]
+async fn a_junk_chain_entry_is_never_parked() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let junk: Vec<(u8, Vec<u8>)> = (0..PENDING_ENTRIES_PER_POOL + 1)
+        .map(|_| (SEG_CHAIN, b"junk".to_vec()))
+        .collect();
+    h.write_segment(&pool, &pool.token, &pool.owner, 1, &junk)
+        .await
+        .expect(201);
+    assert_eq!(parked(&h, &pool).await, 0);
+}
+
+async fn parked(h: &Harness, pool: &Pool) -> i64 {
+    h.sql_i64(
+        "SELECT COUNT(*) FROM pending_entries WHERE pool_id = $1",
+        &pool.id,
+    )
+    .await
+}
+
+/// An owner entry that names a device the server has not seen is kept until
+/// that device lands. Past the pool's bound the owner's next such entry is
+/// refused, so none is dropped silently.
+#[tokio::test]
+async fn a_full_parking_table_refuses_the_next_waiting_entry() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let ghost = Dev::new();
+    let waiting: Vec<(u8, Vec<u8>)> = (0..PENDING_ENTRIES_PER_POOL as u64)
+        .map(|i| {
+            chain(
+                &pool,
+                &pool.owner,
+                2 + i,
+                Kind::Owner,
+                &remove_payload(&ghost.id),
+            )
+        })
+        .collect();
+    h.write_segment(&pool, &pool.token, &pool.owner, 1, &waiting)
+        .await
+        .expect(201);
+    assert_eq!(parked(&h, &pool).await, PENDING_ENTRIES_PER_POOL);
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[chain(
+            &pool,
+            &pool.owner,
+            1000,
+            Kind::Owner,
+            &remove_payload(&ghost.id),
+        )],
+    )
+    .await
+    .expect_error(507, "pending_full");
+    assert_eq!(parked(&h, &pool).await, PENDING_ENTRIES_PER_POOL);
+}
+
+/// Deleting a segment drops the entries parked under its path, so they never
+/// apply when the device they name lands.
+#[tokio::test]
+async fn deleting_a_segment_drops_its_parked_entries() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let heir = Dev::new();
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        1,
+        &[chain(
+            &pool,
+            &pool.owner,
+            2,
+            Kind::Owner,
+            &remove_payload(&heir.id),
+        )],
+    )
+    .await
+    .expect(201);
+    assert_eq!(parked(&h, &pool).await, 1);
+    h.delete_file(
+        &pool.id,
+        &pool.token,
+        &format!("feeds/{}/1.seg", pool.owner.id),
+    )
+    .await
+    .expect(204);
+    assert_eq!(parked(&h, &pool).await, 0);
+    let heir_token = add_member(&h, &pool, 2, &heir).await;
+    h.delete_pool(&pool.id, &heir_token, &heir)
+        .await
+        .expect_error(403, "not_permitted");
+}
+
+/// Deleting a folder of feeds drops the entries parked under every segment in it.
+#[tokio::test]
+async fn deleting_a_feed_folder_drops_its_parked_entries() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let ghost = Dev::new();
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        1,
+        &[chain(
+            &pool,
+            &pool.owner,
+            2,
+            Kind::Owner,
+            &remove_payload(&ghost.id),
+        )],
+    )
+    .await
+    .expect(201);
+    assert_eq!(parked(&h, &pool).await, 1);
+    h.delete_file(&pool.id, &pool.token, &format!("feeds/{}", pool.owner.id))
+        .await
+        .expect(204);
+    assert_eq!(parked(&h, &pool).await, 0);
+}
+
+/// Members may add devices only up to the pool's cap. A device past it gets
+/// no key, so it cannot sign in and holds no budget.
+#[tokio::test]
+async fn a_member_cannot_add_devices_past_the_cap() {
+    let h = Harness::with_config(|c| c.max_devices_per_pool = 4).await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let carol = Dev::new();
+    let dave = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    h.write_segment(
+        &pool,
+        &bob_token,
+        &bob,
+        2,
+        &[
+            chain(&pool, &bob, 201, Kind::Add, &device_payload(&carol)),
+            chain(&pool, &bob, 202, Kind::Add, &device_payload(&dave)),
+        ],
+    )
+    .await
+    .expect(201);
+    let devices = h
+        .sql_i64(
+            "SELECT COUNT(*) FROM devices WHERE pool_id = $1 AND status <> 'removed'",
+            &pool.id,
+        )
+        .await;
+    assert_eq!(
+        devices, 4,
+        "owner, kit, bob and carol: dave is past the cap"
+    );
+    h.token(&pool.id, &carol).await;
+    h.sign_in(&pool.id, &dave)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+/// A removed device no longer counts, so the owner can admit another device in
+/// its place once the pool is at its cap.
+#[tokio::test]
+async fn a_removed_device_frees_its_slot_under_the_cap() {
+    let h = Harness::with_config(|c| c.max_devices_per_pool = 3).await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let carol = Dev::new();
+    add_member(&h, &pool, 1, &bob).await;
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[chain(
+            &pool,
+            &pool.owner,
+            102,
+            Kind::Add,
+            &device_payload(&carol),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &carol)
+        .await
+        .expect_error(401, "signature_invalid");
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        3,
+        &[chain(
+            &pool,
+            &pool.owner,
+            103,
+            Kind::Remove,
+            &remove_payload(&bob.id),
+        )],
+    )
+    .await
+    .expect(201);
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        4,
+        &[chain(
+            &pool,
+            &pool.owner,
+            104,
+            Kind::Add,
+            &device_payload(&carol),
+        )],
+    )
+    .await
+    .expect(201);
+    h.token(&pool.id, &carol).await;
+}
+
+/// A device that has filled its budget and then removes itself pays the budget
+/// like any write, so a sybil cannot exempt itself from it.
+#[tokio::test]
+async fn a_self_removal_at_the_budget_is_refused() {
+    let h = Harness::with_config(|c| c.pool_bytes = 256 * 1024).await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    let mut seq = 0;
+    loop {
+        let reply = h.write_segment(&pool, &bob_token, &bob, seq, &[]).await;
+        if reply.status.as_u16() != 201 {
+            reply.expect_error(507, "device_quota_exceeded");
+            break;
+        }
+        seq += 1;
+    }
+    h.write_segment(
+        &pool,
+        &bob_token,
+        &bob,
+        seq,
+        &[chain(
+            &pool,
+            &bob,
+            1000 + seq,
+            Kind::Remove,
+            &remove_payload(&bob.id),
+        )],
+    )
+    .await
+    .expect_error(507, "device_quota_exceeded");
+}
+
+/// The owner's removal still passes when the pool is at its device cap and
+/// the owner's own budget is full.
+#[tokio::test]
+async fn an_owner_removal_passes_when_the_pool_is_full() {
+    let h = Harness::with_config(|c| {
+        c.pool_bytes = 256 * 1024;
+        c.max_devices_per_pool = 3;
+    })
+    .await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    add_member(&h, &pool, 1, &bob).await;
+    let mut seq = 2;
+    loop {
+        let reply = h
+            .write_segment(&pool, &pool.token, &pool.owner, seq, &[])
+            .await;
+        if reply.status.as_u16() != 201 {
+            reply.expect_error(507, "device_quota_exceeded");
+            break;
+        }
+        seq += 1;
+    }
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        seq,
+        &[chain(
+            &pool,
+            &pool.owner,
+            1000 + seq,
+            Kind::Remove,
+            &remove_payload(&bob.id),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &bob)
+        .await
+        .expect_error(410, "device_removed");
 }

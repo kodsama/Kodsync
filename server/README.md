@@ -55,6 +55,7 @@ All from the environment. A bad value stops the server at start.
 | `KODSYNC_MAX_RELAY_PAIRINGS` | `64` | Relayed pairings open at once. Past it a dialer gets `503 server_busy` before the upgrade. Waiting listeners are capped at four per allowed pairing, and a listener past that gets `503 server_busy` before the upgrade. |
 | `KODSYNC_MAX_CHALLENGES_PER_ADDRESS` | `200` | Live challenges per address (IPv6: per /48, so one site's /64s share it). Past it that source's `POST /v1/challenges` answers `503 server_busy`. |
 | `KODSYNC_MAX_OFFERS_PER_ADDRESS` | `200` | Live offers per address (IPv6: per /48). Past it that source's new offer answers `503 server_busy`. |
+| `KODSYNC_MAX_DEVICES_PER_POOL` | `32` | Devices a pool holds at once: its members, the invited and the kit. Removed devices do not count. Past it the chain's adds are not admitted, so the device gets no key and cannot sign in. The default leaves room for a family or team pool with invitations pending. A recovery is not capped: each kit admits one device. |
 | `KODSYNC_ADMIN_ADDR` | unset | Listen address for the admin routes alone, for example `127.0.0.1:8082`. A non-loopback address refuses to start unless `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND=true`. Set, the public listener does not serve `/admin` at all. Unset, the admin routes share `KODSYNC_ADDR`, and answer on the public port, gated by the token (`404` without it). The compose file sets `0.0.0.0:8082` with that opt-in, and publishes no host port for it. |
 | `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND` | `false` | `true` lets `KODSYNC_ADMIN_ADDR` name a non-loopback address. The admin routes take their token over plain http, so without this the server refuses to start with such an address. Set it only when a proxy on another host reaches the admin port, and keep that network private. |
 | `KODSYNC_MAX_BODY_BYTES` | `268435456` | Request body bytes held at once, across all requests (256 MiB). A request past it answers `503 server_busy`. Keep it, with the pool and database memory, under the container limit. |
@@ -74,19 +75,30 @@ Everything else is a constant: a pool file at most 8 MiB, a feed segment at most
 Budgets. A file costs at least 1 KiB of the pool's byte limit (`KODSYNC_POOL_BYTES`).
 Two more limits apply inside it:
 
-- A device holds at most half the limit across its own files: its feed segments and its
-  files under `wraps/`, `offers/`, `clock/`, `recover/` and `blobs/`. A segment that removes
-  a member (the owner removing another device, or a device removing itself) is not refused
-  for this budget.
+- A device id holds at most half the limit across its own files: its feed segments and its
+  files under `wraps/`, `offers/`, `clock/`, `recover/` and `blobs/`. The owner's removal of
+  another device still in the pool is not refused for this budget. A device removing itself
+  pays like any other write, so a sybil cannot exempt itself.
 - A write that applies no chain entry stops at three quarters of the limit. The last quarter
   is kept for chain entries, so a removal is not refused for quota while other writes fill
-  the pool. Writes that apply chain entries, and recovery starts and completes, may use the
-  whole limit.
+  the pool. Only verified chain entries count: a junk entry earns no more room than no entry.
+  Writes that apply chain entries, and recovery starts and completes, may use the whole limit.
 
-The budgets bound each device, not a group of members who fill the pool together. A delete
+The budgets are per device id, and `KODSYNC_MAX_DEVICES_PER_POOL` bounds how many ids a pool
+holds, so a pool hands out at most that many budgets. A delete
 frees what its file was charged. A file written before the 1 KiB minimum was charged its
 length, so deleting it frees up to 1 KiB more than it counted, and the count stops at zero.
 Files written before the budgets were added count against no device.
+
+Waiting chain entries. A verified owner entry that names a device the server has not seen
+waits, and applies when that device's add arrives. Only such entries wait. Junk is never
+kept. A pool holds at most 64 waiting entries, and each is dropped with its segment, so
+deleting the segment, its folder or the pool clears them. Past the bound the write that
+would wait answers `507 pending_full`, and the owner deletes its own segment to make room.
+
+Upgrade note for migration 0019. Its `pool_keys` backfill holds only the keys devices had
+when the migration ran. A key a device rekeyed away before that is not recorded, so a new
+device could claim it. Replaying every feed at upgrade to rebuild the set was not worth it.
 
 Each device may make 2048 file writes a minute, across all its pools. A device past
 it answers `429 rate_limited`. An address may write 40 offer files an hour (one

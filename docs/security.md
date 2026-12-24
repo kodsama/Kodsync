@@ -554,10 +554,16 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
 - **Device budget on a server route**: the files any member writes (feed segments, `wraps/`, `clock/`,
   `recover/`, `blobs/`, `offers/`) count against the device that wrote them. A device may hold half the
   pool's byte limit (`KODSYNC_POOL_BYTES`) on those; a write past it answers `507 device_quota_exceeded`.
-  A segment that removes a member who is still active is exempt, so the owner can remove a device while others fill the pool.
-  Writes that apply no chain entry stop at three quarters of the limit (`507 quota_exceeded`), so the
-  rest stays free for chain entries. A member relaying another device's segment does not move its cost.
+  The owner's removal of another device still in the pool is exempt, so the owner can remove a device while
+  others fill the pool; a device removing itself pays like any write. The budget is per device id, and a pool
+  holds at most `KODSYNC_MAX_DEVICES_PER_POOL` devices (32 by default), so a member cannot multiply its budget
+  with devices past that cap: the chain's adds past it are not admitted. Writes that apply no chain entry stop
+  at three quarters of the limit (`507 quota_exceeded`), so the rest stays free for chain entries; only verified
+  entries count as applying one. A member relaying another device's segment does not move its cost.
   Files written before these budgets count against nobody. A recovery file is at most one chain entry, 20 KB.
+- **Waiting chain entries**: an owner entry that names a device the server has not seen waits in the pool's
+  parked table. Junk is never kept. A pool holds at most 64, each dropped with its segment; past that the
+  write answers `507 pending_full`.
 - **Read budget on a server route**: each device may make 20,000 file reads a minute, listing and
   reading alike, and past it answers `429 rate_limited`. Writes have their own budget.
 - **Metadata**: file counts, padded sizes (the bucket: a coarse length class, never the exact length),

@@ -71,6 +71,15 @@ pub async fn put(
         if live_hello(&state.db, &offer_id, now).await?.is_some() {
             return Ok(StatusCode::CONFLICT);
         }
+        // The share is checked before the gauge admits: a refused offer must not
+        // take a slot of the table it never fills.
+        check_share(
+            &state.db,
+            OFFERS_HELD,
+            &source,
+            state.config.max_offers_per_address,
+        )
+        .await?;
         state
             .gauges
             .offers
@@ -80,13 +89,6 @@ pub async fn put(
     let mut tx = begin_write(&state, Scope::Server).await?;
     let hello = live_hello(&mut *tx, &offer_id, now).await?;
     let (expires_at, owner_hash) = if let Some(owner) = owner {
-        check_share(
-            &mut *tx,
-            OFFERS_HELD,
-            &source,
-            state.config.max_offers_per_address,
-        )
-        .await?;
         // An expired offer under this id is gone; its files go with it. A live
         // hello, one a concurrent request wrote, is kept: the insert below then
         // answers 409.

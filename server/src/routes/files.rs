@@ -45,6 +45,10 @@ fn is_blob_chunk(parts: &[&str]) -> bool {
 /// The least a file costs against the pool's bytes. Without it empty files
 /// would be free, and one member could fill the store with rows.
 pub const FILE_CHARGE_MIN: i64 = 1024;
+/// Chain entries a pool may hold waiting for a device the server has not seen.
+/// Only an owner entry waits, so a full table refuses the owner's write until
+/// the device lands or the segment holding the entry is deleted.
+pub const PENDING_ENTRIES_PER_POOL: i64 = 64;
 /// The device id a pool's recovery kit signs in as. Its key is the kit's sign
 /// key; a recovering device uses it to read the pool and to write its
 /// recovery files before it is a member. No device draws this id: theirs are
@@ -230,13 +234,26 @@ pub async fn put(
         && parts
             .last()
             .is_some_and(|n| n.ends_with(".start") || n.ends_with(".complete"));
-    // Writes that apply chain entries may use the whole pool limit. Removals
-    // are also exempt from the device budget, so the owner can remove a member
-    // while others fill the pool.
-    let chained = recovery_entry || checked.as_ref().is_some_and(|c| !c.entry_keys.is_empty());
+    // Writes that apply chain entries may use the whole pool limit. Only
+    // entries that verified count: a junk entry earns the same limit as no
+    // entry. An owner's removal is also exempt from the device budget, so the
+    // owner can remove a member while others fill the pool.
+    let chained = recovery_entry
+        || checked
+            .as_ref()
+            .is_some_and(|c| c.entry_keys.iter().any(Option::is_some));
     let removes = checked.as_ref().is_some_and(|c| c.removes);
     if let Some(checked) = checked {
-        apply_segment(&mut tx, &pool, &path, &data, checked, now_ms).await?;
+        apply_segment(
+            &mut tx,
+            &pool,
+            &path,
+            &data,
+            checked,
+            now_ms,
+            state.config.max_devices_per_pool,
+        )
+        .await?;
     }
     if is_blob_chunk(&parts) && !crate::cms::check_p3(&data, BLOB_CHUNK_CONTENT_BYTES) {
         return Err(ApiError::invalid(
@@ -247,8 +264,17 @@ pub async fn put(
     // A recovery's start and complete are kit-signed chain entries kept as
     // files: the start names the recovering device, the complete lets it in.
     if recovery_entry {
-        apply_entry(&mut tx, &pool, &data, None, now_ms, true).await?;
-        release_pending(&mut tx, &pool, now_ms).await?;
+        apply_entry(
+            &mut tx,
+            &pool,
+            &data,
+            None,
+            now_ms,
+            true,
+            state.config.max_devices_per_pool,
+        )
+        .await?;
+        release_pending(&mut tx, &pool, now_ms, state.config.max_devices_per_pool).await?;
     }
     let size = (data.len() as i64).max(FILE_CHARGE_MIN);
     let limit = if chained {
@@ -354,6 +380,16 @@ pub async fn delete(
     .bind(&high)
     .execute(&mut *tx)
     .await?;
+    // A parked entry lives under its segment's path and goes with the segment.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DELETE FROM pending_entries WHERE pool_id = $1 AND ({within})"
+    )))
+    .bind(&pool_id)
+    .bind(&path)
+    .bind(&low)
+    .bind(&high)
+    .execute(&mut *tx)
+    .await?;
     for (device, bytes) in charges.iter().filter(|(device, _)| !device.is_empty()) {
         sqlx::query(
             "UPDATE device_bytes SET bytes = CASE WHEN bytes < $1 THEN 0 ELSE bytes - $1 END
@@ -385,14 +421,14 @@ struct Checked {
     writer_key: Vec<u8>,
     /// For each chain entry, the key it verified under, if any.
     entry_keys: Vec<Option<Vec<u8>>>,
-    /// Whether a verified entry removes a member its signer may remove.
+    /// Whether a verified entry is the owner's removal of another device.
     removes: bool,
 }
 
-/// Whether a verified entry removes a device its signer may remove, the owner
-/// removing another device or a device removing itself, and that device is
-/// still in the pool. A removal already applied is an old signed entry any
-/// member can copy, so it earns no exemption from the budget.
+/// Whether a verified entry is the owner's removal of another device that is
+/// still in the pool. A device removing itself pays the budget like any write,
+/// so a sybil cannot exempt itself. A removal already applied is an old signed
+/// entry any member can copy, so it earns no exemption either.
 async fn removes_member(
     conn: &mut AnyConnection,
     pool: &PoolRow,
@@ -400,7 +436,7 @@ async fn removes_member(
 ) -> Result<bool, ApiError> {
     match Payload::parse(entry.kind, &entry.payload) {
         Ok(Payload::Remove { ref device_id })
-            if entry.actor == pool.owner_id || *device_id == entry.actor =>
+            if entry.actor == pool.owner_id && *device_id != entry.actor =>
         {
             device_live(conn, &pool.id, device_id).await
         }
@@ -483,6 +519,7 @@ async fn apply_segment(
     data: &[u8],
     checked: Checked,
     now_ms: i64,
+    max_devices: i64,
 ) -> Result<(), ApiError> {
     let segment = Segment::parse(data).map_err(|why| ApiError::invalid("body", why))?;
     let key = device_key(conn, &pool.id, &segment.device_id)
@@ -490,12 +527,21 @@ async fn apply_segment(
         .ok_or_else(chain::not_permitted)?;
     still_signed(&checked.writer_key, &key, |key| segment.verify(key))?;
     for (index, (raw, verified)) in segment.chain_entries().zip(checked.entry_keys).enumerate() {
-        if apply_entry(conn, pool, raw, verified.as_deref(), now_ms, false).await? == Outcome::Waits
-        {
+        let outcome = apply_entry(
+            conn,
+            pool,
+            raw,
+            verified.as_deref(),
+            now_ms,
+            false,
+            max_devices,
+        )
+        .await?;
+        if outcome == Outcome::Waits {
             park(conn, &pool.id, path, index as i64, raw).await?;
         }
     }
-    release_pending(conn, pool, now_ms).await
+    release_pending(conn, pool, now_ms, max_devices).await
 }
 
 /// The bytes a device holds on the budgeted paths of a pool.
@@ -625,8 +671,8 @@ async fn entry_key(
     }
 }
 
-/// What applying one entry settled: nothing more to do, or the entry waits for
-/// a device the server has not seen yet.
+/// What applying one entry settled: nothing more to do, or a verified owner
+/// entry waits for a device the server has not seen yet.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
     Settled,
@@ -637,10 +683,12 @@ pub(crate) enum Outcome {
 /// taken in any order and forks are not settled here: the devices decide the
 /// chain. An entry that does not parse, verify or hold the authority its kind
 /// needs changes nothing and is not an error: the segment is still stored, and
-/// the devices judge the chain. `verified` is the key the entry already
-/// verified under outside the lock; the check runs again only if that changed.
+/// the devices judge the chain. Such an entry is not kept, so junk takes no
+/// room in the parked table. `verified` is the key the entry already verified
+/// under outside the lock; the check runs again only if that changed.
 /// `anchored` is true when the entry arrives as a file under `recover/`: only
 /// such a start counts, because its wait is timed from the file's store time.
+/// `max_devices` is the pool's device cap: an add past it is not admitted.
 pub(crate) async fn apply_entry(
     conn: &mut AnyConnection,
     pool: &PoolRow,
@@ -648,18 +696,19 @@ pub(crate) async fn apply_entry(
     verified: Option<&[u8]>,
     now_ms: i64,
     anchored: bool,
+    max_devices: i64,
 ) -> Result<Outcome, ApiError> {
     let Ok(entry) = Entry::parse(raw) else {
-        return Ok(Outcome::Waits);
+        return Ok(Outcome::Settled);
     };
     let Ok(payload) = Payload::parse(entry.kind, &entry.payload) else {
-        return Ok(Outcome::Waits);
+        return Ok(Outcome::Settled);
     };
     let Some(key) = entry_key(conn, pool, &entry).await? else {
-        return Ok(Outcome::Waits);
+        return Ok(Outcome::Settled);
     };
     if verified != Some(key.as_slice()) && !chain::verify_entry(&entry, &pool.app, &pool.id, &key) {
-        return Ok(Outcome::Waits);
+        return Ok(Outcome::Settled);
     }
     let (owner, kit_seq, owner_seq, kit_spent): (String, i64, i64, i64) =
         sqlx::query_as("SELECT owner_id, kit_seq, owner_seq, kit_spent FROM pools WHERE id = $1")
@@ -681,7 +730,7 @@ pub(crate) async fn apply_entry(
         return Ok(Outcome::Waits);
     }
     if !authorized(conn, pool, &entry, &owner, &payload).await? {
-        return Ok(Outcome::Waits);
+        return Ok(Outcome::Settled);
     }
     match payload {
         Payload::Kit { .. } if seq <= kit_seq => return Ok(Outcome::Settled),
@@ -695,7 +744,12 @@ pub(crate) async fn apply_entry(
             sign_pub,
             box_pub,
         } => {
-            invite(conn, pool, &device_id, &sign_pub, &box_pub, now).await?;
+            // Past the cap the add is not admitted: the device gets no key, so
+            // it cannot sign in or write. Recovery is not capped, since each kit
+            // admits one device.
+            if live_devices(conn, &pool.id).await? < max_devices {
+                invite(conn, pool, &device_id, &sign_pub, &box_pub, now).await?;
+            }
         }
         Payload::RecoverStart {
             device_id,
@@ -886,6 +940,17 @@ async fn authorized(
     })
 }
 
+/// The devices a pool holds or has invited, its kit's row included. A removed
+/// device no longer counts against the cap.
+async fn live_devices(conn: &mut AnyConnection, pool_id: &str) -> Result<i64, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT COUNT(*) FROM devices WHERE pool_id = $1 AND status <> 'removed'",
+    )
+    .bind(pool_id)
+    .fetch_one(conn)
+    .await?)
+}
+
 async fn device_live(
     conn: &mut AnyConnection,
     pool_id: &str,
@@ -1009,7 +1074,8 @@ async fn remember_keys(
 }
 
 /// Keeps a chain entry that waits, under the place of its segment, so that
-/// `release_pending` can apply it when the device it names lands.
+/// `release_pending` can apply it when the device it names lands. Past the
+/// pool's bound the write is refused, so no waiting entry is dropped silently.
 async fn park(
     conn: &mut AnyConnection,
     pool_id: &str,
@@ -1017,6 +1083,17 @@ async fn park(
     index: i64,
     raw: &[u8],
 ) -> Result<(), ApiError> {
+    let held: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_entries WHERE pool_id = $1")
+        .bind(pool_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    if held >= PENDING_ENTRIES_PER_POOL {
+        return Err(ApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "pending_full",
+            "The pool holds as many waiting chain entries as it may.",
+        ));
+    }
     sqlx::query(
         "INSERT INTO pending_entries (pool_id, path, entry_index, entry) VALUES ($1, $2, $3, $4)",
     )
@@ -1035,6 +1112,7 @@ async fn release_pending(
     conn: &mut AnyConnection,
     pool: &PoolRow,
     now_ms: i64,
+    max_devices: i64,
 ) -> Result<(), ApiError> {
     let held: Vec<(String, i64, Vec<u8>)> = sqlx::query_as(
         "SELECT path, entry_index, entry FROM pending_entries WHERE pool_id = $1
@@ -1048,7 +1126,8 @@ async fn release_pending(
         .execute(&mut *conn)
         .await?;
     for (path, index, raw) in held {
-        if apply_entry(conn, pool, &raw, None, now_ms, false).await? == Outcome::Waits {
+        if apply_entry(conn, pool, &raw, None, now_ms, false, max_devices).await? == Outcome::Waits
+        {
             park(conn, &pool.id, &path, index, &raw).await?;
         }
     }

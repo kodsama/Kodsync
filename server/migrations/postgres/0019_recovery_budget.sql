@@ -24,7 +24,10 @@ CREATE TABLE device_bytes (
 -- the column keeps its collation and no table rewrite runs.
 CREATE INDEX pool_files_path_c ON pool_files (pool_id, (path COLLATE "C"));
 -- Every public key a device of the pool has held, sign or box, past keys
--- included. A new device may not take one of them.
+-- included. A new device may not take one of them. The backfill below holds
+-- only the keys devices had at upgrade time: a key a device rekeyed away before
+-- this migration is not recorded, so a new device could claim it. Rebuilding
+-- that from chain history would mean replaying every feed at upgrade time.
 CREATE TABLE pool_keys (
     pool_id TEXT NOT NULL REFERENCES pools (id) ON DELETE CASCADE,
     public_key BYTEA NOT NULL,
@@ -36,7 +39,9 @@ INSERT INTO pool_keys (pool_id, public_key) SELECT pool_id, box_pub FROM devices
     ON CONFLICT DO NOTHING;
 -- Chain entries from feed segments the server could not apply yet, with the
 -- segment's path and the entry's place in it. An owner entry names a device
--- the server has not seen; it applies when that device lands.
+-- the server has not seen; it applies when that device lands. Only entries
+-- that verified are kept, and a segment's rows go when the segment does. A
+-- pool holds at most 64 rows, see server/README.md.
 CREATE TABLE pending_entries (
     pool_id TEXT NOT NULL REFERENCES pools (id) ON DELETE CASCADE,
     path TEXT NOT NULL,

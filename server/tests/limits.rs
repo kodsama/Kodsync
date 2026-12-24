@@ -528,3 +528,19 @@ async fn a_site_gets_a_budget_of_failed_bearer_lookups() {
     .await
     .expect_error(429, "rate_limited");
 }
+
+/// A hello the address's share refuses takes no slot of the offer table, so the
+/// table still has room for another address.
+#[tokio::test]
+async fn a_hello_refused_by_its_address_share_takes_no_offer_slot() {
+    let h = Harness::with_config(|c| {
+        c.max_offers = 2;
+        c.max_offers_per_address = 1;
+    })
+    .await;
+    hello(&h, &from(CLIENT)).await.expect(201);
+    hello(&h, &from(CLIENT))
+        .await
+        .expect_error(503, "server_busy");
+    hello(&h, &from(OTHER)).await.expect(201);
+}

@@ -1050,7 +1050,8 @@ ledger, and the sync server never sees who bought what. Checked before the chall
 | 503 | `server_busy` | A cap is reached (live challenges, offers, pools, relay pairings, or request body bytes), or the server is at its concurrency limit. Retry after `Retry-After` seconds. |
 | 503 | `unhealthy` | `GET /healthz` only: the database does not answer. |
 | 507 | `quota_exceeded` | The pool's byte limit (`KODSYNC_POOL_BYTES`) would be passed by a file write. A write that applies no chain entry stops at three quarters of it. Has `limit`. |
-| 507 | `device_quota_exceeded` | A file write would take the writing device past half the pool's byte limit on `feeds/`, `wraps/`, `offers/`, `clock/`, `recover/` or `blobs/`. A segment that removes a member is not refused. Has `limit`. |
+| 507 | `device_quota_exceeded` | A file write would take the writing device past half the pool's byte limit on `feeds/`, `wraps/`, `offers/`, `clock/`, `recover/` or `blobs/`. The owner's removal of another device still in the pool is not refused. Has `limit`. |
+| 507 | `pending_full` | A segment's verified owner entry would wait for a device the server has not seen, and the pool already holds its bound of waiting entries. Delete the segment to release them. |
 
 ## Shared shapes
 
