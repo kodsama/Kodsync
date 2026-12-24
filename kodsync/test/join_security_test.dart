@@ -275,7 +275,19 @@ void main() {
     >
     admittedWithoutSegment(Future<void> Function(Duration) sleep) async {
       final g = await folderGroup(1);
-      final joiner = folderDevice('joiner', 9, folder: g.folder, sleep: sleep);
+      // Each wait between reads moves a fake clock on, so the wait for an
+      // admission ends at its deadline without a real one.
+      var now = DateTime.now();
+      final joiner = folderDevice(
+        'joiner',
+        9,
+        folder: g.folder,
+        clock: () => now,
+        sleep: (d) {
+          now = now.add(d);
+          return sleep(d);
+        },
+      );
       await joiner.open();
       final offer = await joiner.openOffer(adapter: MemoryAdapter());
       final approval = await g.owner.approveOffer(
@@ -311,7 +323,7 @@ void main() {
       expect(r.joiner.pool, isNull);
     });
 
-    test('is accepted once the admission appears on a later read', () async {
+    test('is accepted once the admission appears after many reads', () async {
       late ({
         Kodsync joiner,
         IncomingWelcome welcome,
@@ -320,15 +332,12 @@ void main() {
         FolderGroup g,
       })
       r;
-      var armed = false;
+      var waits = 0;
       r = await admittedWithoutSegment((_) async {
-        // The provider catches up while the joiner waits between reads.
-        if (armed) {
-          armed = false;
-          r.g.folder.files[r.path] = r.bytes;
-        }
+        // The provider catches up after the joiner waited past the five reads
+        // the joiner used to make before it refused.
+        if (++waits == 7) r.g.folder.files[r.path] = r.bytes;
       });
-      armed = true;
       await r.joiner.acceptWelcome(
         r.welcome,
         digits: r.welcome.digits,

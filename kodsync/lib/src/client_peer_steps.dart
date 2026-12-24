@@ -37,27 +37,15 @@ extension KodsyncPeerSteps on Kodsync {
     return PeerSession(tls, peerKey: tls.peerPublicKey, peerDeviceId: id);
   }
 
-  /// Exchanges feed segments with a peer over [session]. Each side sends the
-  /// highest seq it holds per device, then the segments the other lacks, and
-  /// the answer is capped by this folder's limits. What arrives goes through
-  /// the same read as a folder's: verified, refused where it fails, and
-  /// archived. Only then are the records it changes applied. Needs a folder
-  /// pool, since the feeds live in its archive.
-  Future<PeerSyncReport> syncWithPeer(
+  /// Sends the segments the peer lacks, feed by feed, up to the folder's caps,
+  /// then their count. Returns how many were sent.
+  Future<int> _sendSegments(
     PeerSession session,
-    SyncAdapter adapter,
-  ) async => _exclusive(() async {
-    final p = _requirePool;
-    final folder = _requireFolder;
+    FolderMode folder,
+    Map<String, int> local,
+    Map<String, int> remote,
+  ) async {
     final limits = folder.limits;
-    final local = <String, int>{};
-    for (final id in p.chain.devices.keys) {
-      local[id] = await folder.archive.highestSeq(id) ?? -1;
-    }
-    await session.send(encodePeerVector(local, p.keys.currentEpoch));
-    final peer = decodePeerVector(await session.receive());
-    final remote = peer.seen;
-
     var sentFiles = 0;
     var sentBytes = 0;
     var stopped = false;
@@ -95,13 +83,18 @@ extension KodsyncPeerSteps on Kodsync {
         u32(sentFiles),
       ]),
     );
-    // The epoch wraps the peer lacks, from this folder's copy under the paths
-    // the epoch chain reads. The peer opens them against its verified chain.
+    return sentFiles;
+  }
+
+  /// Sends the epoch wraps the peer lacks, from this folder's copy under the
+  /// paths the epoch chain reads, then their count. The peer opens them against
+  /// its verified chain.
+  Future<void> _sendWraps(PeerSession session, _Pool p, int peerEpoch) async {
     var sentWraps = 0;
-    for (var e = peer.epoch + 1; e <= p.chain.currentEpoch; e++) {
+    for (var e = peerEpoch + 1; e <= p.chain.currentEpoch; e++) {
       final binding = p.chain.epochs[e];
       if (e > 1 && binding == null) continue;
-      final blob = await folder.store.read(
+      final blob = await _requireFolder.store.read(
         wrapPath(e, binding?.authHash, session.peerDeviceId),
       );
       if (blob == null) continue;
@@ -120,7 +113,14 @@ extension KodsyncPeerSteps on Kodsync {
         u32(sentWraps),
       ]),
     );
+  }
 
+  /// Receives the peer's segments up to its count, within the folder's caps.
+  /// Returns them with their total bytes.
+  Future<(List<Uint8List>, int)> _receiveSegments(
+    PeerSession session,
+    FolderLimits limits,
+  ) async {
     final received = <Uint8List>[];
     var inBytes = 0;
     while (true) {
@@ -131,7 +131,7 @@ extension KodsyncPeerSteps on Kodsync {
             ByteData.sublistView(frame, 1).getUint32(0) != received.length) {
           throw const PeerException('answer count does not match');
         }
-        break;
+        return (received, inBytes);
       }
       if (frame[0] != _tagSegment) {
         throw const PeerException('unknown answer frame');
@@ -145,7 +145,16 @@ extension KodsyncPeerSteps on Kodsync {
       }
       received.add(Uint8List.sublistView(frame, 1));
     }
+  }
 
+  /// Receives the peer's epoch wraps up to its count. Their bytes count against
+  /// the sync budget after [segmentBytes], so a peer cannot buffer wraps outside
+  /// it.
+  Future<List<({int epoch, Uint8List blob})>> _receiveWraps(
+    PeerSession session,
+    FolderLimits limits,
+    int segmentBytes,
+  ) async {
     final wraps = <({int epoch, Uint8List blob})>[];
     var wrapBytesIn = 0;
     while (true) {
@@ -156,7 +165,7 @@ extension KodsyncPeerSteps on Kodsync {
             ByteData.sublistView(frame, 1).getUint32(0) != wraps.length) {
           throw const PeerException('wrap count does not match');
         }
-        break;
+        return wraps;
       }
       if (frame[0] != _tagWrap || frame.length < 5) {
         throw const PeerException('unknown wrap frame');
@@ -175,11 +184,39 @@ extension KodsyncPeerSteps on Kodsync {
         throw const PeerException('wrap over its cap');
       }
       wrapBytesIn += wrapBytes;
-      if (inBytes + wrapBytesIn > limits.bytesPerSync) {
+      if (segmentBytes + wrapBytesIn > limits.bytesPerSync) {
         throw const PeerException('answer over the byte cap');
       }
       wraps.add((epoch: epoch, blob: Uint8List.sublistView(frame, 5)));
     }
+  }
+
+  /// Exchanges feed segments with a peer over [session]. Each side sends the
+  /// highest seq it holds per device, then the segments the other lacks, and
+  /// the answer is capped by this folder's limits. What arrives goes through
+  /// the same read as a folder's: verified, refused where it fails, and
+  /// archived. Only then are the records it changes applied. Needs a folder
+  /// pool, since the feeds live in its archive.
+  Future<PeerSyncReport> syncWithPeer(
+    PeerSession session,
+    SyncAdapter adapter,
+  ) async => _exclusive(() async {
+    final p = _requirePool;
+    final folder = _requireFolder;
+    final limits = folder.limits;
+    final local = <String, int>{};
+    for (final id in p.chain.devices.keys) {
+      local[id] = await folder.archive.highestSeq(id) ?? -1;
+    }
+    await session.send(encodePeerVector(local, p.keys.currentEpoch));
+    final peer = decodePeerVector(await session.receive());
+    final remote = peer.seen;
+
+    await _sendSegments(session, folder, local, remote);
+    await _sendWraps(session, p, peer.epoch);
+
+    final (received, inBytes) = await _receiveSegments(session, limits);
+    final wraps = await _receiveWraps(session, limits, inBytes);
 
     final segments = <Uint8List>[...received];
     for (final device in local.keys) {

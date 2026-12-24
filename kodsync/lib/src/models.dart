@@ -65,8 +65,10 @@ class PoolMembership {
   final bool isOwner;
 }
 
-/// The recovery words of a pool, shown once. No device keeps them: show them
-/// to the person, then drop the object.
+/// The recovery words of a pool, shown once. This device keeps them only while
+/// a replacement kit from [Kodsync.newRecoveryKit] is unconfirmed, in its secret
+/// store, until [Kodsync.confirmRecoveryKit] or a leave. Show them to the
+/// person, then drop the object.
 class RecoveryKit {
   const RecoveryKit({
     required this.poolId,

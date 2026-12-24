@@ -1,8 +1,5 @@
 part of 'client.dart';
 
-/// Reads of the folder for a welcome whose admission entry is not visible yet.
-const int _welcomeReads = 5;
-
 /// The folder path of [Kodsync]: every pool, whose sealed records, membership
 /// chain and epoch wraps live in its replica and routes as signed device feeds
 /// (`docs/modes.md`).
@@ -319,6 +316,33 @@ extension _FolderPools on Kodsync {
     return FeedEntry(FeedKind.record, version.encode());
   }
 
+  /// The genesis entry of pool [poolId]: this device as its first member, and
+  /// the kit it made with its sealed package.
+  Future<Uint8List> _genesisEntry(
+    String poolId,
+    _Kit kit,
+    Uint8List package,
+  ) async => buildChainEntry(
+    app: config.appId,
+    poolId: poolId,
+    seq: 0,
+    prev: ChainHead.zeroHash,
+    kind: ChainKind.genesis,
+    actor: _dev.id,
+    payload: ChainPayload.genesis(
+      deviceId: _dev.id,
+      signPub: _dev.identity.signPub,
+      boxPub: _dev.identity.boxPub,
+      kitSignPub: kit.signPub,
+      kitId: kit.kitId,
+      kitPackage: package,
+      kitBoxPub: kit.boxPub,
+      kitWrapCommit: await kitWrapCommitment(kit.wrapKey),
+    ),
+    signer: _dev.sign,
+    random: _random,
+  );
+
   /// Makes a pool with this device as its first member: the kit's
   /// epoch-1 wrap first, then the genesis entry, the member record and the kit
   /// record in this device's first segment. The wrap is written before any
@@ -330,7 +354,6 @@ extension _FolderPools on Kodsync {
     routes = [for (final r in routes) _resolveRoute(r)];
     final poolId = newPoolId(_random);
     final folder = await _poolFolder(poolId, routes);
-    _folder = folder;
     final firstKey = randomBytes(_random, kKeyBytes);
     final keys = PoolKeys(
       app: config.appId,
@@ -346,37 +369,21 @@ extension _FolderPools on Kodsync {
       pending: _drawKit(),
     );
     final kit = recovery.kit;
-    final genesis = await buildChainEntry(
-      app: config.appId,
-      poolId: poolId,
-      seq: 0,
-      prev: ChainHead.zeroHash,
-      kind: ChainKind.genesis,
-      actor: _dev.id,
-      payload: ChainPayload.genesis(
-        deviceId: _dev.id,
-        signPub: _dev.identity.signPub,
-        boxPub: _dev.identity.boxPub,
-        kitSignPub: kit.signPub,
-        kitId: kit.kitId,
-        kitPackage: recovery.package,
-        kitBoxPub: kit.boxPub,
-        kitWrapCommit: await kitWrapCommitment(kit.wrapKey),
-      ),
-      signer: _dev.sign,
-      random: _random,
-    );
+    final genesis = await _genesisEntry(poolId, kit, recovery.package);
     // A server takes files only for a pool it knows, from the genesis entry
     // that names who may write.
     for (final r in routes.whereType<ServerPoolRoute>()) {
       final origin = r.origin!;
-      await _apiFor(origin).createFeedPool(
-        poolId: poolId,
-        app: config.appId,
-        protocol: kProtocolVersion,
-        device: _deviceIn(_descriptor),
-        chain: genesis,
-        entitlement: await entitlement?.call(poolId, origin.origin),
+      final token = await entitlement?.call(poolId, origin.origin);
+      await _reachServer(
+        () => _apiFor(origin).createFeedPool(
+          poolId: poolId,
+          app: config.appId,
+          protocol: kProtocolVersion,
+          device: _deviceIn(_descriptor),
+          chain: genesis,
+          entitlement: token,
+        ),
       );
     }
     final kitWrap = recovery.wraps.single;
@@ -391,6 +398,7 @@ extension _FolderPools on Kodsync {
     _recoveryKit = null;
     _recoveryUnsent = false;
     final keyword = await keys.keyword();
+    _folder = folder;
     _pool = _Pool(
       keys,
       config.server,
@@ -403,36 +411,43 @@ extension _FolderPools on Kodsync {
         kitReceivedAt: _nowSec,
       ),
     )..routes = routes;
-    await _persistPool();
-    await _folderWriter(poolId).append([
-      FeedEntry(FeedKind.chain, genesis),
-      await _folderRecord(
-        keys,
-        kRecoveryCollection,
-        kRecoveryId,
-        _json({
-          'kitId': b64u(kit.kitId),
-          'signPub': b64u(kit.signPub),
-          'boxPub': b64u(kit.boxPub),
-          'wrapKey': b64u(kit.wrapKey),
-          'madeBy': _dev.id,
-          'madeAtMs': _nowMs,
-        }),
-      ),
-      await _folderRecord(
-        keys,
-        kMemberCollection,
-        _dev.id,
-        _json(_ownRecord().toJson()),
-      ),
-      for (final route in routes)
+    // Nothing is stored until the first segment lands. A failure before that
+    // forgets the pool here, so a retry makes a new one instead of finding a
+    // pool that has no kit.
+    try {
+      await _folderWriter(poolId).append([
+        FeedEntry(FeedKind.chain, genesis),
         await _folderRecord(
           keys,
-          kRouteCollection,
-          await _routeId(route),
-          _json(route.toJson()),
+          kRecoveryCollection,
+          kRecoveryId,
+          _json({
+            'kitId': b64u(kit.kitId),
+            'signPub': b64u(kit.signPub),
+            'boxPub': b64u(kit.boxPub),
+            'wrapKey': b64u(kit.wrapKey),
+            'madeBy': _dev.id,
+            'madeAtMs': _nowMs,
+          }),
         ),
-    ]);
+        await _folderRecord(
+          keys,
+          kMemberCollection,
+          _dev.id,
+          _json(_ownRecord().toJson()),
+        ),
+        for (final route in routes)
+          await _folderRecord(
+            keys,
+            kRouteCollection,
+            await _routeId(route),
+            _json(route.toJson()),
+          ),
+      ]);
+    } on Object {
+      await _forget();
+      rethrow;
+    }
     _recoveryKit = kit;
     _members = {_dev.id: _ownRecord()};
     await _persistPool();
@@ -873,7 +888,7 @@ extension _FolderPools on Kodsync {
       out.add(const PoolChange(PoolChangeKind.resync));
       String? membership;
       String? records;
-      while (!stopped) {
+      while (!stopped && !_closed) {
         try {
           final (view, routeError) = await _pollFolderView();
           if (routeError != null) out.addError(routeError);
@@ -904,7 +919,7 @@ extension _FolderPools on Kodsync {
           // refused server connection is.
           out.addError(error, stack);
         }
-        if (stopped) return;
+        if (stopped || _closed) return;
         await _sleep(pollEvery);
       }
     }
@@ -1159,23 +1174,14 @@ extension _FolderPools on Kodsync {
     }
   }
 
-  /// New device: admitted by the folder's chain with the keys it holds, and
-  /// the welcome's epochs bound to that chain. Only then is the pool kept.
-  Future<void> _acceptFolderWelcome(
-    IncomingWelcome incoming,
-    FolderMode folder, {
-    required SyncAdapter adapter,
-    bool deleteOldPoolIfLast = false,
-  }) async {
-    final w = incoming.welcome;
+  /// Reads the folder until the admission the welcome names shows, for up to
+  /// [kInviteWindow]: the member writes the welcome before its admission entry,
+  /// so the welcome can be visible first. Then the chain must hold the welcome's
+  /// entry and admit this device.
+  Future<FeedView> _admittedView(FolderMode folder, Welcome w) async {
     var view = await _readFolderView(folder, w.poolId);
-    // The admission entry is written after the welcome, so the welcome can be
-    // visible first. Read again a bounded number of times before refusing.
-    for (
-      var read = 1;
-      read < _welcomeReads && !_admissionVisible(view, w);
-      read++
-    ) {
+    final deadline = _clock().add(kInviteWindow);
+    while (!_admissionVisible(view, w) && _clock().isBefore(deadline)) {
       await _sleep(_pollEvery);
       view = await _readFolderView(folder, w.poolId);
     }
@@ -1203,6 +1209,16 @@ extension _FolderPools on Kodsync {
         'the folder chain does not admit this device',
       );
     }
+    return view;
+  }
+
+  /// The epoch keys a welcome carries, each bound to the chain's rotation of
+  /// its epoch, with the naming key they share. The keys run without a gap from
+  /// the oldest one any record is still sealed under up to the current epoch.
+  Future<
+    ({Map<int, Uint8List> held, Map<int, Uint8List> auths, Uint8List naming})
+  >
+  _welcomeKeys(Welcome w, FeedView view) async {
     final held = <int, Uint8List>{};
     final auths = <int, Uint8List>{};
     Uint8List? naming;
@@ -1219,8 +1235,7 @@ extension _FolderPools on Kodsync {
     }
     // The member keeps the keys from the oldest epoch any record is still
     // sealed under: once every member passed a rotation, the records were
-    // sealed again and the older keys dropped. The keys it sends run without
-    // a gap up to the current epoch.
+    // sealed again and the older keys dropped.
     final oldest = held.isEmpty ? 0 : held.keys.reduce(min);
     if (naming == null ||
         !held.containsKey(w.currentEpoch) ||
@@ -1239,8 +1254,27 @@ extension _FolderPools on Kodsync {
         )) {
       throw const IntegrityException('epoch 1 names another pool key');
     }
-    final old = _pool;
-    if (old != null) {
+    return (held: held, auths: auths, naming: naming);
+  }
+
+  /// New device: admitted by the folder's chain with the keys it holds, and
+  /// the welcome's epochs bound to that chain. Only then is the pool kept.
+  ///
+  /// The first step that changes this device marks the welcome spent: from
+  /// there a failure leaves the join partly done, and [acceptWelcome] refuses
+  /// the welcome again.
+  Future<void> _acceptFolderWelcome(
+    IncomingWelcome incoming,
+    FolderMode folder, {
+    required SyncAdapter adapter,
+    bool deleteOldPoolIfLast = false,
+  }) async {
+    final w = incoming.welcome;
+    final view = await _admittedView(folder, w);
+    final keys = await _welcomeKeys(w, view);
+    _welcomeSpent[incoming] = true;
+    final replaced = _pool;
+    if (replaced != null) {
       // Leaves the old pool before this one is kept.
       await _leaveFolderPool(deleteIfLast: deleteOldPoolIfLast);
     }
@@ -1253,9 +1287,9 @@ extension _FolderPools on Kodsync {
             PoolKeys(
               app: config.appId,
               poolId: w.poolId,
-              naming: naming,
-              epochs: held,
-              auths: auths,
+              naming: keys.naming,
+              epochs: keys.held,
+              auths: keys.auths,
             ),
             config.server,
             w.protocol,
@@ -1269,6 +1303,7 @@ extension _FolderPools on Kodsync {
           ..routes = incoming.routes
           ..standIns = incoming.standIns
           ..wipePending = true;
+    replaced?.keys.dispose();
     await _persistPool();
     await _finishWipe(adapter);
     await _writeOwnFolderMember();
@@ -2373,9 +2408,6 @@ extension _FolderPools on Kodsync {
     await _readFolderView(_requireFolder, p.keys.poolId);
   }
 
-  /// Owner: makes the pending kit live. Its wraps for every epoch the pool
-  /// still holds sit under the kit's own tagged name, the kit entry follows in
-  /// the feed, and the kit record replaces the old one.
   /// The folder as read now, once it is known that this device is the owner,
   /// the only device that may make a kit.
   Future<FeedView> _folderKitView(_Pool p) async {
@@ -2426,6 +2458,9 @@ extension _FolderPools on Kodsync {
     }
   }
 
+  /// Owner: makes the pending kit live. Its wraps for every epoch the pool
+  /// still holds sit under the kit's own tagged name, the kit entry follows in
+  /// the feed, and the kit record replaces the old one.
   Future<void> _confirmFolderRecoveryKit(_PendingKit pending) async {
     final p = _requirePool;
     final folder = _requireFolder;

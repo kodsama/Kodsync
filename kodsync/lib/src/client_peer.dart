@@ -34,6 +34,10 @@ const int kPeerEndpointsKept = 4;
 /// queue behind each other for minutes.
 const int kInboundQueueMax = 8;
 
+/// Most connections one source address may hold while its handshake runs. A
+/// LAN host that opens sockets and sends nothing cannot take every slot above.
+const int kInboundUnauthedPerSource = 2;
+
 /// Most time an inbound connection may take to complete its TLS handshake and
 /// be admitted. Only a member or the kit gets past it, so the wait is short.
 const Duration kInboundHandshakeMax = Duration(seconds: 10);
@@ -131,6 +135,9 @@ class PeerServer {
 
   /// Inbound connections held in the peer queue, waiting or running.
   int _inbound = 0;
+
+  /// Connections from each source address still in their TLS handshake.
+  final Map<String, int> _unauthed = {};
 
   Future<void> close() async {
     _closed = true;
@@ -344,7 +351,7 @@ extension _PeerOffers on Kodsync {
       (channel) {
         if (!_clock().isBefore(deadline)) {
           unawaited(closeQuietly(channel));
-          admitted.complete(null);
+          if (!admitted.isCompleted) admitted.complete(null);
           return;
         }
         if (handshaking >= kInboundQueueMax) {
@@ -939,7 +946,11 @@ extension _PeerServing on Kodsync {
     required String endpoint,
     bool relayed = false,
   }) async {
-    if (server._inbound >= kInboundQueueMax) {
+    // Only socket channels name a source; relayed ones have none.
+    final source = channel is StreamPeerChannel ? channel.remoteAddress : null;
+    if (server._inbound >= kInboundQueueMax ||
+        (source != null &&
+            (server._unauthed[source] ?? 0) >= kInboundUnauthedPerSource)) {
       await closeQuietly(channel);
       return;
     }
@@ -947,6 +958,9 @@ extension _PeerServing on Kodsync {
     // running, so at most kInboundQueueMax connections hold this device's
     // inbound work at once.
     server._inbound++;
+    if (source != null) {
+      server._unauthed.update(source, (n) => n + 1, ifAbsent: () => 1);
+    }
     try {
       final bounded = boundInbound(channel, kInboundHandshakeMax);
       final TlsSession tls;
@@ -955,6 +969,8 @@ extension _PeerServing on Kodsync {
       } on Object {
         await bounded.close().then((_) {}, onError: (Object _) {});
         return;
+      } finally {
+        if (source != null) _releaseUnauthed(server, source);
       }
       // The connection budget starts now, not when the body gets its turn, so a
       // body queued behind a local call cannot outlive it.
@@ -978,6 +994,16 @@ extension _PeerServing on Kodsync {
       }
     } finally {
       server._inbound--;
+    }
+  }
+
+  /// Ends one connection's unauthenticated hold on [source].
+  void _releaseUnauthed(PeerServer server, String source) {
+    final held = server._unauthed[source]!;
+    if (held == 1) {
+      server._unauthed.remove(source);
+    } else {
+      server._unauthed[source] = held - 1;
     }
   }
 }
@@ -1007,7 +1033,7 @@ extension _PeerPunch on Kodsync {
     final peer = relay.peerDeviceId;
     final last = _punchFailures[peer];
     final skipping =
-        last != null && DateTime.now().difference(last) < kPunchRetryAfter;
+        last != null && _clock().difference(last) < kPunchRetryAfter;
     final mine = skipping ? null : await _learnReflexive();
     await relay.send(_encodePunch(mine?.seen, skip: skipping));
     final frame = utf8.decode(await relay.receive(), allowMalformed: true);
@@ -1017,7 +1043,7 @@ extension _PeerPunch on Kodsync {
     if (mine == null || theirs == null) return relay;
     final channel = await _punchWindow(mine.source, theirs);
     if (channel == null) {
-      _punchFailures[peer] = DateTime.now();
+      _punchFailures[peer] = _clock();
       return relay;
     }
     try {
@@ -1040,7 +1066,7 @@ extension _PeerPunch on Kodsync {
       bounded.reset(kPeerConnectionMax);
       if (punched.peerDeviceId != peer) {
         await punched.close();
-        _punchFailures[peer] = DateTime.now();
+        _punchFailures[peer] = _clock();
         return relay;
       }
       await relay.close();
@@ -1048,7 +1074,7 @@ extension _PeerPunch on Kodsync {
       return punched;
     } on Object {
       await channel.close();
-      _punchFailures[peer] = DateTime.now();
+      _punchFailures[peer] = _clock();
       return relay;
     }
   }
@@ -1097,8 +1123,10 @@ extension _PeerPunch on Kodsync {
   /// simultaneous open lands or [kPunchWindow] runs out. Each attempt is short,
   /// so a refused or unanswered SYN frees the port for the next.
   Future<PeerChannel?> _punchWindow(int source, _Endpoint theirs) async {
-    final until = DateTime.now().add(kPunchWindow);
-    while (DateTime.now().isBefore(until)) {
+    // Measured on a stopwatch: the injected clock carries protocol times and
+    // need not move while sockets wait.
+    final window = Stopwatch()..start();
+    while (window.elapsed < kPunchWindow) {
       try {
         return await dialPeerFrom(theirs.host, theirs.port, source);
       } on Object {
@@ -1340,6 +1368,9 @@ extension _PeerRecovery on Kodsync {
     bool push = false,
   }) async {
     final kitIdentity = TlsIdentity.fromSeed(kitKey.seed);
+    // The last endpoint's failure decides the error: an integrity refusal is
+    // what the caller must see, not a silent "no member answers".
+    Object? failure;
     try {
       for (final e in endpoints) {
         try {
@@ -1378,13 +1409,14 @@ extension _PeerRecovery on Kodsync {
             await session.close();
           }
           return;
-        } on Object {
-          continue;
+        } on Object catch (e) {
+          failure = e;
         }
       }
     } finally {
       kitIdentity.close();
     }
+    if (failure is IntegrityException) throw failure;
     throw const KodsyncException(
       'no member of the peer pool answers',
       code: 'no_member_answers',

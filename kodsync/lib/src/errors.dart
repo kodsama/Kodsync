@@ -1,5 +1,8 @@
-/// Base of every error this package throws on purpose. [code] names the
-/// condition in a short word that apps can branch on. Where the server
+/// Base of every error this package throws on purpose. Programmer mistakes
+/// are not: they throw the Dart core errors `StateError` (a call before
+/// `open`, or a call that needs a state the instance is not in) and
+/// `ArgumentError` (a bad argument). [code] names the condition in a short
+/// word that apps can branch on. Where the server
 /// reports the same condition, the code is the server's code, such as
 /// `recovery_waiting`, `kit_spent` or `no_recovery`. Null when the condition
 /// has no code.
@@ -132,10 +135,10 @@ class SegmentTooLargeException extends KodsyncException {
   const SegmentTooLargeException(super.message);
 }
 
-/// A seal, auth tag, epoch chain or record id did not check out.
-/// Data that did not check out. [code] is `rolled_back` when a route showed
-/// less of this device's own feed than it already wrote, and `blob_missing`
-/// when a file's chunk is gone; null for every other refusal.
+/// Data that did not check out: a seal, auth tag, epoch chain or record id.
+/// [code] is `rolled_back` when a route showed less of this device's own feed
+/// than it already wrote, and `blob_missing` when a file's chunk is gone; null
+/// for every other refusal.
 class IntegrityException extends KodsyncException {
   const IntegrityException(super.message, {super.code});
 }

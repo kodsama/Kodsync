@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -61,8 +62,6 @@ const int _blobRounds = 3;
 const int kFolderCompactEvery = 32;
 
 const Duration _pollEvery = Duration(seconds: 2);
-// The lifetime of an offer on the server. Polls for it stop here even when the
-// server answers with a later expiry or never answers at all.
 
 /// A recovery kit a pool's members vouch for: its package id and sealed
 /// package, its public keys and the wrap key every recovery wrap mixes in.
@@ -143,7 +142,7 @@ class _DeviceKeys {
     );
   }
 
-  /// Fresh keys from the RBG.
+  /// Fresh keys from [random], which production draws from the OS.
   static Future<_DeviceKeys> draw(String id, Random random) =>
       build(id, drawSignSeed(random), drawKemSeed(random));
 }
@@ -371,6 +370,10 @@ class Kodsync {
   /// [admitDevice] makes.
   final Expando<String> _confirmedDigits = Expando('confirmed digits');
 
+  /// The welcomes whose join already changed this device. A second accept of
+  /// one would leave the pool it joined and wipe its data, so it is refused.
+  final Expando<bool> _welcomeSpent = Expando('spent welcomes');
+
   /// Member side: the peer session each read offer opened, until the offer is
   /// approved and its snapshot sent, declined, or read again. Its offer files
   /// stay with it: they are no route's business, and a server mailbox would
@@ -584,11 +587,21 @@ class Kodsync {
     return _pool?.membershipOf(_dev.id);
   }
 
-  /// Closes the HTTP client this instance made. A client the app passed in is
-  /// left open.
-  void close() {
+  /// Stops what this instance runs in the background: the peer server and its
+  /// relay listen, the offers this device listens on with their reposts, and
+  /// each [changes] stream, which ends at its next poll. Then closes the HTTP
+  /// client this instance made. A client the app passed in is left open.
+  Future<void> close() async {
+    _closed = true;
+    await _peerServer?.close();
+    for (final id in _peerOffers.keys.toList()) {
+      await _endPeerOffer(id);
+    }
     if (_ownsHttp) _http.close();
   }
+
+  /// Set by [close]: the background work it stops checks it.
+  bool _closed = false;
 
   // ---- plumbing -----------------------------------------------------------
 
@@ -738,13 +751,27 @@ class Kodsync {
   /// The stored pool body, found through the pointer under the pool key.
   Future<Uint8List?> _readPoolBody() async {
     final pointer = await _secrets.read(_poolKey);
-    if (pointer == null) return null;
+    if (pointer == null) {
+      // A forget that stopped after its pointer went leaves bodies with no
+      // pointer. They hold pool keys, so they are dropped, not kept.
+      await _deleteSlots(keep: null);
+      return null;
+    }
     final slot = _unjson(pointer)['slot'];
     if (slot is! String) throw const UnreadableStateException('pool pointer');
     _poolSlot = slot;
     final body = await _secrets.read('$_poolKey.$slot');
     if (body == null) throw const UnreadableStateException('pool body');
+    // A write that stopped after its pointer moved leaves the body it replaced.
+    await _deleteSlots(keep: slot);
     return body;
+  }
+
+  /// Deletes the pool body slots other than [keep], which null deletes all of.
+  Future<void> _deleteSlots({required String? keep}) async {
+    for (final slot in const ['a', 'b']) {
+      if (slot != keep) await _secrets.delete('$_poolKey.$slot');
+    }
   }
 
   Future<void> _finishWipe(SyncAdapter adapter) async {
@@ -761,14 +788,13 @@ class Kodsync {
 
   Future<void> _forgetNow() async {
     await _secrets.delete(_poolKey);
-    for (final slot in const ['a', 'b']) {
-      await _secrets.delete('$_poolKey.$slot');
-    }
+    await _deleteSlots(keep: null);
     _poolSlot = null;
     await _secrets.delete(_folderBasesKey);
     await _secrets.delete(_admissionKey);
     _pool?.keys.dispose();
     _pool = null;
+    _folder = null;
     _members = {};
     _recoveryKit = null;
     _recoveryUnsent = false;
@@ -787,6 +813,27 @@ class Kodsync {
         deviceMin: kProtocolMin,
         deviceMax: kProtocolMax,
       );
+    }
+  }
+
+  /// Runs a direct server call. A server that cannot be reached is a route
+  /// that is down, which [ServerStore] reports as [RouteUnavailableException]
+  /// too; the transport failures here are the ones that call can raise.
+  Future<T> _reachServer<T>(Future<T> Function() call) async {
+    try {
+      return await call();
+    } on Object catch (e) {
+      if (e is http.ClientException ||
+          e is SocketException ||
+          e is TimeoutException ||
+          e is TlsFailure ||
+          e is PeerException) {
+        throw RouteUnavailableException(
+          'the server could not be reached: $e',
+          cause: e,
+        );
+      }
+      rethrow;
     }
   }
 
@@ -851,8 +898,6 @@ class Kodsync {
 
   // ---- pool creation and recovery ----------------------------------------
 
-  /// Every epoch key this pool holds, each with the auth value the verified
-  /// chain binds it to. Epoch 1 has no rotate entry; its auth is zero.
   /// The naming key every wrap of one pool must carry. A wrap that names
   /// another key is refused: the ids of its records would not be this pool's.
   static Uint8List _commonNaming(Uint8List? seen, Uint8List found) {
@@ -862,9 +907,10 @@ class Kodsync {
     return found;
   }
 
-  /// The epoch keys this device holds, each with its auth as the chain
-  /// committed it. An auth whose predecessor is gone cannot be recomputed, so
-  /// it is checked against the commitment alone.
+  /// The epoch keys this device holds, each with the auth value the verified
+  /// chain binds it to. Epoch 1 has no rotate entry; its auth is zero. An auth
+  /// whose predecessor is gone cannot be recomputed, so it is checked against
+  /// the commitment alone.
   Future<Map<int, EpochKey>> _epochKeys(PoolKeys keys, ChainState chain) async {
     final out = <int, EpochKey>{};
     for (final e in keys.epochs.keys) {
@@ -1218,8 +1264,14 @@ class Kodsync {
     }
     // The record goes out on the new routes: a route being replaced may be
     // the one that answers no more.
+    final reached = _folder;
     _folder = folder;
-    await _writeRoutes(next, drop: drop);
+    try {
+      await _writeRoutes(next, drop: drop);
+    } on Object {
+      _folder = reached;
+      rethrow;
+    }
     p.routes = next;
     await _persistPool();
     final store = folder.store;
@@ -1232,13 +1284,15 @@ class Kodsync {
   Future<void> _registerOn(Uri origin, _Pool p) async {
     final entries = await _chainEntries();
     try {
-      await _apiFor(origin).createFeedPool(
-        poolId: p.keys.poolId,
-        app: config.appId,
-        protocol: p.protocol,
-        device: _deviceIn(_descriptor),
-        chain: entries.first,
-        entries: entries.sublist(1),
+      await _reachServer(
+        () => _apiFor(origin).createFeedPool(
+          poolId: p.keys.poolId,
+          app: config.appId,
+          protocol: p.protocol,
+          device: _deviceIn(_descriptor),
+          chain: entries.first,
+          entries: entries.sublist(1),
+        ),
       );
     } on SyncApiException catch (e) {
       if (e.code != 'pool_exists') rethrow;
@@ -1500,7 +1554,8 @@ class Kodsync {
     final entropy = await _entropyOf(words);
     final Uint8List package;
     try {
-      package = await api.getKit(await kitIdOf(entropy));
+      final kitId = await kitIdOf(entropy);
+      package = await _reachServer(() => api.getKit(kitId));
     } on SyncApiException catch (e) {
       if (e.code == 'kit_not_found') throw const WrongRecoveryWordsException();
       rethrow;
@@ -2023,19 +2078,31 @@ class Kodsync {
     return {folders.single: own};
   }
 
-  /// Runs the four ordered steps: activate the new session, leave the old
-  /// pool, wipe local data and state, then write the member record and pull.
-  /// A failure before the wipe leaves the old pool and data in place.
+  /// Joins the pool the welcome names: leaves the old pool, wipes local data and
+  /// state, then writes the member record and pulls. A failure before the join
+  /// changes this device leaves the old pool and data in place, and the call can
+  /// be made again.
   ///
   /// [digits] is what the person read off the screen as matching the
   /// member's. Nothing is accepted without it, so a welcome from someone who
   /// answered the QR first cannot be taken silently.
+  ///
+  /// A welcome is spent once the join changes this device. A later call with
+  /// the same welcome throws [StateError]. When the join landed, [pool] names the
+  /// welcome's pool, and the first sync that failed is finished with [sync];
+  /// otherwise a new offer starts the join again.
   Future<void> acceptWelcome(
     IncomingWelcome welcome, {
     required String digits,
     required SyncAdapter adapter,
     bool deleteOldPoolIfLast = false,
   }) => _exclusive(() async {
+    if (_welcomeSpent[welcome] ?? false) {
+      throw StateError(
+        'This welcome was already accepted. Call sync to finish a join that '
+        'landed, or make a new offer.',
+      );
+    }
     // Six digits give about 20 bits, so a second guess at the same offer would
     // be a real chance to pass. One try per offer; a new offer is a new join.
     final offer = [
@@ -2048,7 +2115,10 @@ class Kodsync {
       _refusedOffers.add(offer);
       throw const DigitsMismatchException();
     }
-    if (welcome.compatibility == Compatibility.alreadyMember) {
+    // Checked again here: the welcome may have been made before this device
+    // joined the pool it names.
+    if (welcome.compatibility == Compatibility.alreadyMember ||
+        _pool?.keys.poolId == welcome.welcome.poolId) {
       throw const AlreadyInPoolException();
     }
     if (welcome.compatibility != Compatibility.ok) {
@@ -2283,9 +2353,21 @@ class Kodsync {
   }) => _exclusive(() async {
     if (_pool == null) throw const NotInPoolException();
     await _leaveFolderPool(deleteIfLast: deletePoolIfLast);
-    await _forget();
-    if (wipeLocalData) await runAppCallback(() => adapter.wipe());
+    await _wipeThenForget(adapter, wipeLocalData);
   });
+
+  /// Wipes the app's data when [wipe] is set, then forgets the pool. The wipe
+  /// is marked pending in the stored pool first, as a join marks it, so a
+  /// crash before the wipe ends leaves the pool stored and the next sync
+  /// finishes the wipe.
+  Future<void> _wipeThenForget(SyncAdapter adapter, bool wipe) async {
+    if (wipe) {
+      _requirePool.wipePending = true;
+      await _persistPool();
+      await runAppCallback(() => adapter.wipe());
+    }
+    await _forget();
+  }
 
   /// Deletes everything the library stored for this app on this device: the
   /// device identity, the pool, and the sync state. Works before [open], so an
@@ -2307,26 +2389,30 @@ class Kodsync {
     _peerServer = null;
     // The pool goes before the device key: a reset cut short then leaves an
     // identity with no pool, never a pool that a fresh identity would load.
-    for (final name in [
-      _poolKey,
-      '$_poolKey.a',
-      '$_poolKey.b',
-      _folderBasesKey,
-      _folderPublishKey,
-      _admissionKey,
-      _peerPortKey,
-      _recoverSeenKey,
-      _deviceKey,
-    ]) {
-      await _secrets.delete(name);
-    }
-    _pool?.keys.dispose();
-    _pool = null;
-    _poolSlot = null;
-    _members = {};
-    _recoveryKit = null;
-    _recoveryUnsent = false;
-    _dropPendingEntropy();
+    // Behind any pool write in flight, which would otherwise restore the slots.
+    await _queuePoolWrite(() async {
+      for (final name in [
+        _poolKey,
+        '$_poolKey.a',
+        '$_poolKey.b',
+        _folderBasesKey,
+        _folderPublishKey,
+        _admissionKey,
+        _peerPortKey,
+        _recoverSeenKey,
+        _deviceKey,
+      ]) {
+        await _secrets.delete(name);
+      }
+      _pool?.keys.dispose();
+      _pool = null;
+      _folder = null;
+      _poolSlot = null;
+      _members = {};
+      _recoveryKit = null;
+      _recoveryUnsent = false;
+      _dropPendingEntropy();
+    });
     _pendingKeys = null;
     _device = null;
   }
@@ -2341,8 +2427,7 @@ class Kodsync {
     bool wipeLocalData = false,
   }) => _exclusive(() async {
     if (_pool == null) throw const NotInPoolException();
-    await _forget();
-    if (wipeLocalData) await runAppCallback(() => adapter.wipe());
+    await _wipeThenForget(adapter, wipeLocalData);
   });
 
   /// Deletes the pool's files on every route, for every device, and forgets
@@ -2560,7 +2645,8 @@ class Kodsync {
   /// membership change or new records. It starts with a resync. A deleted
   /// pool ends the stream with [NotInPoolException].
   ///
-  /// Cancelling the subscription stops the polling at once.
+  /// Cancelling the subscription stops the polling at once. [close] ends the
+  /// stream at its next poll.
   Stream<PoolChange> changes({
     Duration pollEvery = const Duration(seconds: 30),
   }) {

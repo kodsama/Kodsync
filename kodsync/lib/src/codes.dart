@@ -295,7 +295,8 @@ Future<Uint8List> decodeBip39(String words) async {
   final bits = <int>[];
   for (final w in list) {
     final index = kBip39English.indexOf(w);
-    if (index < 0) throw FormatException('Not a recovery word: $w');
+    // The word itself stays out of the message: errors can reach a log.
+    if (index < 0) throw const FormatException('Not a recovery word.');
     for (var i = _wordBits - 1; i >= 0; i--) {
       bits.add((index >> i) & 1);
     }

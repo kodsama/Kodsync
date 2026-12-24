@@ -13,7 +13,11 @@ class StreamPeerChannel implements PeerChannel {
     required Stream<List<int>> input,
     required this._send,
     required this._closeOutput,
+    this.remoteAddress,
   }) : _chunks = StreamIterator(input);
+
+  /// The address the peer connected from, when the socket has one.
+  final String? remoteAddress;
 
   final StreamIterator<List<int>> _chunks;
   final Future<void> Function(Uint8List bytes) _send;
@@ -95,6 +99,7 @@ PeerException _socketFailed(Object error) =>
 /// throws nothing.
 StreamPeerChannel socketChannel(Socket socket) => StreamPeerChannel(
   input: socket,
+  remoteAddress: socket.remoteAddress.address,
   send: (bytes) async {
     socket.add(bytes);
     // A peer that stopped reading, or closed while bytes were queued, leaves

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/chain.dart';
 import 'package:kodsync/src/envelope.dart';
+import 'package:kodsync/src/errors.dart' show RecordTooLargeException;
 import 'package:kodsync/src/pool_keys.dart';
 import 'package:test/test.dart';
 
