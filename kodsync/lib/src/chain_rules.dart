@@ -57,7 +57,8 @@ abstract interface class ChainFacts {
   /// The signing key of the active member [deviceId], or null.
   Uint8List? memberSignPub(String deviceId);
 
-  /// Whether a device the chain ever admitted holds [signPub] or [boxPub].
+  /// Whether a device the chain ever admitted holds [signPub] or [boxPub], now
+  /// or before one of its rekeys.
   bool holdsKey(Uint8List signPub, Uint8List boxPub);
 }
 
@@ -67,6 +68,12 @@ abstract interface class ChainMemberRecord {
   bool get active;
   Uint8List get signPub;
   Uint8List get boxPub;
+
+  /// The signing keys the device used before its current one, from its rekeys.
+  Iterable<Uint8List> get pastSignPubs;
+
+  /// The sealing keys the device used before its current one, from its rekeys.
+  Iterable<Uint8List> get pastBoxPubs;
 }
 
 /// The membership queries of [ChainFacts], written once over the devices a
@@ -99,8 +106,11 @@ mixin ChainMembership implements ChainFacts {
   @override
   bool holdsKey(Uint8List signPub, Uint8List boxPub) => devices.values.any(
     (d) =>
-        constantTimeEquals(d.signPub, signPub) ||
-        constantTimeEquals(d.boxPub, boxPub),
+        [
+          d.signPub,
+          ...d.pastSignPubs,
+        ].any((k) => constantTimeEquals(k, signPub)) ||
+        [d.boxPub, ...d.pastBoxPubs].any((k) => constantTimeEquals(k, boxPub)),
   );
 }
 
@@ -162,9 +172,7 @@ Future<String?> refuseChainEntry({
   if (facts.deleted) return 'the pool is deleted';
   final actorRefusal = _refuseActor(entry, facts);
   if (actorRefusal != null) return actorRefusal;
-  final signer = entry.actor == kKitActor
-      ? facts.kitSignPub
-      : facts.memberSignPub(entry.actor);
+  final signer = chainEntrySigner(entry, facts);
   if (signer == null) return 'the actor is not an active member';
   if (!await _signedBy(app, poolId, entry, signer, checks)) {
     return 'chain entry signature does not verify';
@@ -177,6 +185,14 @@ Future<String?> refuseChainEntry({
     facts: facts,
   );
 }
+
+/// The key that must sign [entry] to extend the chain [facts] describes: the
+/// kit's for a kit entry, else the actor's when it is an active member. Null
+/// when no such key exists, so the entry cannot be verified at all.
+Uint8List? chainEntrySigner(ChainEntry entry, ChainFacts facts) =>
+    entry.actor == kKitActor
+    ? facts.kitSignPub
+    : facts.memberSignPub(entry.actor);
 
 /// Only the kit starts and completes recoveries; members sign every other kind.
 String? _refuseActor(ChainEntry entry, ChainFacts facts) {

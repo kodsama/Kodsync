@@ -370,8 +370,9 @@ Types, with the payload each carries (`lp` fields, integers big-endian):
   first feed segment the new key signs. Feed segments from the
   superseded key at or after `fromSeq` are refused (`docs/modes.md`). The old key
   signs the whole entry, including that signature. The device's segment that carries the rekey
-  must sit at a seq of at least `fromSeq - 1`, so `fromSeq` is at most one past it; a rekey no
-  accepted segment carries is not applied.
+  must sit at a seq of at least `fromSeq - 1`, so `fromSeq` is at most one past it. The carrier backs
+  the rekey while its signature verifies, and the device's archived segments back it too; a rekey no
+  segment backs is not applied.
 - A rotate's commitment is `SHA-512(u32(epoch) || PK_epoch || auth_epoch)`, binding the epoch key and its auth. See [Wraps](#wraps-an-epoch-key-sealed-to-one-recipient).
   Its `prev` is the `chainHead` that tag binds to.
 - A recover-complete's countersign is a P1 by an active member over
@@ -441,8 +442,9 @@ Who may sign each type. Clients refuse any other signer:
 - `recover-cancel`: an active member, naming the device of the open recovery. The recovery closes,
   the device is refused, and the kit is due for replacement.
 - `recover-complete`: the recovery kit, naming the device of the open recovery. Without a
-  countersign the entry ends after the device id, and it completes only once a route's store clock
-  shows the wait passed and no active member wrote past the start. A countersign by an active member
+  countersign the entry ends after the device id, and it completes only when the route holds its
+  completion file at least 72 hours after the start, by the route's clock, and no active member wrote
+  past the start before it. A countersign by an active member
   is needed where no store clock can decide: a pool whose only route is peers, and a contested
   recovery (a member wrote past the start) in any pool. A store route's wait still applies on top of
   the countersign (see Recovery kit and Peer sessions). A server route applies only the wait, not the
@@ -533,8 +535,8 @@ The prefix is in clear and part of the context, so editing it fails to open. The
 are inside the sealed part.
 
 The writer head is the membership chain head the writer had verified when it sealed the record: the
-sequence and the SHA-512 hash of that entry. A re-seal keeps the head of the original writer. A
-reader checks the head against its own chain (see `docs/security.md`, Fork detection).
+sequence and the SHA-512 hash of that entry. A re-seal keeps the head of the original writer. Readers
+do not compare it with their own chain; it records what the writer saw, and it is not a check.
 
 - `collection`: 1 to 64 of `a-z`, `0-9`, `.`, `_`, `-`. Names starting with `_ks.` belong to the
   library.

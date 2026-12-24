@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:kodsync/src/chain.dart';
+import 'package:kodsync/src/chain_state.dart' show kRecoveryMinWait;
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/directory_store.dart';
 import 'package:kodsync/src/folder_clock.dart';
@@ -139,7 +140,7 @@ void main() {
       await store.writeOnce('feeds/member/0.seg', Uint8List.fromList([1]));
       final now = DateTime.now();
       await File('$root/${recoverStartPath(hash)}')
-          .setLastModified(now.subtract(const Duration(hours: 5)));
+          .setLastModified(now.subtract(const Duration(hours: 100)));
       await File('$root/feeds/member/0.seg')
           .setLastModified(now.subtract(const Duration(hours: 3)));
       await File('$root/${recoverCompletePath(plantedHash)}')
@@ -167,7 +168,7 @@ void main() {
         await store.writeOnce('feeds/dev/0.seg', Uint8List.fromList([1]));
         final now = DateTime.now();
         await File('$root/${recoverStartPath(hash)}')
-            .setLastModified(now.subtract(const Duration(hours: 5)));
+            .setLastModified(now.subtract(const Duration(hours: 100)));
         await File('$root/feeds/dev/0.seg')
             .setLastModified(now.subtract(const Duration(hours: 3)));
         await File('$root/${recoverCompletePath(completeHash)}')
@@ -202,7 +203,7 @@ void main() {
             .setLastModified(now.subtract(Duration(hours: 10 - seq)));
       }
       await File('$root/${recoverStartPath(hash)}')
-          .setLastModified(now.subtract(const Duration(hours: 8)));
+          .setLastModified(now.subtract(const Duration(hours: 100)));
       await File('$root/feeds/member/0.seg')
           .setLastModified(now.subtract(const Duration(hours: 1)));
       await File('$root/${recoverCompletePath(completeHash)}')
@@ -211,6 +212,63 @@ void main() {
         await folderWritesAfterStart(store)(hash, 'dev', completeHash),
         isTrue,
       );
+    });
+
+    group('a completion counts only a full wait after the start', () {
+      final base = DateTime.utc(2026, 12, 1, 9);
+
+      // Anchors a start at [base] and a completion [after] it, with no member
+      // write, on a local folder.
+      Future<({DirectoryStore store, Uint8List hash, Uint8List completeHash})>
+      recoveryCompletedAfter(Duration after) async {
+        final tmp = Directory.systemTemp.createTempSync('kodsync-clock-');
+        addTearDown(() => tmp.deleteSync(recursive: true));
+        final root = '${tmp.path}/kodsync-notes-pool';
+        final store = DirectoryStore(root);
+        await publishRecoverStart(store, _entry);
+        final hash = await sha512(_entry);
+        final completion = Uint8List.fromList(List.filled(40, 9));
+        final completeHash = await sha512(completion);
+        await store.writeOnce(recoverCompletePath(completeHash), completion);
+        await File('$root/${recoverStartPath(hash)}').setLastModified(base);
+        await File('$root/${recoverCompletePath(completeHash)}')
+            .setLastModified(base.add(after));
+        return (store: store, hash: hash, completeHash: completeHash);
+      }
+
+      test('a completion written a second after the start is contested, '
+          'though the clock has run out', () async {
+        final r = await recoveryCompletedAfter(const Duration(seconds: 1));
+        expect(
+          await folderWritesAfterStart(r.store)(r.hash, 'dev', r.completeHash),
+          isTrue,
+        );
+        final clock = folderRecoveryClock(
+          store: r.store,
+          random: Random(7),
+          wait: kRecoveryMinWait,
+        );
+        expect(await clock(r.hash), isTrue);
+      });
+
+      test('a completion just short of the wait is contested', () async {
+        final r = await recoveryCompletedAfter(
+          kRecoveryMinWait - const Duration(seconds: 1),
+        );
+        expect(
+          await folderWritesAfterStart(r.store)(r.hash, 'dev', r.completeHash),
+          isTrue,
+        );
+      });
+
+      test('a completion a full wait after the start, with no member write, '
+          'is not contested', () async {
+        final r = await recoveryCompletedAfter(kRecoveryMinWait);
+        expect(
+          await folderWritesAfterStart(r.store)(r.hash, 'dev', r.completeHash),
+          isFalse,
+        );
+      });
     });
   });
 }

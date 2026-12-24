@@ -1592,12 +1592,134 @@ void main() {
       );
     });
 
+    test('a genesis whose payload does not parse starts no chain', () async {
+      final signed = await buildChainEntry(
+        app: _app,
+        poolId: _pool,
+        seq: 0,
+        prev: ChainHead.zeroHash,
+        kind: ChainKind.genesis,
+        actor: _owner,
+        payload: Uint8List.fromList([1, 2, 3]),
+        signer: w.owner,
+        random: _rnd,
+      );
+      final view = await evaluateChain(app: _app, poolId: _pool, raw: [signed]);
+      expect(view.head, isNull);
+    });
+
+    test('garbage naming the owner, carried by a feed that sorts first, does '
+        'not stop the owner\'s removal', () async {
+      final chain = _Chain();
+      final genesis = await chain.add(
+        kind: ChainKind.genesis,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.genesis(
+          kitPackage: Uint8List(366),
+          kitWrapCommit: Uint8List(64),
+          deviceId: _owner,
+          signPub: w.owner.publicKey,
+          boxPub: _boxFor(w.owner.publicKey),
+          kitSignPub: Uint8List(kSignPubBytes),
+          kitId: Uint8List(32),
+          kitBoxPub: Uint8List(kKemPubBytes),
+        ),
+      );
+      final addBob = await chain.add(
+        kind: ChainKind.add,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.add(
+          deviceId: _bob,
+          signPub: w.bob.publicKey,
+          boxPub: _boxFor(w.bob.publicKey),
+        ),
+      );
+      final addCarol = await chain.add(
+        kind: ChainKind.add,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.add(
+          deviceId: _carol,
+          signPub: w.carol.publicKey,
+          boxPub: _boxFor(w.carol.publicKey),
+        ),
+      );
+      final ownerSeg0 = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [
+          _chainEntry(genesis),
+          _chainEntry(addBob),
+          _chainEntry(addCarol),
+        ],
+      );
+      final head = chain.head;
+      final removeCarol = await chain.add(
+        kind: ChainKind.remove,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.remove(deviceId: _carol),
+      );
+      final ownerSeg1 = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 1,
+        prev: await sha512(ownerSeg0),
+        entries: [_chainEntry(removeCarol)],
+      );
+      // Bob's feed sorts first and carries six entries that name the owner at
+      // the removal's seq. Bob's own signature covers the segment, not them.
+      final forger = _key(9);
+      final garbage = <FeedEntry>[];
+      for (var i = 0; i < 6; i++) {
+        final raw = await buildChainEntry(
+          app: _app,
+          poolId: _pool,
+          seq: 3,
+          prev: head,
+          kind: ChainKind.remove,
+          actor: _owner,
+          payload: ChainPayload.remove(deviceId: _bob),
+          signer: forger,
+          random: _rnd,
+        );
+        garbage.add(_chainEntry(raw));
+      }
+      final bobSeg0 = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 0,
+        prev: _zeros(64),
+        entries: garbage,
+      );
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [bobSeg0, ownerSeg0, ownerSeg1],
+        archive: MemoryFeedArchive(),
+      );
+      expect(view.chain.head!.seq, 3);
+      expect(view.chain.isActive(_carol), isFalse);
+      expect(view.chain.isActive(_bob), isTrue);
+    });
+
     group('a rekey must be backed by the segment that carries it', () {
       // Owner segment 0 holds genesis and Bob's add. Bob's segment 0 carries
       // his rekey, so the rekey's fromSeq may be at most 1.
-      Future<({Uint8List ownerSeg, Uint8List bobSeg, SignKey next})> rekeyed(
-        int fromSeq,
-      ) async {
+      Future<
+        ({
+          Uint8List ownerSeg,
+          Uint8List bobSeg,
+          SignKey next,
+          Uint8List? ownerRemoval,
+        })
+      >
+      rekeyed(int fromSeq, {bool removeBob = false}) async {
         final chain = _Chain();
         final genesis = await chain.add(
           kind: ChainKind.genesis,
@@ -1643,14 +1765,31 @@ void main() {
           signer: w.bob,
           payload: payload,
         );
-        return (
-          ownerSeg: await _segment(
+        final ownerSeg = await _segment(
+          device: _owner,
+          signer: w.owner,
+          seq: 0,
+          prev: _zeros(64),
+          entries: [_chainEntry(genesis), _chainEntry(addBob)],
+        );
+        Uint8List? ownerRemoval;
+        if (removeBob) {
+          final removal = await chain.add(
+            kind: ChainKind.remove,
+            actor: _owner,
+            signer: w.owner,
+            payload: ChainPayload.remove(deviceId: _bob),
+          );
+          ownerRemoval = await _segment(
             device: _owner,
             signer: w.owner,
-            seq: 0,
-            prev: _zeros(64),
-            entries: [_chainEntry(genesis), _chainEntry(addBob)],
-          ),
+            seq: 1,
+            prev: await sha512(ownerSeg),
+            entries: [_chainEntry(removal)],
+          );
+        }
+        return (
+          ownerSeg: ownerSeg,
           bobSeg: await _segment(
             device: _bob,
             signer: w.bob,
@@ -1659,11 +1798,18 @@ void main() {
             entries: [_chainEntry(rekey)],
           ),
           next: next,
+          ownerRemoval: ownerRemoval,
         );
       }
 
       Future<FeedView> read(
-        ({Uint8List ownerSeg, Uint8List bobSeg, SignKey next}) r,
+        ({
+          Uint8List ownerSeg,
+          Uint8List bobSeg,
+          SignKey next,
+          Uint8List? ownerRemoval,
+        })
+        r,
       ) => readFeeds(
         signatures: SignatureCache(),
         app: _app,
@@ -1694,6 +1840,129 @@ void main() {
           isTrue,
         );
       });
+
+      test('a removal stays when the removed device deletes the feed that '
+          'carried its rekey', () async {
+        final r = await rekeyed(1, removeBob: true);
+        final archive = MemoryFeedArchive();
+        final first = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [r.ownerSeg, r.ownerRemoval!, r.bobSeg],
+          archive: archive,
+        );
+        expect(first.chain.isActive(_bob), isFalse);
+        // Bob deletes its feed. The owner's files and the stored chain remain.
+        final stored = first.chain;
+        final second = await readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [r.ownerSeg, r.ownerRemoval!],
+          archive: archive,
+          knownMembers: [_owner, _bob],
+          knownChain: [
+            for (var seq = 0; seq <= stored.head!.seq; seq++)
+              stored.entryHashes[seq]!,
+          ],
+        );
+        expect(second.refused[_bob], FeedRefusal.rollback);
+        expect(second.chain.head!.seq, 3);
+        expect(second.chain.isActive(_bob), isFalse);
+        expect(second.chain.removedBy[_bob], _owner);
+      });
+
+      // Bob's first keys, before its rekey, may not admit a new device.
+      Future<({ChainView view, int seq})> admitWithRekeyedKeys({
+        required Uint8List signPub,
+        required Uint8List boxPub,
+      }) async {
+        final chain = _Chain();
+        final genesis = await chain.add(
+          kind: ChainKind.genesis,
+          actor: _owner,
+          signer: w.owner,
+          payload: ChainPayload.genesis(
+            kitPackage: Uint8List(366),
+            kitWrapCommit: Uint8List(64),
+            deviceId: _owner,
+            signPub: w.owner.publicKey,
+            boxPub: _boxFor(w.owner.publicKey),
+            kitSignPub: Uint8List(kSignPubBytes),
+            kitId: Uint8List(32),
+            kitBoxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+        final addBob = await chain.add(
+          kind: ChainKind.add,
+          actor: _owner,
+          signer: w.owner,
+          payload: ChainPayload.add(
+            deviceId: _bob,
+            signPub: w.bob.publicKey,
+            boxPub: _boxFor(w.bob.publicKey),
+          ),
+        );
+        final next = _key(0x52);
+        final rekey = await chain.add(
+          kind: ChainKind.rekey,
+          actor: _bob,
+          signer: w.bob,
+          payload: await ChainPayload.rekey(
+            app: _app,
+            poolId: _pool,
+            seq: chain.seq,
+            prev: chain.head,
+            actor: _bob,
+            newSigner: next,
+            signPub: next.publicKey,
+            boxPub: _boxFor(next.publicKey),
+            fromSeq: 1,
+            random: _rnd,
+          ),
+        );
+        final admit = await chain.add(
+          kind: ChainKind.add,
+          actor: _owner,
+          signer: w.owner,
+          payload: ChainPayload.add(
+            deviceId: _carol,
+            signPub: signPub,
+            boxPub: boxPub,
+          ),
+        );
+        final view = await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: [genesis, addBob, rekey, admit],
+        );
+        return (view: view, seq: 3);
+      }
+
+      test(
+        'a new device cannot reuse a signing key a rekeyed device gave up',
+        () async {
+          final r = await admitWithRekeyedKeys(
+            signPub: w.bob.publicKey,
+            boxPub: _boxFor(w.carol.publicKey),
+          );
+          expect(r.view.isActive(_carol), isFalse);
+          expect(r.view.refusedEntries, contains((seq: r.seq, actor: _owner)));
+        },
+      );
+
+      test(
+        'a new device cannot reuse a sealing key a rekeyed device gave up',
+        () async {
+          final r = await admitWithRekeyedKeys(
+            signPub: w.carol.publicKey,
+            boxPub: _boxFor(w.bob.publicKey),
+          );
+          expect(r.view.isActive(_carol), isFalse);
+          expect(r.view.refusedEntries, contains((seq: r.seq, actor: _owner)));
+        },
+      );
     });
   });
 

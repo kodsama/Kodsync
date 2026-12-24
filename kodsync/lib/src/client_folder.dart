@@ -625,6 +625,10 @@ extension _FolderPools on Kodsync {
       genesis: _pool?.keys.poolId == poolId
           ? _pool!.chain.hashes.firstOrNull
           : null,
+      knownMembers: _pool?.keys.poolId == poolId
+          ? _pool!.chain.devices.keys
+          : const [],
+      knownChain: _pool?.keys.poolId == poolId ? _pool!.chain.hashes : const [],
       recoveryElapsed: asPeer
           ? null
           : folderRecoveryClock(
@@ -1731,7 +1735,8 @@ extension _FolderPools on Kodsync {
   /// removed device authored, since only the owner still has the keys to read
   /// it. A library record with several heads (a member record the owner and
   /// the member both wrote at the join) is folded by the owner alone, to the
-  /// head that sorts first. Any other conflict is left for a local edit.
+  /// head that sorts first. Any other conflict is left for a local edit. A record is re-sealed
+  /// only where its writer is the device whose feed carries it.
   ///
   /// Returns the re-sealed records another device authored whose heads the app
   /// has not applied yet, with those heads and the new version's id: the
@@ -1754,16 +1759,27 @@ extension _FolderPools on Kodsync {
       )) {
         continue;
       }
-      final OpenedRecord first;
+      final List<OpenedRecord> opened;
       try {
-        first = await openRecordData(
-          keys: p.keys,
-          recordId: e.key,
-          data: heads.first.version.envelope,
-        );
+        opened = [
+          for (final h in heads)
+            await openRecordData(
+              keys: p.keys,
+              recordId: e.key,
+              data: h.version.envelope,
+            ),
+        ];
       } on IntegrityException {
         continue;
       }
+      // A head's writer must be the device whose feed carries it. A removed
+      // device's feed can hold a record that names another device, and that
+      // device must not re-seal it as its own.
+      final carried = opened.indexed.every(
+        (h) => h.$2.writerDeviceId == heads[h.$1].deviceId,
+      );
+      if (!carried) continue;
+      final first = opened.first;
       final OpenedRecord o;
       if (heads.length == 1) {
         final mine = first.writerDeviceId == _dev.id;

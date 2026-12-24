@@ -1,10 +1,16 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/chain.dart';
 import 'package:kodsync/src/codec.dart';
+import 'package:kodsync/src/crypto.dart';
+import 'package:kodsync/src/feed.dart';
 import 'package:kodsync/src/feed_state.dart';
+import 'package:kodsync/src/pool_keys.dart';
 import 'package:test/test.dart';
 
 import 'support/folder_group.dart';
@@ -162,6 +168,81 @@ void main() {
       await g.owner.sync(g.ownerAdapter);
       await g.devices[1].sync(g.adapters[1]);
       expect(g.adapters[1].text('notes', 'c1'), 'edited by the owner');
+    });
+
+    test('a record a removed member\'s feed carries under the owner\'s name is '
+        'not re-sealed as the owner\'s', () async {
+      final g = await folderGroup(3);
+      final removed = g.devices[2];
+      final removedId = removed.device.id;
+      final ownerId = g.owner.device.id;
+      await g.syncAll();
+
+      // The removed member signs a record that names the owner as writer, into
+      // its own next segment, sealed under the epoch keys it still holds.
+      final poolId = normalizePoolId(g.owner.pool!.poolId)!;
+      final pool = await storedPoolJson(g.secrets[2]);
+      final keys = PoolKeys(
+        app: folderTestApp,
+        poolId: poolId,
+        naming: unb64u(pool['naming']! as String),
+        epochs: {
+          for (final e in (pool['epochs']! as Map<String, Object?>).entries)
+            int.parse(e.key): unb64u(e.value! as String),
+        },
+      );
+      final version = await sealRecordVersion(
+        keys: keys,
+        collection: 'notes',
+        localId: 'forged',
+        body: Uint8List.fromList(utf8.encode('forged')),
+        modifiedMs: 1,
+        schema: 1,
+        writerDeviceId: ownerId,
+        parents: const [],
+        writerHead: ChainHead(0, ChainHead.zeroHash),
+        random: Random(11),
+      );
+      final seeds = jsonDecode(
+        utf8.decode(
+          (await g.secrets[2].read('kodsync.$folderTestApp.device'))!,
+        ),
+      ) as Map<String, Object?>;
+      final removedKey = SignKey.fromSeed(unb64u(seeds['signSeed']! as String));
+      final feedPrefix = 'feeds/$removedId/';
+      final last = g.folder.files.keys
+          .where((p) => p.startsWith(feedPrefix))
+          .map((p) => int.parse(p.split('/').last.split('.').first))
+          .reduce((a, b) => a > b ? a : b);
+      final lastPath = '$feedPrefix$last.seg';
+      g.folder.files['$feedPrefix${last + 1}.seg'] = await buildSegment(
+        app: folderTestApp,
+        poolId: poolId,
+        deviceId: removedId,
+        seq: last + 1,
+        prev: await sha512(g.folder.files[lastPath]!),
+        entries: [FeedEntry(FeedKind.record, version.encode())],
+        signer: removedKey,
+        random: Random(12),
+      );
+      await g.owner.sync(g.ownerAdapter);
+      expect(g.ownerAdapter.text('notes', 'forged'), 'forged');
+
+      final ownerSeqsBefore = highestSeqOf(g.folder, ownerId);
+      await g.owner.removeDevice(removedId);
+      await g.owner.sync(g.ownerAdapter);
+
+      final recordId = await keys.recordId('notes', 'forged');
+      for (final path in g.folder.files.keys) {
+        if (!path.startsWith('feeds/$ownerId/')) continue;
+        final seq = int.parse(path.split('/').last.split('.').first);
+        if (seq <= ownerSeqsBefore) continue;
+        final segment = Segment.parse(g.folder.files[path]!);
+        for (final e in segment.entries) {
+          if (e.kind != FeedKind.record) continue;
+          expect(RecordVersion.parse(e.bytes).recordId, isNot(recordId));
+        }
+      }
     });
 
     test('a removed member\'s record that does not open under its epoch key is '

@@ -68,6 +68,18 @@ class FeedMember implements ChainMemberRecord {
   /// seqs it covered. A superseded key signs nothing from its end point on.
   List<KeyEra> formerSignEras = [];
 
+  /// The sealing keys this device used before its rekeys. A device id keeps
+  /// them, so no later device may be admitted under one.
+  List<Uint8List> formerBoxPubs = [];
+
+  @override
+  Iterable<Uint8List> get pastSignPubs => [
+    for (final era in formerSignEras) era.signPub,
+  ];
+
+  @override
+  Iterable<Uint8List> get pastBoxPubs => formerBoxPubs;
+
   FeedMember copy() =>
       FeedMember(
           id: id,
@@ -78,7 +90,8 @@ class FeedMember implements ChainMemberRecord {
         )
         ..active = active
         ..signFromSeq = signFromSeq
-        ..formerSignEras = List.of(formerSignEras);
+        ..formerSignEras = List.of(formerSignEras)
+        ..formerBoxPubs = List.of(formerBoxPubs);
 }
 
 /// A signing key and the feed seqs it signs: [fromSeq] up to [untilSeq],
@@ -324,10 +337,14 @@ class _ChainState with ChainMembership implements ChainFacts {
 }
 
 class _Candidate {
-  _Candidate(this.entry, this.hash);
+  _Candidate(this.entry, this.hash, this.carriers);
 
   final ChainEntry entry;
   final Uint8List hash;
+
+  /// The segments that carry this entry. Usually one, but a copy in several
+  /// feeds is one candidate.
+  final List<Segment> carriers;
 }
 
 /// A candidate that verifies and follows the head, with the state it leads to.
@@ -338,12 +355,17 @@ class _Contender {
   final _ChainState after;
 }
 
-/// Candidates a read holds for one seq. A folder can plant more at a seq; the
-/// rest are not read, which can only stall the chain.
+/// Candidates a read holds for one seq from carriers other than their actor's
+/// own segment. A folder can plant more at a seq; the rest are not read.
+/// Entries in their actor's own segment are not capped: a folder can plant
+/// forged segments under any device's name, so a cap there would let a forger
+/// crowd out the real entry.
 const int kChainCandidatesPerSeq = 32;
 
-/// Entries one actor may put at one seq in a read. A member signs a few entries
-/// at one seq at most, so more are a flood and are not tried.
+/// Per actor and seq, how many entries a read tries whose signature fails, and
+/// how many whose signature verifies. A member signs a few entries at one seq
+/// at most, so more verified ones are a flood. A failed signature is a forgery
+/// and only costs its own budget, so it never stops a verified entry.
 const int kChainAttemptsPerActor = 4;
 
 /// The inputs of one chain evaluation: what it verifies against, the outside
@@ -353,20 +375,23 @@ class _ChainReader {
     required this.app,
     required this.poolId,
     required this.verdicts,
+    required this.signatures,
     this.recoveryElapsed,
     this.recoveryContested,
   });
 
   final String app;
   final String poolId;
+  final SignatureCache signatures;
   final ChainVerdicts verdicts;
   final RecoveryElapsed? recoveryElapsed;
   final RecoveryContested? recoveryContested;
 }
 
-/// Builds the chain from every entry in [raw] that verifies and extends the
-/// chain. Entries are self-signed, so a segment's own signature does not
-/// matter here.
+/// Builds the chain from every entry in [raw] and [carried] that verifies and
+/// extends the chain. Entries are self-signed, so a segment's own signature
+/// does not matter for the chain itself. It does order the tries: see
+/// [_contenders].
 ///
 /// Where two valid entries extend the same head, [_beats] decides from the
 /// entries' actors and kinds, never from their hashes, because a removed
@@ -374,26 +399,33 @@ class _ChainReader {
 /// rotates by ordinary members tie-break by hash. When no entry wins, the
 /// chain stops at that head and the fork is recorded in [ChainView.forks].
 ///
-/// A read holds at most [kChainCandidatesPerSeq] candidates per seq and tries
-/// at most [kChainAttemptsPerActor] entries per actor at each seq, so a folder
-/// that plants entries cannot force unbounded verification. Entries past those
-/// caps are never tried and never listed.
+/// A read holds at most [kChainCandidatesPerSeq] candidates per seq from other
+/// carriers, and tries at most [kChainAttemptsPerActor] verified and as many
+/// unverified entries per actor at each seq, so a folder that plants entries
+/// cannot force unbounded verification. Entries past those caps are never
+/// tried and never listed.
 Future<ChainView> evaluateChain({
   required String app,
   required String poolId,
   required Iterable<Uint8List> raw,
+  Iterable<({Uint8List raw, Segment carrier})> carried = const [],
   RecoveryElapsed? recoveryElapsed,
   RecoveryContested? recoveryContested,
   ChainVerdicts? verdicts,
+  SignatureCache? signatures,
 }) async {
   final reader = _ChainReader(
     app: app,
     poolId: poolId,
     verdicts: verdicts ?? ChainVerdicts(),
+    signatures: signatures ?? SignatureCache(),
     recoveryElapsed: recoveryElapsed,
     recoveryContested: recoveryContested,
   );
-  final bySeq = await _candidatesBySeq(raw);
+  final bySeq = await _candidatesBySeq([
+    for (final c in carried) (raw: c.raw, carrier: c.carrier),
+    for (final r in raw) (raw: r, carrier: null),
+  ]);
   _ChainState? state;
   var headSeq = -1;
   var headHash = ChainHead.zeroHash;
@@ -401,20 +433,13 @@ Future<ChainView> evaluateChain({
   final refusedEntries = <({int seq, String actor})>[];
   final hashes = <int, Uint8List>{};
   while (true) {
-    final contenders = <_Contender>[];
-    final attempts = <String, int>{};
-    for (final c in bySeq[headSeq + 1] ?? const <_Candidate>[]) {
-      if (!_same(c.entry.prev, headHash)) continue;
-      final tried = (attempts[c.entry.actor] ?? 0) + 1;
-      attempts[c.entry.actor] = tried;
-      if (tried > kChainAttemptsPerActor) continue;
-      final after = await _apply(state, c, reader);
-      if (after != null) {
-        contenders.add(_Contender(c, after));
-      } else {
-        refusedEntries.add((seq: c.entry.seq, actor: c.entry.actor));
-      }
-    }
+    final contenders = await _contenders(
+      bySeq[headSeq + 1] ?? const [],
+      headHash,
+      state,
+      reader,
+      refusedEntries,
+    );
     if (contenders.isEmpty) break;
     final _Contender chosen;
     if (contenders.length == 1) {
@@ -467,25 +492,144 @@ Future<ChainView> evaluateChain({
   );
 }
 
-/// The entries of [raw] that parse, by seq, each seq holding at most
-/// [kChainCandidatesPerSeq] distinct ones in the order the read saw them.
-Future<Map<int, List<_Candidate>>> _candidatesBySeq(
-  Iterable<Uint8List> raw,
+/// The candidates at one seq that extend [headHash] and verify, each with the
+/// state it leads to. Those in their actor's own segment come first, and only
+/// when that segment's signature verifies under the actor's key: a forged
+/// segment cannot move an entry ahead. The rest follow with their own budget,
+/// so a forger's entries never use up what the real ones need.
+///
+/// Each group allows an actor [kChainAttemptsPerActor] failed signatures and
+/// [kChainAttemptsPerActor] verified entries at this seq. A failed signature
+/// is charged only when it fails, and a candidate whose budget is spent is not
+/// verified at all. An entry whose actor holds no key costs nothing to check,
+/// so only the first [kChainCandidatesPerSeq] such refusals at a seq are listed.
+Future<List<_Contender>> _contenders(
+  List<_Candidate> candidates,
+  Uint8List headHash,
+  _ChainState? state,
+  _ChainReader reader,
+  List<({int seq, String actor})> refusedEntries,
 ) async {
-  final seen = <String>{};
+  final ownFirst = <_Candidate>[];
+  final rest = <_Candidate>[];
+  for (final c in candidates) {
+    if (!_same(c.entry.prev, headHash)) continue;
+    if (await _signedInOwnSegment(c, state, reader.signatures)) {
+      ownFirst.add(c);
+    } else {
+      rest.add(c);
+    }
+  }
+  final contenders = <_Contender>[];
+  var keyless = 0;
+  for (final group in [ownFirst, rest]) {
+    final forged = <String, int>{};
+    final verified = <String, int>{};
+    for (final c in group) {
+      final e = c.entry;
+      final signer = await _signerOf(c, state);
+      if (signer == null) {
+        if (keyless++ < kChainCandidatesPerSeq) {
+          refusedEntries.add((seq: e.seq, actor: e.actor));
+        }
+        continue;
+      }
+      if ((forged[e.actor] ?? 0) >= kChainAttemptsPerActor) continue;
+      if (!await reader.verdicts.verifies(
+        app: reader.app,
+        poolId: reader.poolId,
+        entry: e,
+        signPub: signer,
+      )) {
+        forged[e.actor] = (forged[e.actor] ?? 0) + 1;
+        refusedEntries.add((seq: e.seq, actor: e.actor));
+        continue;
+      }
+      if ((verified[e.actor] ?? 0) >= kChainAttemptsPerActor) continue;
+      verified[e.actor] = (verified[e.actor] ?? 0) + 1;
+      final after = await _apply(state, c, reader);
+      if (after == null) {
+        refusedEntries.add((seq: e.seq, actor: e.actor));
+      } else {
+        contenders.add(_Contender(c, after));
+      }
+    }
+  }
+  return contenders;
+}
+
+/// Whether [c] is carried in its actor's own segment, and that segment's
+/// signature verifies under the actor's key at [s]. Before genesis no key is
+/// known, so nothing is.
+Future<bool> _signedInOwnSegment(
+  _Candidate c,
+  _ChainState? s,
+  SignatureCache signatures,
+) async {
+  if (s == null) return false;
+  final member = s.members[c.entry.actor];
+  if (member == null) return false;
+  for (final carrier in c.carriers) {
+    if (carrier.deviceId != c.entry.actor) continue;
+    if (await _signedByMember(carrier, member, signatures)) return true;
+  }
+  return false;
+}
+
+/// The key that must sign [c] to extend [state], or null when no key can: the
+/// actor is not an active member, or, before genesis, the entry is not one its
+/// creator signs.
+Future<Uint8List?> _signerOf(_Candidate c, _ChainState? state) async {
+  final e = c.entry;
+  if (state != null) {
+    if (e.kind == ChainKind.genesis) return null;
+    return chainEntrySigner(e, state);
+  }
+  if (e.kind != ChainKind.genesis) return null;
+  try {
+    final body = ChainBody.parse(e.kind, e.payload);
+    return e.actor == body.deviceId ? body.signPub : null;
+  } on FormatException {
+    return null;
+  }
+}
+
+/// The entries of [items] that parse, by seq. An entry carried by several
+/// segments is one candidate that remembers each carrier. The cap of
+/// [kChainCandidatesPerSeq] counts the entries that no segment of their own
+/// actor carries. Genesis at seq 0 is capped in full, since no segment can be
+/// checked before there is a chain.
+Future<Map<int, List<_Candidate>>> _candidatesBySeq(
+  List<({Uint8List raw, Segment? carrier})> items,
+) async {
+  final byKey = <String, _Candidate>{};
   final bySeq = <int, List<_Candidate>>{};
-  for (final bytes in raw) {
+  final capped = <int, int>{};
+  for (final item in items) {
     final ChainEntry entry;
     try {
-      entry = ChainEntry.parse(bytes);
+      entry = ChainEntry.parse(item.raw);
     } on FormatException {
       continue;
     }
     final hash = await entry.hash();
-    final held = bySeq.putIfAbsent(entry.seq, () => []);
-    if (held.length < kChainCandidatesPerSeq && seen.add(b64u(hash))) {
-      held.add(_Candidate(entry, hash));
+    final key = b64u(hash);
+    final carrier = item.carrier;
+    final held = byKey[key];
+    if (held != null) {
+      if (carrier != null) held.carriers.add(carrier);
+      continue;
     }
+    final ownCarried =
+        carrier != null && carrier.deviceId == entry.actor && entry.seq > 0;
+    if (!ownCarried) {
+      final n = capped[entry.seq] ?? 0;
+      if (n >= kChainCandidatesPerSeq) continue;
+      capped[entry.seq] = n + 1;
+    }
+    final c = _Candidate(entry, hash, [?carrier]);
+    byKey[key] = c;
+    bySeq.putIfAbsent(entry.seq, () => []).add(c);
   }
   return bySeq;
 }
@@ -600,6 +744,7 @@ bool _applyRekey(_ChainState next, ChainEntry e, ChainBody body) {
   ];
   actor.signPub = body.signPub!;
   actor.signFromSeq = fromSeq;
+  actor.formerBoxPubs = [...actor.formerBoxPubs, actor.boxPub];
   actor.boxPub = body.boxPub!;
   next.rotationAfter(
     e,
@@ -847,8 +992,13 @@ class FeedView {
 /// [archive].
 ///
 /// The chain is evaluated once per pass. A pass repeats only when a rekey the
-/// chain took is backed by no accepted segment (see [_FeedRead.unbackedRekeys]),
-/// and then that rekey is left out of the next pass.
+/// chain took is backed by no segment, signed or archived (see
+/// [_FeedRead.unbackedRekeys]), and then that rekey is left out of the next pass.
+///
+/// [knownMembers] and [knownChain] are the stored chain's devices and entry
+/// hashes. An entry the stored chain holds but the folder does not is read
+/// from the archives of those members, so deleting a device's own files does
+/// not shorten the chain.
 Future<FeedView> readFeeds({
   required String app,
   required String poolId,
@@ -861,6 +1011,8 @@ Future<FeedView> readFeeds({
   Iterable<FolderRefusal> listingRefusals = const [],
   required SignatureCache signatures,
   Uint8List? genesis,
+  Iterable<String> knownMembers = const [],
+  List<Uint8List> knownChain = const [],
 }) async {
   final read = _FeedRead(
     app: app,
@@ -872,7 +1024,7 @@ Future<FeedView> readFeeds({
     changedSegments: changedSegments,
     refusals: [...listingRefusals],
   )..parse(segments);
-  final items = await read.chainItems(loose, genesis);
+  final items = await read.chainItems(loose, genesis, knownMembers, knownChain);
   final excluded = <String, ({String actor, int seq})>{};
   while (true) {
     final live = [
@@ -881,7 +1033,7 @@ Future<FeedView> readFeeds({
     ];
     final chain = await read.evaluate(live);
     final verified = await read.verify(chain);
-    final unbacked = await read.unbackedRekeys(live, chain, verified.accepted);
+    final unbacked = await read.unbackedRekeys(live, chain);
     if (unbacked.isEmpty) {
       return read.finish(chain, verified, excluded.values);
     }
@@ -951,17 +1103,46 @@ class _FeedRead {
   Future<List<_ChainItem>> chainItems(
     Iterable<Uint8List> loose,
     Uint8List? genesis,
+    Iterable<String> knownMembers,
+    List<Uint8List> knownChain,
   ) async {
     final items = <_ChainItem>[];
-    final raws = [
-      ...loose,
-      for (final s in parsed)
-        for (final e in s.entries)
-          if (e.kind == FeedKind.chain) e.bytes,
-    ];
-    for (final raw in raws) {
+    for (final raw in loose) {
       if (!await _fromGenesis(raw, genesis)) continue;
       items.add(_ChainItem(raw, b64u(await sha512(raw))));
+    }
+    for (final s in parsed) {
+      for (final e in s.entries) {
+        if (e.kind != FeedKind.chain) continue;
+        if (!await _fromGenesis(e.bytes, genesis)) continue;
+        items.add(_ChainItem(e.bytes, b64u(await sha512(e.bytes)), s));
+      }
+    }
+    // A stored entry the folder no longer holds is taken from the archive, so
+    // a device that deletes its own files cannot shorten the chain. Only the
+    // archives of the stored members are searched, and only when one is missing.
+    final held = {for (final i in items) i.key};
+    final missing = {
+      for (final h in knownChain)
+        if (!held.contains(b64u(h))) b64u(h),
+    };
+    for (final id in knownMembers) {
+      if (missing.isEmpty) break;
+      final high = await archive.highestSeq(id);
+      if (high == null) continue;
+      for (var seq = 0; seq <= high && missing.isNotEmpty; seq++) {
+        final raw = await archive.segment(id, seq);
+        if (raw == null) continue;
+        final s = Segment.parse(raw);
+        for (final e in s.entries) {
+          if (e.kind != FeedKind.chain) continue;
+          final key = b64u(await sha512(e.bytes));
+          if (!missing.contains(key)) continue;
+          if (!await _fromGenesis(e.bytes, genesis)) continue;
+          items.add(_ChainItem(e.bytes, key, s));
+          missing.remove(key);
+        }
+      }
     }
     return items;
   }
@@ -971,10 +1152,18 @@ class _FeedRead {
   Future<ChainView> evaluate(List<_ChainItem> live) async => evaluateChain(
     app: app,
     poolId: poolId,
-    raw: [for (final i in live) i.raw],
+    raw: [
+      for (final i in live)
+        if (i.carrier == null) i.raw,
+    ],
+    carried: [
+      for (final i in live)
+        if (i.carrier != null) (raw: i.raw, carrier: i.carrier!),
+    ],
     recoveryElapsed: recoveryElapsed,
     recoveryContested: recoveryContested ?? await _segmentContest(live),
     verdicts: verdicts,
+    signatures: signatures,
   );
 
   /// The contest of a read with no store clock: a start is contested when the
@@ -986,9 +1175,17 @@ class _FeedRead {
     final members = await evaluateChain(
       app: app,
       poolId: poolId,
-      raw: raws,
+      raw: [
+        for (final i in live)
+          if (i.carrier == null) i.raw,
+      ],
+      carried: [
+        for (final i in live)
+          if (i.carrier != null) (raw: i.raw, carrier: i.carrier!),
+      ],
       recoveryElapsed: (_) async => true,
       verdicts: verdicts,
+      signatures: signatures,
     );
     final contested = await _contestedStarts(raws, parsed, members, signatures);
     return (
@@ -1108,28 +1305,33 @@ class _FeedRead {
     );
   }
 
-  /// The rekeys [chain] took that no accepted segment backs. A rekey names the
-  /// first feed seq its new key signs, and the device carries it in its own
-  /// segment at a seq one below that at most, so a carrier at seq s backs a
-  /// rekey whose fromSeq is at most s + 1. A rekey no accepted segment carries
-  /// is unbacked: a folder that hides a feed cannot back its rekeys. Returns the
-  /// unbacked rekeys by key, with their actor and chain seq.
+  /// The rekeys [chain] took that no segment backs. A rekey names the first feed
+  /// seq its new key signs, and the device carries it in its own segment at a
+  /// seq one below that at most, so a carrier at seq s backs a rekey whose
+  /// fromSeq is at most s + 1.
+  ///
+  /// A carrier backs its rekey while its signature verifies, whether or not the
+  /// feed it sits in is applied: a device that deletes its own feed cannot
+  /// unback its rekey. Where the folder holds no such carrier, the device's own
+  /// archived segments count, since the archive keeps what it verified. Returns
+  /// the unbacked rekeys by key, with their actor and chain seq.
   Future<Map<String, ({String actor, int seq})>> unbackedRekeys(
     List<_ChainItem> live,
     ChainView chain,
-    Map<String, Map<int, _Checked>> accepted,
   ) async {
     final reach = <String, int>{};
-    for (final feed in accepted.values) {
-      for (final c in feed.values) {
-        for (final e in c.segment.entries) {
-          // The segment's entries parsed when it was read (see _entriesParse).
-          if (e.kind != FeedKind.chain) continue;
-          final entry = ChainEntry.parse(e.bytes);
-          if (entry.kind != ChainKind.rekey) continue;
-          final key = b64u(await entry.hash());
-          reach[key] = max(reach[key] ?? -1, c.segment.seq + 1);
-        }
+    for (final s in parsed) {
+      final member = chain.members[s.deviceId];
+      if (member == null || !await _signedByMember(s, member, signatures)) {
+        continue;
+      }
+      for (final e in s.entries) {
+        // The segment's entries parsed when it was read (see _entriesParse).
+        if (e.kind != FeedKind.chain) continue;
+        final entry = ChainEntry.parse(e.bytes);
+        if (entry.kind != ChainKind.rekey) continue;
+        final key = b64u(await entry.hash());
+        reach[key] = max(reach[key] ?? -1, s.seq + 1);
       }
     }
     final unbacked = <String, ({String actor, int seq})>{};
@@ -1146,11 +1348,31 @@ class _FeedRead {
         continue;
       }
       final fromSeq = ChainBody.parse(entry.kind, entry.payload).fromSeq!;
-      if ((reach[item.key] ?? -1) < fromSeq) {
-        unbacked[item.key] = (actor: entry.actor, seq: entry.seq);
-      }
+      if ((reach[item.key] ?? -1) >= fromSeq) continue;
+      if (await _archivedBacks(entry.actor, item.key, fromSeq)) continue;
+      unbacked[item.key] = (actor: entry.actor, seq: entry.seq);
     }
     return unbacked;
+  }
+
+  /// Whether the archived segments of [actor] carry the rekey with key [key] at
+  /// a seq that backs [fromSeq]. Only the actor's own feed is searched: a
+  /// rekey is carried there, and the search stops at the first seq too low.
+  Future<bool> _archivedBacks(String actor, String key, int fromSeq) async {
+    final high = await archive.highestSeq(actor);
+    if (high == null) return false;
+    for (var seq = high; seq >= 0 && seq + 1 >= fromSeq; seq--) {
+      final raw = await archive.segment(actor, seq);
+      if (raw == null) continue;
+      for (final e in Segment.parse(raw).entries) {
+        if (e.kind != FeedKind.chain) continue;
+        final entry = ChainEntry.parse(e.bytes);
+        if (entry.kind == ChainKind.rekey && b64u(await entry.hash()) == key) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /// The view of a read whose checks are done: stores the applied segments in
@@ -1289,10 +1511,13 @@ class _FeedRead {
 
 /// A chain entry a read may use, with its key: the b64u of its SHA-512.
 class _ChainItem {
-  const _ChainItem(this.raw, this.key);
+  const _ChainItem(this.raw, this.key, [this.carrier]);
 
   final Uint8List raw;
   final String key;
+
+  /// The parsed segment that carries [raw], or null for a loose recovery file.
+  final Segment? carrier;
 }
 
 /// The feeds one [_FeedRead.verify] applies, and what it refused on the way.

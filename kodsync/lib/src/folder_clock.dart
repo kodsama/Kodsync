@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'chain_state.dart' show kRecoveryMinWait;
 import 'codec.dart';
 import 'crypto.dart';
 import 'feed_epochs.dart';
@@ -54,8 +55,13 @@ RecoveryElapsed folderRecoveryClock({
 /// member was there to countersign or veto it, and the clock alone does not
 /// complete it. The recovering device's own writes do not count, nor writes
 /// after that completion. A start the store does not hold counts as written
-/// past. A completion the store does not hold leaves the end open, so every
-/// write after the start counts.
+/// past.
+///
+/// A completion counts as contested too when the store does not hold it, or
+/// holds it less than [kRecoveryMinWait] after the start. The clock then
+/// completes nothing on its own, and the contest window ends at the same
+/// instant the wait is measured to, so a completion written at once cannot end
+/// the window early.
 ///
 /// [completeHash] names an entry the chain accepted, so the file read is the
 /// one the chain took. A file that holds no accepted entry is never read.
@@ -64,6 +70,9 @@ RecoveryContested folderWritesAfterStart(FolderStore store) =>
       final startMs = await store.modifiedMs(recoverStartPath(startHash));
       if (startMs == null) return true;
       final endMs = await store.modifiedMs(recoverCompletePath(completeHash));
+      if (endMs == null || endMs - startMs < kRecoveryMinWait.inMilliseconds) {
+        return true;
+      }
       for (final device in await store.list('feeds')) {
         if (device == deviceId) continue;
         // Every segment is read, not only the newest: a provider may keep the
@@ -73,7 +82,7 @@ RecoveryContested folderWritesAfterStart(FolderStore store) =>
           final seq = segmentSeqOf(name);
           if (seq == null) continue;
           final t = await store.modifiedMs(segmentPath(device, seq));
-          if (t != null && t > startMs && (endMs == null || t <= endMs)) {
+          if (t != null && t > startMs && t <= endMs) {
             return true;
           }
         }

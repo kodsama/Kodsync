@@ -98,7 +98,9 @@ A reader builds the chain from the entries it can verify, whichever segment carr
   could undo an owner's removal for any device that had not read past that seq. A member does not
   outrank the kit either: a member's entry that won would let a removed device undo a recovery and
   its own removal. The cost is a stall: the chain stops at that seq until the owner writes there,
-  and the kit holder retries after that write.
+  and the kit holder retries after that write. If the owner's device is lost while such a stall
+  stands, the members keep syncing data but cannot change membership, since no one can write past
+  that seq. The way out is a new pool.
 
   Rule 3 is the only place a hash decides a fork, and it is grindable: the member picks its new key,
   so it can retry until its entry hashes smaller. The tie-break therefore chooses which member's
@@ -110,10 +112,18 @@ A reader builds the chain from the entries it can verify, whichever segment carr
   A commuting pair is listed too, with the head as its winner. An app must show them. A fork among
   the genesis entries of an unpinned read is listed the same way, with an empty view.
 
-  A read is bounded. It holds at most 32 candidates for a seq, and tries at most 4 entries from one
-  actor at a seq. Its signature checks run once per entry and signing key. An entry past those caps
-  is neither verified nor listed, so a folder that plants entries can stall the chain but cannot make
-  the read check without bound or pick an entry that does not verify.
+  A read is bounded. It holds at most 32 candidates for a seq from carriers other than the actor's
+  own segment. An entry in its actor's own segment is held without that cap, since a folder can
+  plant forged segments under any device's name. The own-segment entries are tried first, and only
+  when that segment's signature verifies under the actor's key at the state the read has reached. An
+  actor gets 4 entries whose signature fails and 4 whose signature verifies, per seq, counted
+  separately. A failed signature is charged only when it fails, and a verified entry is never charged
+  against the failed budget. An entry whose actor holds no key is refused without a check. Signature
+  checks run once per entry and signing key. Entries past those budgets are neither verified nor
+  listed, so a folder that plants entries can stall the chain but cannot make the read check without
+  bound or pick an entry that does not verify. An honest entry that only other members' feeds carry
+  can still be passed over by 4 failed signatures naming its actor at its seq. An entry in its
+  actor's own feed cannot be.
 
   Hash order is not a defence against grinding, only a tie-break for rule 3. A removed device can
   sign any number of entries at the removal's seq, and none of them beats the removal, since rule 1
@@ -125,7 +135,7 @@ Rules applied to each type in a feed pool:
 | Type | Accepted when |
 | --- | --- |
 | genesis | seq 0, signed by the creator's own key, the first owner |
-| add | actor is an active device; the new device id is unused, including ids of removed devices, and is not the device of an open recovery; neither of its keys belongs to a device the chain ever admitted |
+| add | actor is an active device; the new device id is unused, including ids of removed devices, and is not the device of an open recovery; neither of its keys belongs to a device the chain ever admitted, including the keys that device held before a rekey |
 | remove | actor is the owner, or removes itself; the owner cannot remove itself while another device is active, so it transfers ownership first |
 | owner | actor is the owner; the target is another active device |
 | kit | actor is the owner |
@@ -146,9 +156,12 @@ refused, and so is a later rekey that moves `fromSeq` back. Segments carry no ke
 signature selects the era, so the format of a segment is unchanged.
 
 A rekey is backed by the segment that carries it: a segment of the device at seq `s` backs a rekey whose
-`fromSeq` is at most `s + 1`, which is where the device's own writer puts it. A rekey that no accepted
-segment carries is not in the chain, so a route that hides the feed cannot back a key, and a rekey that
-names a seq beyond its carrier is refused and reported as a refused chain entry.
+`fromSeq` is at most `s + 1`, which is where the device's own writer puts it. A carrier backs its rekey
+while its signature verifies, whether or not the folder applies its feed. A device that deletes its own
+feed therefore cannot unback a rekey it made: the archive keeps the segments the device verified, and
+a stored chain entry the folder no longer holds is read from the archives of the stored members. A rekey
+that no segment backs is left out of the chain, so a route that hides a feed cannot back a key. A rekey
+that names a seq beyond its carrier is refused and reported as a refused chain entry.
 
 Removal cut. A removed device keeps writing its own segments until the other devices know it is
 gone, so its later segments must be ignored from a cut point. The cut is recorded in a removal cut
@@ -180,7 +193,11 @@ version names as a parent.
 - **Rollback.** A route that shows a feed with a lower highest seq than the archive holds is refused
   and not applied. For this device's own feed, `sync` throws `IntegrityException`. For another
   device's feed, the refusal is listed (see Reporting). A device never reuses a seq it has archived,
-  so a rolled-back own feed does not fork.
+  so a rolled-back own feed does not fork. A refused feed does not unmake what the chain took from it:
+  the chain entries of its archived segments still count, and a stored chain entry the folder no
+  longer holds is read from the archive. On a device that holds the stored chain, deleting a device's
+  own files cannot remove an entry or the membership it gave. A device that starts with no stored chain
+  reads what the folder and its archive hold.
 - **Equivocation.** Two valid segments from one device with the same seq and different bytes mean
   the device signed two histories. The feed is refused and the conflict reported.
 - **Gaps.** Seqs in a feed must be contiguous from the first one present. A missing seq in the
@@ -694,9 +711,14 @@ recovery completes in one of two ways.
 **The contested start.** A start is contested when another device's segment was stored after the start and
 before the completion, by the route's clock. Then a member had a chance to countersign or veto, so the clock
 alone does not complete it. The recovering device's own writes do not count. Writes after its completion do
-not count. A start the route does not hold counts as contested. Without a contest and without a countersign,
-the recovery can still complete once the clock has passed the wait. A pool whose members are all gone can
-therefore recover. The check reads the route's clock only, so it needs no member.
+not count. A start the route does not hold counts as contested.
+
+A completion without a countersign also counts only when the route holds its completion file and that file
+is at least 72 hours after the start, by the same clock. The contest window ends at that same instant, so a
+completion written at once cannot end the window early. A completion the route does not hold counts as
+contested. Without a contest and with that full wait, the recovery can complete once the clock has passed
+the wait. A pool whose members are all gone can therefore recover. The check reads the route's clock only, so
+it needs no member.
 
 A member that is offline for the whole window cannot veto. A complete with neither a countersign nor an
 elapsed, uncontested wait is not part of the chain.

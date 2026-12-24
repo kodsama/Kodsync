@@ -1140,6 +1140,76 @@ void main() {
       expect(facts.hasCaseVariant(bob.id.toUpperCase()), isTrue);
       expect(facts.hasCaseVariant(carol.id.toUpperCase()), isFalse);
     });
+
+    group('keys a device gave up at a rekey', () {
+      late SignKey newSign;
+      late KemKey newBox;
+
+      // Bob's first keys are the ones alice admitted. Bob rekeys to new keys.
+      Future<ChainState> rekeyedBob() async {
+        await chain.add(
+          ChainKind.add,
+          alice.id,
+          ChainPayload.add(
+            deviceId: bob.id,
+            signPub: bob.signPub,
+            boxPub: bob.boxPub,
+          ),
+          alice.sign,
+        );
+        final state = await chain.replay();
+        newSign = SignKey.fromSeed(_bytes(32));
+        newBox = KemKey.fromSeed(_bytes(64));
+        final h = await chain.head();
+        final payload = await ChainPayload.rekey(
+          app: _app,
+          poolId: _pool,
+          seq: h.nextSeq,
+          prev: h.nextPrev,
+          actor: bob.id,
+          newSigner: newSign,
+          signPub: newSign.publicKey,
+          boxPub: newBox.publicKey,
+          fromSeq: 0,
+          random: _rand,
+        );
+        final rekey = await chain.build(
+          ChainKind.rekey,
+          bob.id,
+          payload,
+          bob.sign,
+        );
+        return state.extend(rekey);
+      }
+
+      test('stay held after the stored chain is saved and reloaded', () async {
+        final after = await rekeyedBob();
+        final reloaded = ChainState.fromJson(
+          app: _app,
+          poolId: _pool,
+          json: jsonDecode(jsonEncode(after.toJson())) as Map<String, Object?>,
+        );
+        expect(reloaded.holdsKey(newSign.publicKey, _bytes(32)), isTrue);
+        expect(reloaded.holdsKey(_bytes(32), bob.boxPub), isTrue);
+        expect(reloaded.holdsKey(bob.signPub, _bytes(32)), isTrue);
+      });
+
+      test('are not kept by a store written before they were saved', () async {
+        final after = await rekeyedBob();
+        final json =
+            jsonDecode(jsonEncode(after.toJson())) as Map<String, Object?>;
+        final devices = json['devices']! as Map<String, Object?>;
+        (devices[bob.id]! as Map<String, Object?>)
+          ..remove('pastSignPubs')
+          ..remove('pastBoxPubs');
+        final reloaded = ChainState.fromJson(
+          app: _app,
+          poolId: _pool,
+          json: json,
+        );
+        expect(reloaded.holdsKey(_bytes(32), bob.boxPub), isFalse);
+      });
+    });
   });
 
   group('malformed input', () {

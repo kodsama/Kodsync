@@ -13,6 +13,8 @@ class ChainDevice implements ChainMemberRecord {
     required this.signPub,
     required this.boxPub,
     required this.active,
+    this.pastSignPubs = const [],
+    this.pastBoxPubs = const [],
   });
 
   @override
@@ -21,6 +23,10 @@ class ChainDevice implements ChainMemberRecord {
   final Uint8List boxPub;
   @override
   final bool active;
+  @override
+  final List<Uint8List> pastSignPubs;
+  @override
+  final List<Uint8List> pastBoxPubs;
 }
 
 /// The rotate entry that introduced an epoch. [chainHead] is the hash of the
@@ -139,6 +145,8 @@ class ChainState with ChainMembership implements ChainFacts {
             signPub: m.signPub,
             boxPub: m.boxPub,
             active: m.active,
+            pastSignPubs: [for (final era in m.formerSignEras) era.signPub],
+            pastBoxPubs: m.formerBoxPubs,
           ),
       },
       owner: view.owner ?? '',
@@ -262,6 +270,8 @@ class ChainState with ChainMembership implements ChainFacts {
           'signPub': b64u(e.value.signPub),
           'boxPub': b64u(e.value.boxPub),
           'active': e.value.active,
+          'pastSignPubs': [for (final k in e.value.pastSignPubs) b64u(k)],
+          'pastBoxPubs': [for (final k in e.value.pastBoxPubs) b64u(k)],
         },
     },
     'epochs': {
@@ -296,6 +306,21 @@ class ChainState with ChainMembership implements ChainFacts {
           signPub: bytes((e.value! as Map<String, Object?>)['signPub']),
           boxPub: bytes((e.value! as Map<String, Object?>)['boxPub']),
           active: (e.value! as Map<String, Object?>)['active']! as bool,
+          // A store written before past keys were kept has none for a device
+          // that rekeyed; the entries that held them are not stored.
+          pastSignPubs: [
+            for (final k
+                in (e.value! as Map<String, Object?>)['pastSignPubs']
+                        as List? ??
+                    const [])
+              bytes(k),
+          ],
+          pastBoxPubs: [
+            for (final k
+                in (e.value! as Map<String, Object?>)['pastBoxPubs'] as List? ??
+                    const [])
+              bytes(k),
+          ],
         ),
     };
     final epochs = <int, EpochBinding>{

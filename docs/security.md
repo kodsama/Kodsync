@@ -32,6 +32,7 @@ listed below. None of them can forge data, keys or members.
 | Someone who sees the offer QR in its 15 minutes | Read the hello (the new device's name and platform). Race the real member to answer, with a pool of their own | Read the member's pool. The confirmation digits and keywords differ on the two screens (see Controls) |
 | Removed device | Keep every record and key it already had | Sign in again (refused at once), write a segment (the writer check finds no current key), read anything written after the removal's rotation lands |
 | Removed device plus server operator | Keep reading what it already held. Mint a next epoch, or re-admit itself: the chain refuses a rotate or an add by a device that is not active | Read writes sealed after the removal's rotation lands, or any epoch the chain does not carry. If the remover went offline mid-rotation, new writes are held, not sealed under the old key (see Withholding) |
+| Active member | Read every record, and seal a record under the current epoch that names any `writerDeviceId` and any `modifiedMs`. Every member holds the epoch keys, so a record's author and `modifiedMs` are not authenticated among members | Write a segment or chain entry for another device, or change membership without the owner's or the device's own signed entry |
 | Holder of the recovery kit | Sign in as the kit, read the pool, and join it. The kit writes only `recover/` and `clock/` files, so it cannot write a feed | Nothing less: treat the kit like the data itself |
 | Quantum computer, now or later, with recorded traffic and a copy of the database | Learn metadata and sizes. Nothing recorded rests on a scheme it breaks: transport is ML-KEM-1024 (`MLKEM1024`) under AES-256-GCM, and stored wraps and records are AES-256 | Open a stored wrap (each also needs a 512-bit epoch secret or the 256-bit words), read a record (512-bit epoch secrets under AES-256-GCM) |
 | A break of ML-DSA-87 or ML-KEM-1024. There is no classical fallback | ML-DSA-87: forge chain entries, feed segments, sign-ins, entitlement tokens and peer certificates, and add a device that later rotations wrap keys to. ML-KEM-1024: open recorded TLS sessions and the KEM half of a wrap | Open a stored wrap or record, which also needs a 512-bit epoch secret or the 256-bit words. Break the AES-256 seals |
@@ -353,6 +354,13 @@ completion's end is the stored time of the recover-complete entry the chain acce
 Any other recover file is ignored, so a planted file cannot end the window early. Every segment of every
 other device counts, not only the newest, since a re-stored segment can carry an old time.
 
+A complete without a countersign also needs that stored time to be at least 72 hours after the start's.
+A complete written at once is contested, so it cannot end the window before the wait is over. The
+window and the wait end at the same instant. A complete the route does not hold is contested too. The
+recovering device writes its complete file only after its own probe shows the wait passed, so an honest
+complete meets this rule. The rule relies on the route's times. A route that sets its own file times can
+shorten the wait, as stated above.
+
 A peer pool has no clock. Its recovery completes only with a member's countersign, and the chain
 refuses a complete without one.
 
@@ -406,15 +414,20 @@ rules in [modes.md](modes.md).
 - A fork is reported as a `fork` refusal at its seq, in `SyncReport.refusals` and in
   `PoolStatus.refusals` after each read. `ChainView.forks` holds all its entries.
 - The entries are signed. So the evidence is checkable by a third device with the chain it holds.
+- A kit entry that races a member's entry at one seq has no winner, and the chain stops there until
+  the owner writes at that seq. If the owner's device is lost while that stands, the members keep
+  syncing data but cannot change membership. The way out is a new pool.
 - A route can show one branch to one device and the other to another. Each device then reports what it
   sees. A device that has not read the other branch sees nothing to report.
 
 Measured bound: a fork shows once a member reads an entry from the other branch. A pool whose members
 write nothing after a fork stays hidden until a member writes.
 
-A read is bounded (`docs/modes.md`, Authority): per seq it holds 32 candidates and tries 4 entries per
-actor, and each entry's signature is checked once. A folder that plants entries can stall the chain
-that way, but it cannot make the read check without bound or pick an unverified entry.
+A read is bounded (`docs/modes.md`, Authority): per seq it holds 32 candidates from other carriers and
+checks at most 4 failed and 4 verified signatures per actor, and each entry's signature is checked once.
+Entries in an actor's own segment go first, once that segment's signature verifies. A folder that plants
+entries can stall the chain that way, and can pass over an honest entry that only other feeds carry, but
+it cannot make the read check without bound or pick an unverified entry.
 
 ## Withholding
 
