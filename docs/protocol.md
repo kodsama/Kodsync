@@ -136,7 +136,7 @@ refuses any other or repeated attribute, and any encoding in the SignedData that
 id-ml-dsa-87 with parameters absent. The signature is ML-DSA-87 over the DER SET of `signedAttrs`
 (the explicit SET tag, not the `[0]` one). The signed message of each object is its eContent, so
 a verifier first checks the label and fields inside it, then the signature. P1 signs chain entries,
-session and delete-pool proofs, entitlement tokens and feed segments.
+session and create-pool proofs, entitlement tokens and feed segments.
 
 P2, sealed to a public key (AuthEnvelopedData, RFC 5083, with KEMRecipientInfo, RFC 9629, and ML-KEM
 in CMS, RFC 9936). `ContentInfo{id-ct-authEnvelopedData}`, version 0, one `OtherRecipientInfo`
@@ -193,7 +193,7 @@ HKDF labels are `naming`, `keyword`, `record`, `blob-chunk`, `epoch-auth`, `wrap
 `recovery-auth`, `kit-kek`, `kit-id`, `kit-wrap`, `recovery-topic`, `offer-id`, `offer-hello`,
 `offer-psk`, `offer-answer`, `offer-reveal`, `offer-sas`, `welcome`, `peer-offer-topic`, `peer-offer-blob`,
 `peer-offer`, `peer-presence`, `peer-recovery-presence`, `rendezvous` and `backup`. The signed-message and
-context prefixes are `kodsync/2/` followed by `chain\n`, `chain-rekey\n`, `recover-attest\n`, `entitlement\n`, `session\n`, `delete-pool\n`, `peer-offer\n`,
+context prefixes are `kodsync/2/` followed by `chain\n`, `chain-rekey\n`, `recover-attest\n`, `entitlement\n`, `session\n`, `create-pool\n`, `peer-offer\n`,
 `peer-recovery\n`, `presence\n`, `offer-answer`, `offer-commit`, `offer-hello`, `offer-reveal`, `offer-welcome\n`
 and `kit-wrap`.
 
@@ -347,23 +347,23 @@ Types, with the payload each carries (`lp` fields, integers big-endian):
 | --- | --- | --- | --- |
 | genesis | 1 | `lp(deviceId) lp(signPub) lp(boxPub) lp(kitSignPub) lp(kitId) lp(kitPackage) lp(kitBoxPub) lp(kitWrapCommit)` | the creator, signing with its own key. |
 | add | 2 | `lp(deviceId) lp(signPub) lp(boxPub)` | an active member approving an offer |
-| remove | 3 | `lp(deviceId)` | the owner, or the device itself when it leaves |
-| rotate | 4 | `u32(epoch) || SHA-512(u32(epoch) \|\| PK_epoch \|\| auth_epoch)` | the owner, or the device that made the pool due |
-| kit | 5 | `lp(signPub) lp(kitId) lp(kitPackage) lp(boxPub) lp(wrapCommit)`: the new kit's public keys, id and package, and the commitment to its wrap key | the owner |
-| owner | 6 | `lp(deviceId)`: the new owner | the owner |
+| remove | 3 | `lp(deviceId)` | an active member: any device still in the pool, the actor itself included |
+| rotate | 4 | `u32(epoch) || SHA-512(u32(epoch) \|\| PK_epoch \|\| auth_epoch)` | an active member |
+| kit | 5 | `lp(signPub) lp(kitId) lp(kitPackage) lp(boxPub) lp(wrapCommit)`: the new kit's public keys, id and package, and the commitment to its wrap key | an active member |
+| owner | 6 | `lp(deviceId)`: another device | legacy: an active member naming another active member. It changes nothing, and no device writes one. |
 | recover-start | 7 | `lp(deviceId) lp(signPub) lp(boxPub)` | `recovery` |
 | recover-cancel | 8 | `lp(deviceId)` | any active member |
 | recover-complete | 9 | `lp(deviceId)`, then `lp(attester) lp(attestSig)` only when a member countersigns | `recovery` |
 | rekey | 10 | `lp(signPub) lp(boxPub) u64(fromSeq) lp(newSignature)` | the device, with its old key on the entry |
-| upgrade | 11 | `u32(protocol)`: the protocol the pool moves to | the owner; refused by every build of this release |
-| delete | 12 | empty: the entry itself deletes the pool | the owner; nothing extends a deleted chain |
+| upgrade | 11 | `u32(protocol)`: the protocol the pool moves to | an active member; refused by every build of this release |
+| delete | 12 | empty: the entry itself deletes the pool | an active member; nothing extends a deleted chain |
 
 - `kitId` is 32 bytes. `kitPackage` is 366 bytes. `kitWrapCommit` and `wrapCommit` are
   `SHA-512("kodsync/2/kit-wrap" || W)`, 64 bytes. The server never sees
   `W`. A device checks the wrap key in its sealed `_ks.recovery` record against the chain's
   commitment before it wraps anything with that key, and refuses a mismatch.
 - The genesis entry is signed by the creator's own key, and the kit keys in it are the kit's
-  public keys at creation. The creator is the first owner.
+  public keys at creation. The creator is the first member. A pool has no owner.
 - A rekey's `newSignature` is `lp(P1)`, not base64. The new signing key signs
   `"kodsync/2/chain-rekey\n" || lp(app) || lp(poolId) || u64(seq) || prev || lp(actor) || lp(signPub || boxPub) || u64(fromSeq)`.
   The new key signs its position, so the signature cannot move to another entry. `fromSeq` is the
@@ -401,26 +401,27 @@ actor's right to make the change. A server route checks less:
   - `remove`: marks the device removed, ends its sessions, and keeps the signed entry as the
     device's removal proof.
   - `rekey`: replaces the device's stored keys.
-  - `owner`: names the new owner, unless an `owner` entry with a higher chain seq already applied.
+  - `owner`: changes nothing. A pool has no owner, so the server keeps none.
   - `kit`: replaces the pool's kit package and recovery keys, unless a `kit` entry with a higher
     chain seq already applied. A kit id that another pool holds is refused (`409 kit_exists`).
-    Signed entries stay valid and snapshots carry old ones again, so the seq keeps an old `owner`
-    or `kit` entry from undoing a later one.
+    Signed entries stay valid and snapshots carry old ones again, so the seq keeps an old `kit`
+    entry from undoing a later one.
 
 The server applies no other chain rule. A genesis entry on `POST /v1/feed-pools` must parse as a
 genesis entry (`400 chain_invalid`).
 
-Server authority. The server tracks one owner per pool: the creator named in the genesis entry,
-then whoever an applied `owner` entry names. For an entry in a stored segment:
+Server authority. The server tracks no owner. Every active member holds the same authority. For an
+entry in a stored segment:
 
 - The actor must be a device the server has not removed. Only `recover-start` and
   `recover-complete` come from the kit, which signs as `recovery`; the kit signs no other type.
-- `owner`, `kit` and `remove` of another device apply only from the owner. `owner` must name
-  another device that is not removed.
-- A device may remove itself. The owner may remove itself only when no other device is left: it
-  transfers ownership first. Any member's `add` applies, unless its device id or one of its keys has been held by a
-  device of the pool, removed ones included. A `rekey` changes the actor's own keys
-  only.
+- `remove` applies when the device it names is still in the pool, so any member removes any
+  device, itself included. The kit's device is in the pool's rows but is no member, so no entry
+  removes it.
+- `kit` applies from any member, and `add` from any member, unless its device id or one of its keys
+  has been held by a device of the pool, removed ones included. A `rekey` changes the actor's own
+  keys only.
+- `owner` changes nothing, whoever signs it.
 - `rotate`, `upgrade` and `delete` change nothing on the server.
 
 An entry that fails a check changes nothing and is not an error. The segment is still stored, and
@@ -430,11 +431,12 @@ membership.
 Who may sign each type. Clients refuse any other signer:
 
 - `add`, `rotate`: any active device.
-- `remove`: the owner removes any device; any device removes itself. The owner may leave only when
-  no other active or invited device remains.
+- `remove`: any active member removes an active member, itself included. The last active member
+  may remove itself.
 - `rekey`: the device itself.
-- `kit`: the owner, spent or not. The entry that replaces the kit ends the spent state.
-- `owner`: the owner, to another active device.
+- `kit`: any active member, spent or not. The entry that replaces the kit ends the spent state.
+- `owner`: legacy. Accepted from an active member naming another active member, and it changes
+  nothing. No device writes one.
 - `upgrade`: parsed, then refused by chain rules while no protocol above this build's exists. A
   device never applies one, so a build that cannot follow a protocol refuses its entry.
 - `recover-start`: the recovery kit. No recovery is open, the kit is not spent, and the chain does
@@ -459,12 +461,13 @@ clock. That clock is the write time the route keeps for the recover-start file: 
 enforce a fixed wait of 72 hours, and a server route holds the same wait on its own store clock. A recovering device refuses a recover-complete whose store
 time is less than that after the recover-start's.
 
-### Owner
+### No owner
 
-The creator is the first owner. Only the owner removes another device, replaces the kit or deletes
-the pool. The owner hands the role on with an owner entry naming a new owner, an active device other
-than itself. A completed kit recovery makes the recovered device the owner: the kit proves it, and the lost
-device may have been the owner.
+A pool has no owner. Every active member may remove a device, replace the kit, delete the pool's
+files and approve a join. A completed kit recovery admits the recovered device as a member and
+changes nothing else. Where one device must act for the pool alone, such as a rotation, the
+members that could act each may, and the fork rules in `docs/modes.md` settle two that act at
+once.
 
 ## Member records
 
@@ -801,8 +804,7 @@ epochs share, and shows the result and the digits to the person. On acceptance, 
 
 1. starts a session in the new pool (`POST /v1/sessions`), which activates the device there;
 2. leaves its old pool, if any: its remove entry goes into the old pool's feed. It deletes the old
-   pool from the server (`DELETE /v1/pools/{old}`) only when it was the last device and the person
-   chose that;
+   pool's files only when it was the last device and the person chose that;
 3. stores the new pool's keys, then wipes its local app data and the library's sync state. Keys come
    first, so a crash after the wipe cannot leave the device active in the new pool with no keys;
 4. pulls every record, then writes its own `_ks.member` record (refreshing name and versions).
@@ -831,7 +833,7 @@ Every signed request uses a fresh server challenge, so no clock has to agree.
 POST /v1/challenges -> {"challenge": b64u(32 bytes), "expiresAt"}      (60 s, single use)
 message   = utf8("kodsync/2/" + purpose + "\n") || lp(app)
             || utf8(challenge + "\n" + poolId + "\n" + deviceId + "\n" + origin)
-purpose   = "session" | "delete-pool" | "create-pool"
+purpose   = "session" | "create-pool"
 origin    = "https://" + host [+ ":" + port], host lower case, port only when the URL names one
 signature = b64u(P1(message)) by the device's key
 ```
@@ -849,8 +851,8 @@ signature = b64u(P1(message)) by the device's key
   the creator's genesis key, or the key of the device's add entry. The genesis entry alone is
   public and proves nothing about who holds the key.
 - An invited device activates on its first sign-in.
-- Deleting a pool needs a fresh `delete-pool` signature on top of the session token, by the caller's
-  own key. Only the owner may delete (`403 not_permitted` otherwise).
+- A server has no route that deletes a pool. A pool is deleted by a `delete` chain entry and the
+  removal of its files, which any member may do; the operator's admin route deletes a pool's row.
 - A session token is 64 random bytes, `b64u`, valid one hour. The server stores its SHA-512 only.
   A device holds at most 8 live sessions; a sign-in past that ends its oldest. A removed device's
   sessions end when its removal is applied.
@@ -864,9 +866,10 @@ signature = b64u(P1(message)) by the device's key
 
 ## Key rotation
 
-Removing a device, and a rekey, make a rotation due. The owner rotates. So does the device that
-made the pool due, when it is not the owner. A device that removed itself leaves the rotation to
-the owner. A rotation writes a rotate entry and wraps for every active and invited device and for
+Removing a device, and a rekey, make a rotation due. Any active member that holds the current epoch
+key and the live kit, or a spent one, may rotate it; a device that removed another rotates right
+after its removal. Two members that rotate at once fork, and the fork rules in `docs/modes.md`
+settle it. A rotation writes a rotate entry and wraps for every active and invited device and for
 `recovery`, into the rotating device's feed and under `wraps/`. Steps:
 
 1. pull the feeds, so the device has every `_ks.member` record;
@@ -1027,7 +1030,7 @@ ledger, and the sync server never sees who bought what. Checked before the chall
 | 401 | `signature_invalid` | The signature does not verify. Also an unknown pool or device at sign-in, so sign-in does not reveal which ids exist. |
 | 403 | `pool_mismatch` | The token belongs to another pool. |
 | 403 | `entitlement_required` | This server gates pool creation and the entitlement token is missing or does not verify. One code for every failure. |
-| 403 | `not_permitted` | The device may not make this change: a feed it does not own, a delete by a non-owner, a kit write outside `recover/` and `clock/`, a segment from a removed device, or a rotation or pool deletion by a member that is not the owner. |
+| 403 | `not_permitted` | The device may not make this change: a segment of a device the pool does not hold, a kit write outside `recover/` and `clock/`, a kit delete outside `clock/`, or a segment from a removed device. |
 | 403 | `device_not_member` | `POST /v1/feed-pools` only: once its `entries` apply, the registering device is not a member with the keys it sent. |
 | 403 | `pool_creation_closed` | No entitlement keys are set and `KODSYNC_OPEN_POOL_CREATION` is off. No token can help. |
 | 404 | `pool_not_found` | No such pool. |
@@ -1050,8 +1053,7 @@ ledger, and the sync server never sees who bought what. Checked before the chall
 | 503 | `server_busy` | A cap is reached (live challenges, offers, pools, relay pairings, or request body bytes), or the server is at its concurrency limit. Retry after `Retry-After` seconds. |
 | 503 | `unhealthy` | `GET /healthz` only: the database does not answer. |
 | 507 | `quota_exceeded` | The pool's byte limit (`KODSYNC_POOL_BYTES`) would be passed by a file write. A write that applies no chain entry stops at three quarters of it. Has `limit`. |
-| 507 | `device_quota_exceeded` | A file write would take the writing device past half the pool's byte limit on `feeds/`, `wraps/`, `offers/`, `clock/`, `recover/` or `blobs/`. The owner's removal of another device still in the pool is not refused. Has `limit`. |
-| 507 | `pending_full` | A segment's verified owner entry would wait for a device the server has not seen, and the pool already holds its bound of waiting entries. Delete the segment to release them. |
+| 507 | `device_quota_exceeded` | A file write would take the writing device past half the pool's byte limit on `feeds/`, `wraps/`, `offers/`, `clock/`, `recover/` or `blobs/`. A member's removal of another device still in the pool is not refused. Has `limit`. |
 
 ## Shared shapes
 
@@ -1235,13 +1237,12 @@ refused and reported, and it is never applied.
 | `GET /healthz` | none | `200 ok`. `503 unhealthy` when the database does not answer. |
 | `GET /v1/meta` | none | `{"server": "kodsync", "api": 1, "protocol": {"min", "max", "recommended"}, "notices"}`. `"relay": true` when peers are on. The version is not published here. |
 | `POST /v1/challenges` | none | `201 {"challenge", "expiresAt"}`. Rate limited per address. |
-| `POST /v1/feed-pools` | signed genesis entry, entitlement when gated | Creates a pool on this server. Body `{"poolId", "app", "protocol", "device": DeviceIn, "chain", "entries", "challenge", "signature", "entitlement"}`, where `entitlement` is needed only on a gated server. `challenge` and `signature` are a fresh challenge and the registering device's `create-pool` signature over it, checked against the key the chain holds for that device (`401 signature_invalid` otherwise; the challenge is spent only by a registration that succeeds). `chain` is the genesis entry, signed by its creator's own key; it names the recovery kit and carries its package. `entries` is optional: the chain entries after genesis, base64url, in seq order. The server applies them as it applies a segment's entries. Then the registering device must be a member with the keys it sent, else `403 device_not_member`. The owner is the genesis creator, then `owner` entries apply. `201 {"session"}`. `409 pool_exists`. A device that adds this server as a route to a pool it already has sends the same call with that pool's genesis entry and the entries since. |
+| `POST /v1/feed-pools` | signed genesis entry, entitlement when gated | Creates a pool on this server. Body `{"poolId", "app", "protocol", "device": DeviceIn, "chain", "entries", "challenge", "signature", "entitlement"}`, where `entitlement` is needed only on a gated server. `challenge` and `signature` are a fresh challenge and the registering device's `create-pool` signature over it, checked against the key the chain holds for that device (`401 signature_invalid` otherwise; the challenge is spent only by a registration that succeeds). `chain` is the genesis entry, signed by its creator's own key; it names the recovery kit and carries its package. `entries` is optional: the chain entries after genesis, base64url, in seq order. The server applies them as it applies a segment's entries. Then the registering device must be a member with the keys it sent, else `403 device_not_member`. The genesis creator is a member from genesis. `201 {"session"}`. `409 pool_exists`. A device that adds this server as a route to a pool it already has sends the same call with that pool's genesis entry and the entries since. |
 | `POST /v1/sessions` | signed `session` | Body `{"poolId", "deviceId", "challenge", "signature", "client", "library", "protocolMin", "protocolMax"}`. Activates an invited device and updates its versions. `200 {"session", "status", "poolProtocol"}`. An unknown pool or device answers `401 signature_invalid`, as a bad signature does. |
-| `DELETE /v1/pools/{poolId}` | token + signed `delete-pool` | Body `{"challenge", "signature"}`. Owner only. Deletes the pool and every file in it, the kit package included. `204`. |
 | `GET /v1/pools/{poolId}/files?dir=<path>` | token | `{"names": [...]}`: the names one level below `dir`, files and folders alike, each once and sorted. Charged to the device's read budget. |
 | `GET /v1/pools/{poolId}/files/{path}` | token | The file's bytes as `application/octet-stream`, with `x-kodsync-written-ms`: the time the route stored the file. `404` when absent. Charged to the device's read budget. |
 | `PUT /v1/pools/{poolId}/files/{path}` | token | Writes a file once. `201`. `409 file_exists` when the path holds a file. `413 file_too_large` above 8 MiB, or above 20 KB under `recover/`. `507 quota_exceeded` or `507 device_quota_exceeded`. Feed segments are checked (see Feed files). |
-| `DELETE /v1/pools/{poolId}/files/{path}` | token | Removes a file, or a folder with everything in it. `204`. A device removes its own feed. The owner removes another device's feed or the `feeds/` folder. Any member removes a file under `wraps/`, `offers/`, `recover/`, `clock/` or `blobs/`. |
+| `DELETE /v1/pools/{poolId}/files/{path}` | token | Removes a file, or a folder with everything in it. `204`. Any member removes any file or folder, another device's feed included. The kit device removes only under `clock/`. |
 | `GET /v1/kits/{kitId}` | none | `200 {"package"}`, the sealed kit package of the pool whose current kit has this id. `kitId` is 32 bytes of canonical base64url. `404 kit_not_found` for an unknown or retired id. Rate limited per address. |
 | `PUT /v1/offers/{offerId}/hello` | owner token (`Authorization: Bearer`) | The raw sealed hello, at most 16 KiB. `201`. `409` with no body when a hello is already live under the id. `401 token_invalid` without a valid token. The offer lives 15 minutes. The first hello sets the owner token, so whoever holds the offer id, the QR holder included, can post it first. The joiner's digits, not this token, bind the pairing. |
 | `PUT /v1/offers/{offerId}/answer` | none | The raw sealed answer, at most 16 KiB. Written once: `201`, then `409` with no body. `410 offer_gone` when no hello is live. |
@@ -1267,8 +1268,8 @@ These routes answer `404 not_found` unless peers are on: the rendezvous and rela
   current key. Any member may relay a segment. The server checks the signature, not the relayer.
 - A blob chunk, `blobs/<blobId>/<index>.chunk`, must be one P3 envelope of exactly 4 MiB content;
   anything else is `400 invalid_request`.
-- A device deletes its own feed. Only the owner deletes another device's feed or the whole `feeds`
-  folder. Other paths take any member's delete.
+- Any member deletes any file or folder, a feed or the whole `feeds` folder included, since
+  deleting a pool removes every feed. The kit's device deletes only under `clock/`.
 - Each file costs at least 1 KiB of the pool's byte quota, so empty files cannot fill the store.
 - The chain entries inside an accepted segment are applied as in Enforcement. Device ids in their
   payloads must be 22 characters of canonical `b64u`, or the entry changes nothing.
@@ -1299,12 +1300,12 @@ their own listener, which the public listener then never serves.
 
 | Data | Why | Kept until |
 | --- | --- | --- |
-| Pool id, app, protocol, owner device, created day, last write day, byte count | Ordering, limits, versions, the admin view | Pool deletion |
+| Pool id, app, protocol, created day, last write day, byte count | Ordering, limits, versions, the admin view | Pool deletion |
 | Devices: id, public keys, status, client and library strings, protocol range, join versions, last-seen day, removal day | Sessions, rotation, version gates | Removal, then 90 days as `removed` so the device learns it was removed |
 | Removal entries: the signed remove entry for each removed device | Proof for `device_removed` | Pool deletion |
 | Recovery kit: its public keys, its kit id and its sealed package | Letting a device with the words fetch its kit keys. The server cannot open it. | Replaced by a new kit, or pool deletion |
 | Recovering devices: the keys from each recover-start | Admitting the device at recover-complete | The complete, or pool deletion |
-| Pool files: feed segments, wraps, recovery files, clock probes and blob chunks, as members wrote them | Sync | Deletion by the owner or the writer, or pool deletion |
+| Pool files: feed segments, wraps, recovery files, clock probes and blob chunks, as members wrote them | Sync | Deletion by a member or the writer, or pool deletion |
 | Offer files: hello, answer, reveal, welcome, SHA-512 of the owner token, source bucket, expiry | Pairing | Expiry, then the next sweep |
 | Challenges and session token hashes | Sign-in | Expiry |
 | Rendezvous presences: topic, sealed bytes, the source bucket of the address, expiry | Peer discovery | 120 seconds, then the next sweep |
