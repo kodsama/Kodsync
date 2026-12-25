@@ -103,6 +103,70 @@ flowchart TB
   kit["Recovery kit words"] -.->|"opens the kit wrap after 72 hours on a route's clock; a member can veto"| epochs
 ```
 
+## Pools and devices
+
+A pool has no owner. The device that created it has no special role, and every active member
+may do everything a member can:
+
+| Action | Call | What happens |
+| --- | --- | --- |
+| Add a device | `addDevice` on a member, `joinPool` on the new device | The member signs an add entry once the person confirms the six digits on both screens |
+| Remove a device | `removeDevice(id)` | The member signs the removal and the pool's epoch key rotates, so the removed device reads nothing written after it |
+| Leave | `leavePool` | The device signs its own removal and the pool goes on with the others. The last device deletes the pool instead when `deletePoolIfLast` is set |
+| Delete the pool | `deletePool` | A delete entry ends the pool on every device that reads it, and the pool's files go from each route |
+| Make or replace the recovery kit | `newRecoveryKit`, then `confirmRecoveryKit` | New words; the old words stop working once the new kit is confirmed |
+| Veto a recovery | `vetoRecoveryAndReplaceKit(id)` | Cancels a recovery in progress and replaces the spent kit |
+
+Two members can change the membership at the same moment. Every device then settles the race the
+same way from the signed entries alone: a removal of the other entry's signer wins, a member wins
+over the recovery kit, and otherwise the member that joined the pool first wins. The other device
+sees its change did not land and can make it again.
+
+Recovery is for a person who lost their devices. The recovery kit is a set of printed words. A
+device that has them starts a recovery, which completes after 72 hours on a route's clock, or
+in a pool with peers alone, once a member countersigns it. Any member that sees the recovery
+can veto it.
+
+With peers alone there is no route to hold a change while a device is away. A leave needs one
+member online to take it, and a delete needs every member online, or the call throws and keeps the
+pool for a retry.
+
+## Syncing
+
+- **`sync(adapter)`** pushes local changes, pulls the others' and hands them to the app's
+  `SyncAdapter`, on every route that is up. Run it after a local change, when the app comes to the
+  foreground and every few minutes. `changes()` tells the app when a sync is worth running.
+- **Offline is normal.** A route that is down is skipped and reported in the `SyncReport`. The sync
+  still commits on the device, and the next sync that reaches the route brings it up to date.
+- **Conflicts** are merged per record: concurrent edits go through the app's `resolve`, with
+  `lastWriterWins` as the usual choice, the same way on every device.
+- **Cost follows what changed.** A sync reads only the segments the device does not hold yet and
+  re-sends only what a route is missing. Once a day per pool it reads everything again to catch
+  bytes a route changed.
+- **Timeouts.** Every server call stops after `SyncConfig.requestTimeout`, 15 seconds by default,
+  and counts as the route being down. `serverMeta(server)` checks that a server answers, over the
+  same TLS trust the pool uses.
+- **Status.** `status()` lists the members, the key epoch, whether writes are held and anything
+  the device refused. While a sync runs it answers at once, from the last settled read. Each
+  `SyncReport` names the outcome on every route. `PeerServer.sessions` reports each sync another
+  device started with this one.
+- **Backups.** `SyncBackup.seal` writes an encrypted backup of the app's data under a key the
+  person keeps, for example before a device joins another pool.
+
+## Limits
+
+| | Default |
+| --- | --- |
+| Record | 256 KiB sealed. Larger data goes in a blob |
+| Blob | 4 GiB, in 4 MiB chunks |
+| Devices in a pool on a server | 32 (`KODSYNC_MAX_DEVICES_PER_POOL`) |
+| Bytes in a pool on a server | 256 MiB (`KODSYNC_POOL_BYTES`) |
+| Join offer | Open for 15 minutes |
+| Recovery wait | 72 hours |
+
+The server limits are the operator's to change; [server/README.md](server/README.md) lists all of
+them. Folders and peers set no limit beyond the record and blob sizes.
+
 ## How to start
 
 1. **Run a server** for any pool that uses the server route. A folder-only or peers-only pool
@@ -183,6 +247,9 @@ its own. The full inventory is in [security.md](docs/security.md#cryptographic-i
   anything written afterwards. A removed device that asks a server gets the signed removal entry.
 - **Recovery** uses a printed kit of words. A recovery waits 72 hours on a route's clock. A member
   can veto it. With no member left, the route's clock decides a contested start.
+- **Every member is trusted equally.** Any member can remove the others, so a stolen device that is
+  still unlocked can take over the pool. Remove a lost device from another member as soon as
+  possible; the removal rotates the keys.
 - **Limits and hardening on the server:** per-address and per-site rate limits, body and request
   budgets, header and request timeouts, an optional entitlement gate on pool creation, and graceful
   shutdown.
@@ -207,7 +274,9 @@ The threat model, what each actor can and cannot do, and the known limits are in
 
 ## Versions
 
-- Package `kodsync` 1.2 and server `kodsync-server` 1.2, protocol 2, API `/v1/`. Each pool records
+- Package `kodsync` 1.4 and server `kodsync-server` 1.4, protocol 2, API `/v1/`. Every device of
+  a pool runs the same minor version: a newer release can change the chain rules, and the
+  [changelog](CHANGELOG.md) says when. Each pool records
   the protocol it is on; each device reports the range it supports. See
   [Versioning rules](docs/protocol.md#versioning-rules).
 - Each release is a `v*` tag. Its GitHub release carries the server image, an SBOM and SHA-512
