@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/feed_writer.dart' show segmentPath;
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 import 'package:kodsync/src/pool_store.dart';
 import 'package:test/test.dart';
@@ -184,6 +185,28 @@ void main() {
         throwsA(isA<FolderLimitException>()),
       );
       expect(store.routes.single.up, isTrue);
+    },
+  );
+
+  test(
+    'catchUp refills a route that lacks an early segment of this device',
+    () async {
+      const device = 'AAAAAAAAAAAAAAAAAAAAAA';
+      final replica = MemoryFolderStore();
+      for (var seq = 0; seq <= 2; seq++) {
+        replica.files[segmentPath(device, seq)] = Uint8List.fromList([seq]);
+      }
+      // The route holds 1 and 2 but lost 0: its floor is 1, and a writer's
+      // segments below a route's floor are skipped, but this device's own are not.
+      final route = MemoryFolderStore()
+        ..files[segmentPath(device, 1)] = Uint8List.fromList([1])
+        ..files[segmentPath(device, 2)] = Uint8List.fromList([2]);
+      final store = PoolStore(replica, [
+        OpenRoute(const PoolRoute.peers(), route),
+      ]);
+
+      await store.catchUp(MemoryFeedArchive(), self: device);
+      expect(route.files[segmentPath(device, 0)], Uint8List.fromList([0]));
     },
   );
 }

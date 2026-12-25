@@ -3,21 +3,32 @@ import 'dart:typed_data';
 
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/client.dart' show kFullCheckEvery;
 import 'package:test/test.dart';
 
 import 'support/folder_group.dart';
 
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 
-/// The owner restarted over the same archive and secrets, with [limits].
-Kodsync _owner(FolderGroup g, String archivePath, FolderLimits limits) =>
-    folderDevice(
-      'owner',
-      1,
-      secrets: g.secrets[0],
-      archive: DirectoryFeedArchive(archivePath),
-      limits: limits,
-    );
+/// The owner restarted over the same archive and secrets, with [limits]. Its
+/// clock is [clock] when given.
+Kodsync _owner(
+  FolderGroup g,
+  String archivePath,
+  FolderLimits limits, {
+  DateTime Function()? clock,
+}) => folderDevice(
+  'owner',
+  1,
+  secrets: g.secrets[0],
+  archive: DirectoryFeedArchive(archivePath),
+  limits: limits,
+  clock: clock,
+);
+
+/// A clock a full check interval ahead of now. A restarted owner whose sync
+/// runs under it reads every folder copy, as a full check does.
+DateTime _afterFullCheck() => DateTime.now().add(kFullCheckEvery);
 
 /// A folder where the owner has archived the member's first segment, and the
 /// member then wrote more. The owner's archive is on disk so it survives the
@@ -95,6 +106,7 @@ void main() {
         p.group,
         p.archivePath,
         FolderLimits(filesPerSync: totalFiles - 1),
+        clock: _afterFullCheck,
       );
       await owner.open();
       final report = await owner.sync(p.group.ownerAdapter);
@@ -150,6 +162,7 @@ void main() {
       p.group,
       p.archivePath,
       FolderLimits(bytesPerSync: totalBytes - 1),
+      clock: _afterFullCheck,
     );
     await owner.open();
     final report = await owner.sync(p.group.ownerAdapter);

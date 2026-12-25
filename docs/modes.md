@@ -200,6 +200,14 @@ version names as a parent.
 - **Archive.** Each device keeps a local archive of every segment it has verified: per pool and
   feed, the highest seq and the bytes of each segment. The archive is the device's own record of what
   the routes showed. `package:kodsync/directory.dart` ships a durable one, `DirectoryFeedArchive`.
+- **Full check.** A sync reads only the segments its archive lacks, so a route that changes a copy of
+  a segment already archived is not seen by that sync. A full check runs once every 24 hours per pool,
+  and on the first sync of a pool stored before full checks existed. It reads every copy of every
+  listed segment, lists a copy that differs as `changedSegment`, and reads back this device's own feed.
+  Between full checks a sync still checks each segment it reads (signature, position, cut), each feed
+  against the archive for rollback, and the chain. It does not compare archived segments with the
+  folder. Nothing a route shows is taken into a feed unverified, so a route can delay the report of a
+  changed copy but cannot plant one.
 - **Rollback.** A route that shows a feed with a lower highest seq than the archive holds is refused
   and not applied. For this device's own feed, `sync` throws `IntegrityException`. For another
   device's feed, the refusal is listed (see Reporting). A device never reuses a seq it has archived,
@@ -274,7 +282,9 @@ At the end of each sync, the replica pushes to each route that is up what the ro
 - **Segments.** A writer's segments go to a route only from its newest snapshot on, and only above the
   lowest seq that route holds of that writer. Segments below the snapshot were compacted away, so they
   are not brought back to a route, and the replica does not copy them in from the archive either. A
-  route that holds none of a writer's segments gets the rest of the feed, from the snapshot.
+  route that holds none of a writer's segments gets the rest of the feed, from the snapshot. This
+  device's own segments from the snapshot on are not held to that lowest seq: a route that lost an
+  early one gets it back.
 - **Wraps and recovery files.** Each file the route lacks is copied.
 - **Own feed.** After it pushes this device's own segments, the device lists them on the route
   again. A route that takes a segment and does not show it is reported as a `RouteUnavailableException`
@@ -383,16 +393,18 @@ clock/<probe>.probe             a probe file the recovery clock writes and remov
   ignores `If-None-Match`. The check and the PUT are not atomic; a device never writes a name twice,
   so two writers would have to pick the same name, which the layout rules out. After each segment
   write the writer reads the file back and fails the write if the folder holds other bytes. Readers
-  compare every folder segment with their archive. A copy that differs was overwritten or torn: the
-  archived copy is used, the feed stays applied, and the sync report lists the segment under
-  `changedSegments`. `DirectoryStore` claims the name with an exclusive create, then renames a fully
+  take a segment the archive holds from the archive, and read nothing from the folder for it. A full
+  check (see Rollback, equivocation and gaps) reads every folder copy against the archive. A copy that
+  differs was overwritten or torn: the archived copy is used, the feed stays applied, and the sync
+  report lists the segment under `changedSegments`. `DirectoryStore` claims the name with an exclusive create, then renames a fully
   written temp file over the claim. A crash before the rename leaves an empty claim, which fails its
   signature on read. The writer archives a segment before it writes the folder. A mark is set before
   each segment write and cleared after its read-back. When a mark is left, or the folder lacks the
-  device's newest archived segment, the writer rewrites its own missing or torn archived segments
-  (`FeedWriter.repair`) before it reads or appends. A clean feed costs one listing and no reads, so a
-  failed PUT does not block its feed. Other bytes at its own name are left as they are for readers to
-  report.
+  device's newest archived segment, the writer rewrites the archived segments its folder listing lacks,
+  and the marked one, before it reads or appends (`FeedWriter.repair`). A clean feed costs one listing
+  and no writes, so a failed PUT does not block its feed. A torn or changed copy that a listing cannot
+  show is rewritten by a full check, which reads back every own segment. Other bytes at its own name
+  are left as they are for readers to report.
 - **Hostile folder.** Listings and files are untrusted and every read is capped before it is
   buffered: a file at 8 MiB, a listing at 16 MiB, 100,000 entries per listing, 10,000 files per feed,
   and 512 MiB per sync (`folder_store.dart`). A feed over a cap is refused for that sync with an

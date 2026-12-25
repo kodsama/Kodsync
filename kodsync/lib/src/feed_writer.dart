@@ -112,7 +112,6 @@ class FeedWriter {
   Future<void> repairIfDue() async {
     if (!await marker.isSet() && !await _newestMissing()) return;
     await repair();
-    await marker.clear();
   }
 
   Future<bool> _newestMissing() async {
@@ -237,11 +236,26 @@ class FeedWriter {
   /// the folder, since readers would take the gap for a cut. At an earlier seq
   /// the folder changed a segment that was confirmed, and readers keep the copy
   /// they read and report the change.
-  Future<void> repair() async {
+  ///
+  /// Without [full], only the seqs the folder listing lacks are written, plus
+  /// the unconfirmed seq, which may be torn. A full repair reads back and
+  /// replaces every segment, so it also heals a torn or changed one that a
+  /// listing cannot show.
+  Future<void> repair({bool full = false}) async {
     final high = await archive.highestSeq(deviceId);
     if (high == null) return;
     final pending = await marker.pendingSeq();
+    final listed = {
+      for (final name in await folder.list('feeds/$deviceId'))
+        if (segmentSeqOf(name) case final int seq) seq,
+    };
+    if (!full &&
+        pending == null &&
+        Iterable<int>.generate(high + 1).every(listed.contains)) {
+      return;
+    }
     for (var seq = await snapshotStart(archive, deviceId); seq <= high; seq++) {
+      if (!full && seq != pending && listed.contains(seq)) continue;
       final raw = await archive.segment(deviceId, seq);
       if (raw == null) {
         throw IntegrityException('the archive lacks own segment $seq');
@@ -252,6 +266,7 @@ class FeedWriter {
         if (seq == pending) rethrow;
       }
     }
+    if (pending != null) await marker.clear();
   }
 
   Future<void> _publish(int seq, Uint8List raw) async {

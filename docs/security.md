@@ -459,8 +459,13 @@ detect is listed under the last section below.
   other active devices makes the next epoch due. A rotate entry clears it. A route's `rotationDue` or `currentEpoch` value cannot hold
   writes or steer a rotation. A device that a route leaves on a due rotation does not stop other
   devices from rotating it.
-- **Changed segments.** A copy of a segment on a route that differs from the device's archive is not
-  read. The archived copy stands in for it. The segment is listed in `SyncReport.changedSegments`.
+- **Changed segments.** A segment the device's archive holds is not read from the folder between full
+  checks, so a copy a route changes after archiving is not reported until the next one. A full check
+  runs once every 24 hours per pool, and on a pool's first sync after this version. It reads every copy
+  and lists a copy that differs from the archive in `SyncReport.changedSegments`. The archived copy
+  stands in for it. A full check also rewrites a torn or changed copy of this device's own segments. A
+  route can delay that report or repair; it cannot plant a segment, since only verified bytes enter a
+  feed.
 - **Freshness.** `PoolStatus.lastFullSync` is when the device last read the pool to its end. Anything
   it shows may be older than that. A device that has not synced for long cannot tell that a route is
   hiding newer writes.

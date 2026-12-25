@@ -187,6 +187,15 @@ the release pipeline.
   refuses integers above 2^53.
 - Orphan pool slots are dropped on open; replaced pool keys are disposed.
 - The install snippet in `kodsync/README.md` names v1.4.0.
+- A sync reads from the folder only the feed segments its archive lacks. A full check, at most once
+  every 24 hours per pool and on a pool's first sync after this version, still reads every copy of
+  every segment. (#34)
+- A sync re-publishes only the own segments its folder listing lacks, not every own segment on every
+  sync. A full check still reads back every own segment. (#36)
+- `status()` answers from the last settled folder read while another call holds the sync queue,
+  instead of waiting behind it. (#36)
+- A route that lost an early segment of this device's own feed gets it back at the next catch-up,
+  as the full repair did before. (#36)
 
 - A peers-only `leavePool` and `deletePool` reach the members before the device forgets the pool:
   a member that takes the removal or the tombstone forgets the pool or drops the device. A call that
@@ -197,6 +206,9 @@ the release pipeline.
 
 ### Changed
 
+- `SyncReport.changedSegments` and the `changedSegment` refusal come from a full check, at most once
+  every 24 hours per pool. Between full checks a folder copy that differs from the archive is not
+  read. (#34)
 - Chain rules run in one engine, the feed reader. The stored chain keeps what it
   verified and no longer re-applies entries itself, so the two can no longer drift.
 - Internal cleanup: recovery routes, offer routes and rendezvous sealing each share

@@ -309,6 +309,11 @@ class PoolStore implements FolderStore {
   /// Pushes one writer's missing segments to [route]. For this device's own
   /// feed it then checks the route shows them: a provider that takes a
   /// segment and hides it would read as a rollback on every other device.
+  ///
+  /// Below the route's floor a writer's segments are skipped, since a feed its
+  /// writer compacted must not come back. This device's own segments from its
+  /// snapshot on are never compacted away by another writer, so a route that
+  /// lacks one of them, below its floor or not, is refilled.
   Future<void> _catchUpFeed(
     FolderStore route,
     String device,
@@ -322,7 +327,7 @@ class PoolStore implements FolderStore {
     final floor = theirs.isEmpty ? -1 : theirs.reduce(_min);
     final pushed = <int>[];
     for (final seq in ours) {
-      if (seq <= floor || theirs.contains(seq)) continue;
+      if (theirs.contains(seq) || (!self && seq <= floor)) continue;
       final raw = await replica.read(segmentPath(device, seq));
       if (raw == null) continue;
       await route.writeOnce(segmentPath(device, seq), raw);

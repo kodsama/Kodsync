@@ -131,13 +131,14 @@ void main() {
     test('repair replaces a torn segment with the archived bytes', () async {
       final archive = MemoryFeedArchive();
       final folder = _Folder();
-      final writer = await _writer(archive, folder);
+      final marker = PublishMarker(MemorySecretStore(), 'publish');
+      final writer = await _writer(archive, folder, marker: marker);
       folder.tearNext = true;
       await expectLater(writer.append(_entries(0)), throwsStateError);
       final torn = folder.files[segmentPath(_dev, 0)]!;
       expect(torn.length, lessThan((await archive.segment(_dev, 0))!.length));
 
-      final restarted = await _writer(archive, folder);
+      final restarted = await _writer(archive, folder, marker: marker);
       await restarted.repair();
       expect(
         folder.files[segmentPath(_dev, 0)],
@@ -155,7 +156,7 @@ void main() {
       folder.files[segmentPath(_dev, 0)] = Uint8List.fromList(mine)
         ..[mine.length - 1] ^= 1;
 
-      await writer.repair();
+      await writer.repair(full: true);
       expect(folder.files[segmentPath(_dev, 0)], mine);
     });
 
@@ -180,6 +181,66 @@ void main() {
       expect(folder.reads, 0);
       expect(folder.writes, 0);
     });
+
+    test(
+      'repair writes only the segment the listing lacks, from one listing',
+      () async {
+        final archive = MemoryFeedArchive();
+        final folder = _Folder();
+        final writer = await _writer(archive, folder);
+        for (var i = 0; i < 3; i++) {
+          await writer.append(_entries(i));
+        }
+        final lost = (await archive.segment(_dev, 1))!;
+        folder.files.remove(segmentPath(_dev, 1));
+        folder.reads = 0;
+        folder.writes = 0;
+
+        await writer.repair();
+        expect(folder.files[segmentPath(_dev, 1)], lost);
+        expect(folder.writes, 1);
+        expect(
+          folder.reads,
+          1,
+          reason: 'the read-back of the one segment written',
+        );
+      },
+    );
+
+    test('repair of a listing that has every segment writes nothing', () async {
+      final folder = _Folder();
+      final writer = await _writer(MemoryFeedArchive(), folder);
+      for (var i = 0; i < 3; i++) {
+        await writer.append(_entries(i));
+      }
+      folder.reads = 0;
+      folder.writes = 0;
+      await writer.repair();
+      expect(folder.reads, 0);
+      expect(folder.writes, 0);
+    });
+
+    test(
+      'a full repair heals a torn segment that a listing cannot show',
+      () async {
+        final archive = MemoryFeedArchive();
+        final folder = _Folder();
+        final writer = await _writer(archive, folder);
+        await writer.append(_entries(0));
+        await writer.append(_entries(1));
+        final good = (await archive.segment(_dev, 0))!;
+        folder.files[segmentPath(_dev, 0)] = Uint8List.sublistView(
+          good,
+          0,
+          good.length ~/ 2,
+        );
+
+        await writer.repair();
+        expect(folder.files[segmentPath(_dev, 0)]!.length, good.length ~/ 2);
+        await writer.repair(full: true);
+        expect(folder.files[segmentPath(_dev, 0)], good);
+      },
+    );
 
     test('a folder missing its newest archived segment is repaired', () async {
       final folder = _Folder();
@@ -264,11 +325,12 @@ void main() {
       () async {
         final archive = MemoryFeedArchive();
         final folder = _Folder();
-        final writer = await _writer(archive, folder);
+        final marker = PublishMarker(MemorySecretStore(), 'publish');
+        final writer = await _writer(archive, folder, marker: marker);
         folder.tearNext = true;
         await expectLater(writer.append(_entries(0)), throwsStateError);
         folder.ignoreDelete = true;
-        final restarted = await _writer(archive, folder);
+        final restarted = await _writer(archive, folder, marker: marker);
         await expectLater(restarted.repair(), throwsA(isA<KodsyncException>()));
       },
     );

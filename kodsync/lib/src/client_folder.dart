@@ -496,8 +496,13 @@ extension _FolderPools on Kodsync {
   /// chain. A delete leaves only its own segment, so a full read cannot start
   /// from genesis; the entry is checked against the stored head instead. Only
   /// segments the archive lacks are read, since a device that has seen the
-  /// tombstone has already wiped.
-  Future<bool> _folderTombstoned(FolderMode folder, _Pool p) async {
+  /// tombstone has already wiped. Copies read here go into [fetched], so the
+  /// read that follows does not download them again.
+  Future<bool> _folderTombstoned(
+    FolderMode folder,
+    _Pool p,
+    Map<String, List<Uint8List>> fetched,
+  ) async {
     final store = folder.store;
     final limits = folder.limits;
     var files = 0;
@@ -523,9 +528,10 @@ extension _FolderPools on Kodsync {
           return false;
         }
         files++;
+        final path = 'feeds/$device/$name';
         final List<Uint8List> copies;
         try {
-          copies = await copiesOf(store, 'feeds/$device/$name');
+          copies = fetched[path] ??= await copiesOf(store, path);
         } on KodsyncException {
           continue;
         }
@@ -596,11 +602,15 @@ extension _FolderPools on Kodsync {
   }
 
   /// Every segment in the folder, verified against the pool's chain and the
-  /// archive. The chain is read from the feeds, not from genesis alone.
+  /// archive. The chain is read from the feeds, not from genesis alone. Only
+  /// the segments the archive lacks are read from the folder, unless [full]:
+  /// see [_listFolderSegments].
   Future<FeedView> _readFolderView(
     FolderMode folder,
     String poolId, {
     bool peer = false,
+    bool full = false,
+    Map<String, List<Uint8List>>? fetched,
   }) async {
     // A pool with peers alone has no store clock: its recovery completes only with a
     // member's countersign.
@@ -614,7 +624,11 @@ extension _FolderPools on Kodsync {
     if (await _folderEmptied(folder)) {
       throw const KodsyncException('the folder was emptied; nothing was read');
     }
-    final listed = await _listFolderSegments(folder);
+    final listed = await _listFolderSegments(
+      folder,
+      full: full,
+      fetched: fetched,
+    );
     final view = await readFeeds(
       app: config.appId,
       poolId: poolId,
@@ -643,12 +657,23 @@ extension _FolderPools on Kodsync {
     final lapsed = await _lapsedFolderInvites(folder, view);
     final settled = await _settleFolderView(view, poolId, listed.bytes, lapsed);
     if (store is PoolStore) await store.fillFrom(folder.archive, settled.seen);
+    _settled = _SettledRead(
+      poolId: poolId,
+      view: settled,
+      recoveryAttempt: await _folderRecoveryAttempt(folder, settled.chain),
+    );
     return settled;
   }
 
-  /// The feeds a folder lists, read within the sync's caps, with the bytes the
-  /// reads took. A feed the caps or a read refuse is taken as the archive holds
-  /// it, so the refusal does not read as a rollback.
+  /// The feeds a folder lists, read within the sync's caps, with the bytes of
+  /// the segments they hold. A feed the caps or a read refuse is taken as the
+  /// archive holds it, so the refusal does not read as a rollback.
+  ///
+  /// A segment the archive holds was verified when it was stored, and segments
+  /// are written once, so it is taken from the archive and not read from the
+  /// folder. Only the segments the archive lacks are read, from every copy.
+  /// [full] reads every folder copy of every segment, and reports a copy that
+  /// differs from the archive as changed.
   Future<
     ({
       List<Uint8List> segments,
@@ -657,7 +682,11 @@ extension _FolderPools on Kodsync {
       int bytes,
     })
   >
-  _listFolderSegments(FolderMode folder) async {
+  _listFolderSegments(
+    FolderMode folder, {
+    bool full = false,
+    Map<String, List<Uint8List>>? fetched,
+  }) async {
     final store = folder.store;
     final limits = folder.limits;
     final segments = <Uint8List>[];
@@ -709,11 +738,19 @@ extension _FolderPools on Kodsync {
             );
             continue;
           }
+          final seq = segmentSeqOf(name);
+          final archived = seq == null
+              ? null
+              : await folder.archive.segment(device, seq);
+          if (archived != null && !full) {
+            feed.add(archived);
+            continue;
+          }
           // Every distinct copy goes to the engine, which keeps the one that
           // verifies: a route's junk must not stand in for the honest copy.
-          final copies = await copiesOf(store, 'feeds/$device/$name');
+          final path = 'feeds/$device/$name';
+          final copies = fetched?[path] ?? await copiesOf(store, path);
           files++;
-          if (copies.isEmpty) continue;
           for (final raw in copies) {
             bytes += raw.length;
           }
@@ -722,10 +759,6 @@ extension _FolderPools on Kodsync {
               'the sync read over ${limits.bytesPerSync} bytes',
             );
           }
-          final seq = segmentSeqOf(name);
-          final archived = seq == null
-              ? null
-              : await folder.archive.segment(device, seq);
           // A segment is written once, so a folder copy that differs from the
           // archive was overwritten or torn. The archived copy was verified when
           // it was stored, so it stands in for the folder's; the feed goes on.
@@ -755,7 +788,9 @@ extension _FolderPools on Kodsync {
       segments: segments,
       changed: changed,
       refusals: refusals,
-      bytes: bytes,
+      // The folder's size as the view holds it, for the quota. The bytes read
+      // above only meter the sync.
+      bytes: segments.fold(0, (n, s) => n + s.length),
     );
   }
 
@@ -833,6 +868,26 @@ extension _FolderPools on Kodsync {
     if (chain.head == null) {
       throw const IntegrityException('the pool has no genesis entry');
     }
+    return _statusOf(p, view, await _folderRecoveryAttempt(folder, chain));
+  }
+
+  /// The status of the last folder read that settled, or null when none did.
+  /// Reads nothing: the call that holds the lane may be inside the store.
+  PoolStatus? _settledStatus() {
+    final s = _settled;
+    final p = _pool;
+    if (s == null || p == null || s.poolId != p.keys.poolId) return null;
+    return _statusOf(p, s.view, s.recoveryAttempt);
+  }
+
+  /// The status a folder read shows, from that read and the pool's in-memory
+  /// state. Reads nothing.
+  PoolStatus _statusOf(
+    _Pool p,
+    FeedView view,
+    RecoveryAttempt? recoveryAttempt,
+  ) {
+    final chain = view.chain;
     final synced = p.lastFullSyncMs;
     return PoolStatus(
       recoveryKitOld: _recoveryKitOld(p),
@@ -847,7 +902,7 @@ extension _FolderPools on Kodsync {
         for (final id in chain.members.keys.toList()..sort())
           _folderMember(id, chain.members[id]!, owner: chain.owner),
       ],
-      recoveryAttempt: await _folderRecoveryAttempt(folder, chain),
+      recoveryAttempt: recoveryAttempt,
       singleActiveDevice:
           chain.members.values.where((m) => m.active).length == 1,
       lastFullSync: synced == null
@@ -1459,6 +1514,17 @@ extension _FolderPools on Kodsync {
         _json({for (final e in bases.entries) e.key: e.value.toList()..sort()}),
       );
 
+  /// Whether this sync runs a full check: every folder copy read, changed
+  /// segments reported, and this device's own feed read back. A pool that has
+  /// never had one checks now. A clock that ran backwards checks too, since
+  /// its interval cannot be trusted.
+  bool _fullCheckDue(_Pool p) {
+    final last = p.lastFullCheckMs;
+    if (last == null) return true;
+    final age = _nowMs - last;
+    return age < 0 || age >= kFullCheckEvery.inMilliseconds;
+  }
+
   /// Folder sync: reads and verifies the feeds, then pushes this device's
   /// pending changes and applies the remote changes it has not seen. A record
   /// edited here and changed in the folder goes through the app's resolve.
@@ -1481,20 +1547,30 @@ extension _FolderPools on Kodsync {
         refusals: const [FolderRefusal(kind: FolderRefusalKind.emptied)],
       );
     }
+    // The copies this sync downloads, by path, so a segment is fetched once.
+    final fetched = <String, List<Uint8List>>{};
     // The pool is gone: the keys go and the app decides what to do with its
     // data.
-    if (await _folderTombstoned(folder, p)) {
+    if (await _folderTombstoned(folder, p, fetched)) {
       await _forget();
       throw const DeviceRemovedException();
     }
     // A failed PUT leaves an archived segment of this device missing from the
     // folder. Rewriting it first keeps the read below from taking the device's
-    // own feed for a rollback, which would stop every later sync.
-    await _folderWriter(p.keys.poolId).repair();
-    var view = await _readFolderView(folder, p.keys.poolId);
+    // own feed for a rollback, which would stop every later sync. A full check
+    // also reads back this device's own segments and the folder's copies.
+    final full = _fullCheckDue(p);
+    await _folderWriter(p.keys.poolId).repair(full: full);
+    var view = await _readFolderView(
+      folder,
+      p.keys.poolId,
+      full: full,
+      fetched: fetched,
+    );
     if (view.chain.head == null) {
       throw const IntegrityException('the pool has no genesis entry');
     }
+    if (full) p.lastFullCheckMs = _nowMs;
     await _adoptPendingFolderKey();
     // Only the adopted chain removes this device: a read that lacks its add
     // entry leaves the keys in place.

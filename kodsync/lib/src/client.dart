@@ -61,6 +61,12 @@ const int _blobRounds = 3;
 /// Segments a folder device writes between two snapshots of its feed.
 const int kFolderCompactEvery = 32;
 
+/// How often a sync reads every copy of every folder segment and reads back
+/// this device's own feed. Between two full checks a sync reads only the
+/// segments its archive lacks, so a folder that changes a segment it already
+/// served is seen only at the next full check.
+const Duration kFullCheckEvery = Duration(hours: 24);
+
 const Duration _pollEvery = Duration(seconds: 2);
 
 /// A recovery kit a pool's members vouch for: its package id and sealed
@@ -212,6 +218,10 @@ class _Pool {
   /// When this device last read the pool to its end, in epoch milliseconds.
   int? lastFullSyncMs;
 
+  /// When the last full check of the folder ended, in epoch milliseconds. Null
+  /// for a pool stored before full checks existed, which checks on its next sync.
+  int? lastFullCheckMs;
+
   /// The pool's feed seq at its newest snapshot, so compaction counts
   /// the segments written since.
   int folderSnapshotSeq = 0;
@@ -224,6 +234,20 @@ class _Pool {
     isOwner: chain.owner.isNotEmpty && chain.owner == deviceId,
     routes: List.unmodifiable(routes),
   );
+}
+
+/// A folder read that settled, kept in memory so [Kodsync.status] can answer
+/// while another call holds the lane.
+class _SettledRead {
+  _SettledRead({
+    required this.poolId,
+    required this.view,
+    required this.recoveryAttempt,
+  });
+
+  final String poolId;
+  final FeedView view;
+  final RecoveryAttempt? recoveryAttempt;
 }
 
 /// The random identity and key of a blob being uploaded, and its chunk count.
@@ -537,6 +561,7 @@ class Kodsync {
           ..scoped = j['scoped'] == true
           ..wipePending = j['wipePending'] == true
           ..lastFullSyncMs = j['lastFullSyncMs'] as int?
+          ..lastFullCheckMs = j['lastFullCheckMs'] as int?
           ..folderSnapshotSeq = (j['folderSnapshotSeq'] as int?) ?? 0;
     for (final e
         in ((j['peerEndpoints'] as Map<String, Object?>?) ?? const {})
@@ -686,15 +711,30 @@ class Kodsync {
       );
     }
     if (Zone.current[this] != null) return body();
+    _laneCalls++;
     final run = _exclusiveQueue.then(
       (_) => runZoned(body, zoneValues: {this: true}),
     );
-    _exclusiveQueue = run.then<void>((_) {}, onError: (Object _) {});
+    _exclusiveQueue = run.then<void>(
+      (_) {
+        _laneCalls--;
+      },
+      onError: (Object _) {
+        _laneCalls--;
+      },
+    );
     return run;
   }
 
   /// Where [_exclusive] queues the calls that change this device's pool state.
   Future<void> _exclusiveQueue = Future<void>.value();
+
+  /// Public calls queued on or running in the lane.
+  int _laneCalls = 0;
+
+  /// The last folder read that settled, for [status] to answer from while
+  /// the lane is busy.
+  _SettledRead? _settled;
 
   Future<void> _persistPool() => _queuePoolWrite(_writePool);
 
@@ -746,6 +786,7 @@ class Kodsync {
         if (p.departed.isNotEmpty) 'departed': p.departed.toList(),
         if (p.wipePending) 'wipePending': true,
         if (p.lastFullSyncMs != null) 'lastFullSyncMs': p.lastFullSyncMs,
+        if (p.lastFullCheckMs != null) 'lastFullCheckMs': p.lastFullCheckMs,
         'members': {for (final e in _members.entries) e.key: e.value.toJson()},
         if (_recoveryKit case final k?) 'recovery': _kitToJson(k),
         if (_recoveryUnsent) 'recoveryUnsent': true,
@@ -819,6 +860,7 @@ class Kodsync {
     _pool?.keys.dispose();
     _pool = null;
     _folder = null;
+    _settled = null;
     _members = {};
     _recoveryKit = null;
     _recoveryUnsent = false;
@@ -2416,13 +2458,22 @@ class Kodsync {
     return ageSecs > kRecoveryKitMaxAge.inSeconds;
   }
 
-  /// The pool's state as this device has verified it. Reads the server once
+  /// The pool's state as this device has verified it. Reads the folder once
   /// and advances the verified chain, so it never shows an older head than a
   /// sync already stored. Throws [NotInPoolException] when this device is in no
   /// pool.
-  Future<PoolStatus> status() => _exclusive(() async {
-    return _folderStatus();
-  });
+  ///
+  /// While another call holds the lane (a sync, a poll, a write), the answer is
+  /// the last folder read that settled, with the pool's in-memory state, and
+  /// the call does not wait. It may then be older than that call's result. With
+  /// the lane free, or before any read settled, it reads the folder as usual.
+  Future<PoolStatus> status() {
+    final busy =
+        _laneCalls > 0 && Zone.current[this] == null && !inAppCallback();
+    final settled = busy ? _settledStatus() : null;
+    if (settled != null) return Future.value(settled);
+    return _exclusive(_folderStatus);
+  }
 
   /// Replaces this device's own keys after a suspected leak of its secure
   /// storage. Other members keep trusting the device throughout, and the pool

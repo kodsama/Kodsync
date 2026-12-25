@@ -7,6 +7,7 @@ import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/testing.dart' show MemoryAdapter, MemorySecretStore;
 import 'package:kodsync/src/chain.dart';
+import 'package:kodsync/src/client.dart' show kFullCheckEvery;
 import 'package:kodsync/src/feed.dart';
 import 'package:test/test.dart';
 
@@ -26,6 +27,7 @@ Kodsync _device(
   FeedArchive? archive,
   FolderStore? join,
   FolderStore? store,
+  DateTime Function()? clock,
 }) => Kodsync(
   // [store] stands in for the folder the pool names, as a provider that
   // serves other bytes would.
@@ -45,6 +47,7 @@ Kodsync _device(
   secrets: secrets ?? MemorySecretStore(),
   random: Random(seed),
   sleep: (_) async {},
+  clock: clock,
 );
 
 /// Fails writes to the sync bases while armed, as a crash would cut them off.
@@ -222,6 +225,7 @@ Future<_Pair> _paired({
   MemoryFolderStore? folder,
   _HookedAdapter? adapterA,
   _HookedAdapter? adapterB,
+  DateTime Function()? clock,
 }) async {
   folder ??= MemoryFolderStore();
   final a = _device(
@@ -229,10 +233,16 @@ Future<_Pair> _paired({
     1,
     secrets: secretsA,
     archive: archiveA,
+    clock: clock,
   );
   await a.open();
   await a.createPool(routes: [PoolRoute.folder(folderDescriptor(folder))]);
-  final b = _device('BAAAAAAAAAAAAAAAAAAAAA', 2, join: joinerStore ?? folder);
+  final b = _device(
+    'BAAAAAAAAAAAAAAAAAAAAA',
+    2,
+    join: joinerStore ?? folder,
+    clock: clock,
+  );
   await b.open();
   final adA = adapterA ?? MemoryAdapter(resolver: resolverA);
   final adB = adapterB ?? MemoryAdapter(resolver: resolverB);
@@ -474,7 +484,8 @@ void main() {
   group('rollback after a restart', () {
     test('an overwritten segment is reported, its writer puts it back, and '
         'the feeds keep syncing', () async {
-      final s = await _paired();
+      final clock = TestClock();
+      final s = await _paired(clock: clock.call);
       final bDev = s.b.device.id;
       s.adB.put('notes', 'n1', 'first', modifiedMs: 1000);
       await s.b.sync(s.adB);
@@ -483,9 +494,12 @@ void main() {
       final original = s.folder.files['feeds/$bDev/1.seg'];
 
       // What a removed device or the provider can do: replace one segment.
+      // Between full checks a sync takes the archived copy and does not see
+      // it, so both devices run a full check after a day.
       s.folder.files['feeds/$bDev/1.seg'] = Uint8List.fromList(
         List.filled(64, 7),
       );
+      clock.ms += kFullCheckEvery.inMilliseconds;
       final report = await s.a.sync(s.adA);
       expect(report.changedSegments, {
         bDev: [1],
@@ -673,7 +687,8 @@ void main() {
     test(
       'a folder segment overwritten after archiving is reported, not thrown',
       () async {
-        final g = await folderGroup(2);
+        final clock = TestClock();
+        final g = await folderGroup(2, clock: clock.call);
         g.adapters[1].put('notes', 'n1', 'v1', modifiedMs: 1);
         await g.syncAll();
         final memberId = g.devices[1].device.id;
@@ -684,6 +699,7 @@ void main() {
         torn[torn.length - 1] ^= 0x01;
         g.folder.files[path] = torn;
 
+        clock.ms += kFullCheckEvery.inMilliseconds;
         final report = await g.owner.sync(g.ownerAdapter);
 
         expect(report.changedSegments[memberId], [0]);
