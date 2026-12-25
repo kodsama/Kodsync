@@ -74,6 +74,20 @@ void main() {
     });
   }
 
+  // An older build wrote no orphan keys and no acks, and its feeds hold seen
+  // entries without a head, which no longer parse: its pool is refused whole.
+  test('a record without its orphan keys is refused', () {
+    record.remove('orphans');
+    return expectRefused();
+  });
+
+  for (final field in ['acks', 'confirmed']) {
+    test('a record whose chain has no $field is refused', () {
+      (record['chain']! as Map<String, Object?>).remove(field);
+      return expectRefused();
+    });
+  }
+
   test('a record that keeps a shared archive for its folder is refused', () {
     record['folderArchive'] = true;
     return expectRefused();

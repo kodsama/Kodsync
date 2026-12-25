@@ -68,7 +68,7 @@ Write checks the server runs:
 - A chain entry in a stored segment changes the server's rows only when its actor is a device that
   is not removed (the kit, for recover-start and recover-complete alone). Any active member's `add`,
   `remove` of a device, `kit`, `rotate`, `delete` and `rekey` apply; a `rekey` changes the actor's own
-  keys. A legacy `owner` entry applies nothing. A refused entry changes nothing, and the
+  keys. A refused entry changes nothing, and the
   segment is still stored: devices judge the chain. An add or a recovery start for a
   device id the pool has held, removed ones included, or for a public key a device of the pool has
   held, is refused. A recovery complete admits the device it names and changes nothing else.
