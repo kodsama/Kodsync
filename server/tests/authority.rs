@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Who may change a pool's server state through its chain entries. Every active
 //! member is equal: any member may remove a device, itself included, or replace
-//! the kit. The kit signs only recovery entries, a removal names a device the
-//! pool holds, and a legacy owner entry changes nothing. Entries that fail these
-//! rules change nothing, and the segment carrying them is still stored.
+//! the kit. The kit signs only recovery entries, and a removal names a device the
+//! pool holds. Entries that fail these rules change nothing, and the segment
+//! carrying them is still stored.
 
 mod common;
 
@@ -65,47 +65,6 @@ async fn pool_with_members(h: &Harness) -> (Pool, Dev, String, Dev) {
     reply.expect(201);
     let bob_token = h.token(&pool.id, &bob).await;
     (pool, bob, bob_token, carol)
-}
-
-/// A legacy owner entry changes nothing: the creator keeps the rights it had,
-/// and the device it names gains none.
-#[tokio::test]
-async fn a_legacy_owner_entry_applies_nothing() {
-    let h = Harness::new().await;
-    let (pool, bob, _bob_token, carol) = pool_with_members(&h).await;
-    h.write_segment(
-        &pool,
-        &pool.token,
-        &pool.owner,
-        2,
-        &[chain(
-            &pool,
-            &pool.owner,
-            3,
-            Kind::Owner,
-            &remove_payload(&bob.id),
-        )],
-    )
-    .await
-    .expect(201);
-    h.write_segment(
-        &pool,
-        &pool.token,
-        &pool.owner,
-        3,
-        &[chain(
-            &pool,
-            &pool.owner,
-            4,
-            Kind::Remove,
-            &remove_payload(&carol.id),
-        )],
-    )
-    .await
-    .expect(201);
-    h.sign_in(&pool.id, &carol)
-        .await
-        .expect_error(410, "device_removed");
 }
 
 #[tokio::test]

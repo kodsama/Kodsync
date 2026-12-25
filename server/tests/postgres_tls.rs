@@ -20,7 +20,7 @@ async fn sslmode_require_reaches_the_server_negotiation() {
     let separator = if server.contains('?') { '&' } else { '?' };
     let url = format!("{server}{separator}sslmode=require");
 
-    let error = match kodsync::db::open(&url).await {
+    let error = match kodsync::db::open(&url, kodsync::db::ACQUIRE_WAIT).await {
         Ok(_) => panic!(
             "the test server accepted TLS; point KODSYNC_TEST_POSTGRES_URL at a server without TLS"
         ),

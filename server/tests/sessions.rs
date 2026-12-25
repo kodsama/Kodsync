@@ -163,7 +163,10 @@ async fn creating_a_pool_returns_the_session() {
         )
         .await;
     reply.expect(201);
-    assert!(reply.body.get("pool").is_none(), "no hosted pool info");
+    assert!(
+        reply.body.get("pool").is_none(),
+        "the create reply carries the session, not a pool record"
+    );
     let token = reply.body["session"]["token"].as_str().unwrap();
     h.get(&format!("/v1/pools/{id}/files?dir=feeds"), Some(token))
         .await
@@ -626,9 +629,10 @@ async fn a_sign_in_bound_to_a_plain_http_origin_is_refused() {
         .expect_error(401, "signature_invalid");
 }
 
-/// The 1.3.0 form signs the message with no origin. No server takes it now.
+/// The origin is part of what a sign-in signs, so the same message without it
+/// is no proof of the sign-in.
 #[tokio::test]
-async fn the_origin_less_form_of_1_3_0_is_refused() {
+async fn a_sign_in_signed_without_its_origin_is_refused() {
     let h = Harness::new().await;
     let pool = h.create_pool("notes").await;
     let challenge = h.challenge().await;

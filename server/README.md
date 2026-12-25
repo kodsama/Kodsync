@@ -124,8 +124,7 @@ reads the value from the path it names, which is how Docker secrets arrive:
 `KODSYNC_ADMIN_TOKEN_FILE` and `KODSYNC_DATABASE_URL_FILE` read files. The Compose
 file mounts `./secrets/sync` at `/run/secrets` in the sync service, and
 `./secrets/postgres` in the Postgres service, both read-only. Each service sees only
-the files it reads. Before this layout, the files sat directly in `./secrets`; move
-them into the two directories.
+the files it reads.
 
 The compose file reads only files: `docker inspect`, the process environment and shell
 history then do not show the password. Local runs take the plain variables instead
@@ -416,7 +415,7 @@ Authority. A chain entry changes what the server lets write only when its signer
 holds the authority its kind needs. Every active member holds the same authority: any
 member may remove a device, itself included, replace the kit, or add a member. A
 device may rekey its own keys. The recovery kit signs only recovery entries. A pool
-has no owner, so a legacy `owner` entry changes nothing. An entry that fails this
+has no owner. An entry that fails this
 changes nothing, and the segment that carries it is still stored. A removal names a
 device the pool still holds; the kit's device is never removed by a chain entry.
 A device id the pool has held, removed ones included, cannot be added or recovered

@@ -28,7 +28,7 @@ impl Backend {
 }
 
 /// How long a request waits for a database connection before it is refused.
-const ACQUIRE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+pub const ACQUIRE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 const SQLITE_PRAGMAS: [&str; 4] = [
     "PRAGMA journal_mode = WAL",
@@ -87,7 +87,9 @@ pub async fn rate_secret(db: &AnyPool) -> Result<Vec<u8>, sqlx::Error> {
         .await
 }
 
-pub async fn open(url: &str) -> Result<AnyPool, sqlx::Error> {
+/// Opens the pool and migrates it. `acquire_wait` bounds each wait for a
+/// connection, the first one included.
+pub async fn open(url: &str, acquire_wait: std::time::Duration) -> Result<AnyPool, sqlx::Error> {
     install_default_drivers();
     let backend = Backend::of(url);
     // A request waiting for a connection holds its request slot, so the wait is
@@ -97,7 +99,7 @@ pub async fn open(url: &str) -> Result<AnyPool, sqlx::Error> {
             Backend::Sqlite => 8,
             Backend::Postgres => 16,
         })
-        .acquire_timeout(ACQUIRE_WAIT);
+        .acquire_timeout(acquire_wait);
     let options = match backend {
         // Foreign keys are switched on per connection, so every connection runs
         // the pragmas. Setting them again is harmless, and WAL is already on for the file.

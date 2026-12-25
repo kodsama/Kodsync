@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The signed membership chain as a feed carries it. An entry says who joined,
-//! who left, who owns the pool, which keys a device now uses and which kit
-//! may recover it. The server reads an entry only to learn who may write, and
-//! checks its signature against the signer's key; it never decides membership
-//! itself. Layout: `docs/protocol.md`, "Membership chain".
+//! who left, which keys a device now uses and which kit may recover it. The
+//! server reads an entry only to learn who may write, and checks its signature
+//! against the signer's key; it never decides membership itself. Layout:
+//! `docs/protocol.md`, "Membership chain".
 
 use axum::http::StatusCode;
 use sqlx::AnyConnection;
@@ -27,7 +27,8 @@ pub enum Kind {
     Add = 2,
     Remove = 3,
     Kit = 5,
-    Owner = 6,
+    // 6 was the owner entry. It is retired, and its number is never reused, so a
+    // stored entry of that number cannot read as another kind.
     RecoverStart = 7,
     RecoverCancel = 8,
     RecoverComplete = 9,
@@ -41,7 +42,6 @@ impl Kind {
             2 => Self::Add,
             3 => Self::Remove,
             5 => Self::Kit,
-            6 => Self::Owner,
             7 => Self::RecoverStart,
             8 => Self::RecoverCancel,
             9 => Self::RecoverComplete,
@@ -227,9 +227,6 @@ pub enum Payload {
         box_pub: Vec<u8>,
         wrap_commit: Vec<u8>,
     },
-    Owner {
-        device_id: String,
-    },
     RecoverStart {
         device_id: String,
         sign_pub: Vec<u8>,
@@ -308,9 +305,6 @@ impl Payload {
                     wrap_commit,
                 }
             }
-            Kind::Owner => Self::Owner {
-                device_id: device_id(&mut r)?,
-            },
             Kind::RecoverStart => Self::RecoverStart {
                 device_id: device_id(&mut r)?,
                 sign_pub: r.lp()?.to_vec(),
@@ -366,7 +360,6 @@ fn keys_ok(payload: &Payload) -> bool {
             sign_pub, box_pub, ..
         } => both(sign_pub, box_pub),
         Payload::Remove { .. }
-        | Payload::Owner { .. }
         | Payload::RecoverCancel { .. }
         | Payload::RecoverComplete { .. } => true,
     }
@@ -463,6 +456,17 @@ mod tests {
         assert!(Entry::parse(&sealed(&trailing)).is_err());
         let unknown_kind = body(1, [1; HASH_BYTES], 200, DEV, &[]);
         assert!(Entry::parse(&sealed(&unknown_kind)).is_err());
+    }
+
+    #[test]
+    fn kind_six_is_retired_and_its_entries_do_not_parse() {
+        let mut payload = Vec::new();
+        push_lp(&mut payload, DEV.as_bytes()).unwrap();
+        let retired = body(1, [1; HASH_BYTES], 6, DEV, &payload);
+        assert_eq!(
+            Entry::parse(&sealed(&retired)).err(),
+            Some("unknown entry type")
+        );
     }
 
     #[test]

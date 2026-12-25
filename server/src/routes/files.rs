@@ -791,8 +791,6 @@ pub(crate) async fn apply_entry(
             .execute(&mut *conn)
             .await?;
         }
-        // A legacy owner entry changes nothing: a pool has no owner.
-        Payload::Owner { .. } => {}
         Payload::Kit {
             sign_pub,
             box_pub,
@@ -853,8 +851,6 @@ async fn authorized(
         Payload::RecoverStart { .. } | Payload::RecoverComplete { .. } => true,
         Payload::RecoverCancel { .. } => true,
         Payload::Remove { device_id } => removable(conn, &pool.id, device_id).await?,
-        // Changes nothing, so it needs no authority; see `apply_entry`.
-        Payload::Owner { .. } => true,
     })
 }
 

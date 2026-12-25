@@ -315,7 +315,7 @@ it controls.
 ## Membership chain
 
 Every pool has one signed, hash-linked log of membership changes. The chain, not a server's
-device list, says who is in the pool, who owns it and which keys each member holds. Each entry
+device list, says who is in the pool and which keys each member holds. Each entry
 rides inside a device's feed segment (see [modes.md](modes.md)). Every client checks the whole
 chain. A server route checks only what it needs to decide who may write (see Enforcement).
 
@@ -350,13 +350,15 @@ Types, with the payload each carries (`lp` fields, integers big-endian):
 | remove | 3 | `lp(deviceId)` | an active member: any device still in the pool, the actor itself included |
 | rotate | 4 | `u32(epoch) || SHA-512(u32(epoch) \|\| PK_epoch \|\| auth_epoch)` | an active member |
 | kit | 5 | `lp(signPub) lp(kitId) lp(kitPackage) lp(boxPub) lp(wrapCommit)`: the new kit's public keys, id and package, and the commitment to its wrap key | an active member |
-| owner | 6 | `lp(deviceId)`: another device | legacy: an active member naming another active member. It changes nothing, and no device writes one. |
 | recover-start | 7 | `lp(deviceId) lp(signPub) lp(boxPub)` | `recovery` |
 | recover-cancel | 8 | `lp(deviceId)` | any active member |
 | recover-complete | 9 | `lp(deviceId)`, then `lp(attester) lp(attestSig)` only when a member countersigns | `recovery` |
 | rekey | 10 | `lp(signPub) lp(boxPub) u64(fromSeq) lp(newSignature)` | the device, with its old key on the entry |
 | upgrade | 11 | `u32(protocol)`: the protocol the pool moves to | an active member; refused by every build of this release |
 | delete | 12 | empty: the entry itself deletes the pool | an active member; nothing extends a deleted chain |
+
+Number 6 was an owner entry. It is retired: no build writes it, and an entry of that number does
+not parse. The number is never used again, so a stored entry of it cannot mean another type.
 
 - `kitId` is 32 bytes. `kitPackage` is 366 bytes. `kitWrapCommit` and `wrapCommit` are
   `SHA-512("kodsync/2/kit-wrap" || W)`, 64 bytes. The server never sees
@@ -401,7 +403,6 @@ actor's right to make the change. A server route checks less:
   - `remove`: marks the device removed, ends its sessions, and keeps the signed entry as the
     device's removal proof.
   - `rekey`: replaces the device's stored keys.
-  - `owner`: changes nothing. A pool has no owner, so the server keeps none.
   - `kit`: replaces the pool's kit package and recovery keys, unless a `kit` entry with a higher
     chain seq already applied. A kit id that another pool holds is refused (`409 kit_exists`).
     Signed entries stay valid and snapshots carry old ones again, so the seq keeps an old `kit`
@@ -421,7 +422,6 @@ entry in a stored segment:
 - `kit` applies from any member, and `add` from any member, unless its device id or one of its keys
   has been held by a device of the pool, removed ones included. A `rekey` changes the actor's own
   keys only.
-- `owner` changes nothing, whoever signs it.
 - `rotate`, `upgrade` and `delete` change nothing on the server.
 
 An entry that fails a check changes nothing and is not an error. The segment is still stored, and
@@ -435,8 +435,6 @@ Who may sign each type. Clients refuse any other signer:
   may remove itself.
 - `rekey`: the device itself.
 - `kit`: any active member, spent or not. The entry that replaces the kit ends the spent state.
-- `owner`: legacy. Accepted from an active member naming another active member, and it changes
-  nothing. No device writes one.
 - `upgrade`: parsed, then refused by chain rules while no protocol above this build's exists. A
   device never applies one, so a build that cannot follow a protocol refuses its entry.
 - `recover-start`: the recovery kit. No recovery is open, the kit is not spent, and the chain does
@@ -461,11 +459,89 @@ clock. That clock is the write time the route keeps for the recover-start file: 
 enforce a fixed wait of 72 hours, and a server route holds the same wait on its own store clock. A recovering device refuses a recover-complete whose store
 time is less than that after the recover-start's.
 
+### Seen entries
+
+Each device writes a seen entry into its feed. It is feed entry kind 4 (see [modes.md](modes.md)).
+It names the chain head the device had adopted when it wrote the segment, and the highest seq the
+device holds from each device:
+
+```
+payload = u64(headSeq) || head(64) || u32(n) || n x (lp(deviceId) || u64(seq))
+```
+
+`head` is the hash of the chain entry at `headSeq`, as the `prev` of the next entry names it. The
+vector is sorted by device id. A seen entry without the head does not parse.
+
+A device writes a seen entry when its vector changes, or when its adopted head differs from the head
+it last published. So a device that writes a chain entry, or switches branch, publishes its new head
+in the same sync. The compaction snapshot carries the head too.
+
+### Forks
+
+A fork is two or more valid entries that extend the same head. Every fork after genesis has a
+winner, whatever order the entries are read in, so devices that hold the same entries follow the
+same chain. Two genesis entries have no winner, and they make no chain.
+
+Acks. A member's ack is the head in its newest seen entry, by feed seq, among the segments that
+verify. A device keeps the newest ack it verified for each member, so a withheld or compacted
+segment does not erase it. A device also keeps, for each member, the highest seq of its stored chain
+that the member's ack names. That number only rises, except when the device adopts a chain that
+leaves its stored chain at seq f: then every such number is capped at f - 1.
+
+A fork at seq n has a parent state s, the chain up to n - 1. The contenders are its valid entries at
+seq n. The winner is picked in this order:
+
+1. One contender wins.
+2. Adds by different members, each for a different new device, commute. Each one that still fits is
+   applied, in ascending SHA-512 order, on the state the others leave: its actor must still be active
+   and its device still new. An add that does not fit is not admitted. The smallest hash is the head
+   that the next entry names.
+3. Votes. The voters are the members active in s. The kit does not vote. A voter votes for the
+   contender that lies on the path of its ack: from the entry at its ack head, the device walks the
+   `prev` links back, through every entry it parsed whatever its validity, down to seq n. A missing
+   link, or an ack head below n, is no vote. A contender with votes from more than half of the voters
+   wins. A voter that did not vote counts against every contender.
+4. Withdrawal. A contender is dropped when its own actor has acknowledged a sibling at seq n: either
+   the actor's ack votes for another contender at n, or the stored chain holds another contender at n
+   and the actor's confirmed seq is at least n. A member that acknowledged a sibling has given its own
+   entry up, or signed it after the fact, as a backdated entry. If every contender is dropped, all of
+   them stay.
+5. Order. The contender with the smallest key wins. The key is compared in this order:
+   - `demoted`: a demoted contender ranks after the others. A contender is demoted when another
+     remaining contender, by a different actor, removes this contender's actor, and this contender
+     does not remove that actor. A mutual removal, or a cycle of removals, demotes none of the
+     contenders, or all of them, so the next keys decide.
+   - the kit: a recovery entry of the kit ranks after a member's entry.
+   - the admitted seq: the seq that admitted the actor. It is 0 for the creator, the add's seq for an
+     added device and the recover-complete's seq for a recovered one. A lower seq is more senior.
+   - the device id, ascending.
+   - SHA-512 of the entry. Two entries of one actor tie on everything else, so the smaller hash wins.
+
+The loser is ignored. A device that holds a stored head which loses follows the winner: a stored
+chain is not an anchor. Every stored entry is read again, so a view differs from the stored chain
+only where a fork settled the other way. A device that the adopted chain no longer lists as active
+ends as a removed device does.
+
+Writes that lose. A removal, a leave, a kit, a veto (recover-cancel) or a delete that loses its seq is
+written again at the new head, while its effect is not in the chain and still applies. The writer
+tries at most three times, then fails.
+
+Lost leave or delete. A device that wrote its own removal or a delete forgets the pool, so it cannot
+write that entry again. The senior active member applies it in its place. It reads the forks, and
+for each losing entry that removes its own actor, or deletes the pool, whose actor is still active
+and whose pool is not deleted, it removes that actor or deletes the pool. Once applied, the condition
+is false, so the step can run again without harm.
+
+A delete carries its chain. The delete segment holds a copy of every entry of the deleter's adopted
+chain, genesis first, then the delete entry. A large chain is split over several segments. Every
+route keeps all of them as the tombstone, so a device whose stored chain lacks the deleter's
+admission still applies the delete.
+
 ### No owner
 
 A pool has no owner. Every active member may remove a device, replace the kit, delete the pool's
 files and approve a join. A completed kit recovery admits the recovered device as a member and
-changes nothing else. Two members may start a rotation at once; the fork rules in `docs/modes.md`
+changes nothing else. Two members may start a rotation at once; the fork rules in [Forks](#forks)
 settle it.
 
 ## Member records
@@ -481,8 +557,8 @@ devices will trust. Body (JSON, UTF-8):
 - The pool creator writes its own at creation. The approving member writes the new device's after
   it posts the welcome. A device joining by recovery writes its own. The device id is the record's
   id, and the keys are read from the chain, not the record.
-- `platform` is the platform the device states, as in its `SyncConfig`. Records written before
-  1.3.0 have none, and readers take it as empty.
+- `platform` is the platform the device states, as in its `SyncConfig`. It is required: a record
+  without it is refused.
 - `protocols` is `[min, max]`: the protocol range the device speaks. Every client publishes it,
   and a status view shows it for each member.
 - A device rewrites its own record when its name, `client`, `library` or `protocols` change.
@@ -788,7 +864,7 @@ blob    = P3(derive(secret, "welcome", [context], 32), keyId = SHA-512(context)[
 ### Collecting the welcome
 
 The welcome names the add entry (`chain.seq`, `chain.hash`), which is the chain head unless the
-add commuted with another add at its seq (modes.md, fork rule 4), and carries each epoch key with
+add commuted with another add at its seq (see [Forks](#forks)), and carries each epoch key with
 its `auth`. A device the chain already admits, with the same keys, that offers again without a
 pool (its keys never arrived) gets a welcome naming the chain head, and the member appends nothing.
 The inner layer of that re-welcome is sealed to the box key the chain registers for the device, not to
@@ -841,8 +917,7 @@ signature = b64u(P1(message)) by the device's key
   server's challenge gets a signature the real one refuses. A server with `KODSYNC_PUBLIC_ORIGIN`
   takes that origin alone, whatever `Host` the request carries. A server without it runs on a
   loopback address only (a development server) and takes `https://` and the request's `Host`. An
-  `http` origin is never taken. The form without the origin, which libraries before 1.4.0 sign, is
-  refused. Those libraries cannot sign in to a server of this version.
+  `http` origin is never taken. A signature over the message without the origin is refused.
 
 - `session` is signed with the device's own key and sent to `POST /v1/sessions`. A device that
   creates a pool on a server signs `create-pool` with its own key, over a challenge sent in the
@@ -867,8 +942,8 @@ signature = b64u(P1(message)) by the device's key
 
 Removing a device, and a rekey, make a rotation due. Any active member that holds the current epoch
 key and the live kit, or a spent one, may rotate it; a device that removed another rotates right
-after its removal. Two members that rotate at once fork, and the fork rules in `docs/modes.md`
-settle it. A rotation writes a rotate entry and wraps for every active and invited device and for
+after its removal. Two members that rotate at once fork, and the rules in [Forks](#forks) settle it.
+A rotation writes a rotate entry and wraps for every active and invited device and for
 `recovery`, into the rotating device's feed and under `wraps/`. Steps:
 
 1. pull the feeds, so the device has every `_ks.member` record;
@@ -888,6 +963,13 @@ A rotation does not rewrite stored records. A device re-seals the records it can
 current epoch. It then drops the epoch keys below the newest rotation that every active member has
 seen, as their seen vectors in the feeds show (see [security.md](security.md#forward-secrecy)). It
 never drops a key on another device's word alone, and keeps every key a member may still need.
+
+A held epoch key from epoch 2 on is an orphan when the chain has no rotate that binds it to its epoch,
+or binds it to another commitment. A rotate that loses its seq leaves one behind. The device seals
+again each record it wrote that opens only under an orphan, under the current epoch, as one new
+version that names the old version as its parent. An orphan is dropped once no record the device wrote
+still opens only under it. This is the one case where a stored record is rewritten. It keeps a record
+sealed under a losing key readable to every device.
 
 ## Versioning rules
 

@@ -463,36 +463,6 @@ async fn a_rekey_moves_the_device_to_its_new_keys() {
         .expect_error(409, "file_exists");
 }
 
-#[tokio::test]
-async fn an_owner_entry_naming_no_live_device_changes_nothing() {
-    let h = Harness::new().await;
-    let pool = h.create_pool("notes").await;
-    let ghost = Dev::new();
-    h.write_segment(
-        &pool,
-        &pool.token,
-        &pool.owner,
-        1,
-        &[chain(
-            &pool,
-            &pool.owner,
-            2,
-            Kind::Owner,
-            &remove_payload(&ghost.id),
-        )],
-    )
-    .await
-    .expect(201);
-    // The owner still deletes its own feed; the ghost did not take over.
-    h.delete_file(
-        &pool.id,
-        &pool.token,
-        &format!("feeds/{}/1.seg", pool.owner.id),
-    )
-    .await
-    .expect(204);
-}
-
 /// The store time a timed test starts at, in milliseconds.
 const START_MS: u64 = 1_800_000_000_000;
 const WAIT_MS: u64 = 72 * 60 * 60 * 1000;
@@ -1199,7 +1169,9 @@ async fn a_listing_names_each_folder_once_even_with_a_sibling_between_it_and_its
 
 #[tokio::test]
 async fn a_device_past_its_read_budget_is_refused_and_another_device_is_not() {
-    let h = Harness::new().await;
+    // The clock stays put. On Postgres each read is a round trip, so this loop can
+    // outlast a wall-clock minute and restart the window it is counting in.
+    let (h, _) = timed().await;
     let pool = h.create_pool("notes").await;
     let bob = Dev::new();
     let bob_token = add_member(&h, &pool, 1, &bob).await;
@@ -1207,15 +1179,19 @@ async fn a_device_past_its_read_budget_is_refused_and_another_device_is_not() {
         .await
         .expect(201);
     let owner_key = format!("{}/{}", pool.id, pool.owner.id);
-    let mut refused = false;
+    let mut refused = None;
     // Past the 20,000 a minute the budget allows, whatever its exact edge.
     for _ in 0..25_000 {
-        if h.state.limits.device_reads.check(&owner_key).await.is_err() {
-            refused = true;
+        if let Err(error) = h.state.limits.device_reads.check(&owner_key).await {
+            refused = Some(error.code);
             break;
         }
     }
-    assert!(refused, "the owner's reads have a budget");
+    assert_eq!(
+        refused,
+        Some("rate_limited"),
+        "the owner's reads have a budget"
+    );
     h.get_file(&pool.id, &pool.token, "wraps/0")
         .await
         .expect_error(429, "rate_limited");
@@ -1477,49 +1453,6 @@ async fn a_recovery_for_a_known_member_admits_nothing() {
     h.sign_in(&pool.id, &member).await.expect(200);
 }
 
-/// A legacy owner entry that names a device the server has not seen applies
-/// nothing when that device lands: the creator keeps its rights.
-#[tokio::test]
-async fn a_legacy_owner_entry_before_the_add_applies_nothing() {
-    let h = Harness::new().await;
-    let pool = h.create_pool("notes").await;
-    let heir = Dev::new();
-    h.write_segment(
-        &pool,
-        &pool.token,
-        &pool.owner,
-        1,
-        &[chain(
-            &pool,
-            &pool.owner,
-            2,
-            Kind::Owner,
-            &remove_payload(&heir.id),
-        )],
-    )
-    .await
-    .expect(201);
-    add_member(&h, &pool, 2, &heir).await;
-    h.write_segment(
-        &pool,
-        &pool.token,
-        &pool.owner,
-        3,
-        &[chain(
-            &pool,
-            &pool.owner,
-            4,
-            Kind::Remove,
-            &remove_payload(&heir.id),
-        )],
-    )
-    .await
-    .expect(201);
-    h.sign_in(&pool.id, &heir)
-        .await
-        .expect_error(410, "device_removed");
-}
-
 /// A device whose keys a removed device held cannot be admitted under them.
 #[tokio::test]
 async fn a_new_device_cannot_take_the_keys_of_a_removed_one() {
@@ -1599,44 +1532,6 @@ async fn a_junk_chain_entry_earns_no_chain_limit() {
     )
     .await
     .expect_error(507, "quota_exceeded");
-}
-
-/// A legacy owner entry waits for nothing, so no number of them is refused for
-/// room: a segment carrying more than the old bound of waiting entries is stored.
-#[tokio::test]
-async fn a_pool_takes_any_number_of_legacy_owner_entries() {
-    let h = Harness::new().await;
-    let pool = h.create_pool("notes").await;
-    let ghost = Dev::new();
-    let entries: Vec<(u8, Vec<u8>)> = (0..65u64)
-        .map(|i| {
-            chain(
-                &pool,
-                &pool.owner,
-                2 + i,
-                Kind::Owner,
-                &remove_payload(&ghost.id),
-            )
-        })
-        .collect();
-    h.write_segment(&pool, &pool.token, &pool.owner, 1, &entries)
-        .await
-        .expect(201);
-    h.write_segment(
-        &pool,
-        &pool.token,
-        &pool.owner,
-        2,
-        &[chain(
-            &pool,
-            &pool.owner,
-            1000,
-            Kind::Owner,
-            &remove_payload(&ghost.id),
-        )],
-    )
-    .await
-    .expect(201);
 }
 
 /// Members may add devices only up to the pool's cap. A device past it gets

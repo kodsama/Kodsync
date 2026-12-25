@@ -218,23 +218,40 @@ impl AppState {
     }
 }
 
+/// How long a connection waits on a server opened by `AppState::open_with_clock`.
+const TEST_ACQUIRE_WAIT: Duration = Duration::from_secs(60);
+
 impl AppState {
     /// Opens the database `config` names and builds the state on it. Every
     /// process on a shared database opens it this way.
     pub async fn open(config: Config) -> Result<Self, sqlx::Error> {
-        Self::open_timed(config, system_clock(), monotonic_clock()).await
+        Self::open_timed(
+            config,
+            system_clock(),
+            monotonic_clock(),
+            crate::db::ACQUIRE_WAIT,
+        )
+        .await
     }
 
     /// As `open`, with the server and the rate limiters reading `clock`. Tests
     /// hold time still with it; the server itself always uses the wall clock.
+    /// A connection waits as long as `TEST_ACQUIRE_WAIT`: a machine running the
+    /// suite in parallel, instrumented, can take longer than a request's wait
+    /// to open one, and the tests check answers, not that wait.
     pub async fn open_with_clock(config: Config, clock: Clock) -> Result<Self, sqlx::Error> {
-        Self::open_timed(config, clock.clone(), clock).await
+        Self::open_timed(config, clock.clone(), clock, TEST_ACQUIRE_WAIT).await
     }
 
     /// `clock` is the wall time the server stores; `timer` is what local rate
     /// windows count on.
-    async fn open_timed(config: Config, clock: Clock, timer: Clock) -> Result<Self, sqlx::Error> {
-        let db = crate::db::open(&config.database_url).await?;
+    async fn open_timed(
+        config: Config,
+        clock: Clock,
+        timer: Clock,
+        acquire_wait: Duration,
+    ) -> Result<Self, sqlx::Error> {
+        let db = crate::db::open(&config.database_url, acquire_wait).await?;
         let secret = crate::db::rate_secret(&db).await?;
         Ok(Self::new(config, db, secret, clock, timer))
     }
@@ -290,7 +307,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_good_probe_answers_the_next_second_without_asking_the_database() {
-        let db = crate::db::open("sqlite::memory:").await.unwrap();
+        let db = crate::db::open("sqlite::memory:", crate::db::ACQUIRE_WAIT)
+            .await
+            .unwrap();
         let health = DbHealth::default();
         health.check(&db).await.unwrap();
         db.close().await;
@@ -298,5 +317,25 @@ mod tests {
             .check(&db)
             .await
             .expect("a probe within the second is answered from the last good one");
+    }
+
+    /// A loaded test machine can take seconds to open a connection; a request
+    /// on the real server still waits only `ACQUIRE_WAIT`.
+    #[tokio::test]
+    async fn only_a_test_server_waits_long_for_a_connection() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let config = || Config {
+            database_url: format!("sqlite://{}?mode=rwc", dir.path().join("db").display()),
+            ..Config::default()
+        };
+        let served = AppState::open(config()).await.unwrap();
+        assert_eq!(
+            served.db.options().get_acquire_timeout(),
+            crate::db::ACQUIRE_WAIT
+        );
+        let tested = AppState::open_with_clock(config(), system_clock())
+            .await
+            .unwrap();
+        assert_eq!(tested.db.options().get_acquire_timeout(), TEST_ACQUIRE_WAIT);
     }
 }

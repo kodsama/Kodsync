@@ -25,7 +25,7 @@ info:
     The server reads those entries to learn who may write: an entry applies only
     when its signer holds the authority its kind needs. Every active member holds
     the same authority: any member may remove a device, itself included, or
-    replace the kit. A pool has no owner; a legacy `owner` entry changes nothing.
+    replace the kit. A pool has no owner.
 
     A session or a pool registration spends a challenge from
     `POST /v1/challenges`. The signed message is the UTF-8 text
