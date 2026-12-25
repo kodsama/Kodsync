@@ -572,10 +572,10 @@ dependencies:
 
 ## Upgrading
 
-Every device of a pool runs the same release. This release reads no pool, stored record or welcome that a
-1.4 or older device wrote: `open()` throws `UnreadableStateException` for a stored pool from an older build.
-Call `resetDevice()`, make a new pool with `createPool()` and join each device by offer. Local app data stays.
-The constructor has no `legacyFolder` any more.
+Every device of a pool runs the same release. This release cannot read a pool that a 1.4 or older build
+made: `open()` throws `UnreadableStateException` for a pool an older build stored, and an older build's
+feed segments do not parse. Call `resetDevice()`, make a new pool with `createPool()` and join each device
+by offer. Local app data stays. The constructor has no `legacyFolder` any more.
 
 ## Adopting it in an existing app
 

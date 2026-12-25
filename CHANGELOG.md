@@ -49,7 +49,7 @@ the release pipeline.
   without a platform are refused; `open()` throws `UnreadableStateException` for a stored pool this
   build did not write. `legacyFolder` and the unscoped 1.0 folder layout are gone. (#38)
 - A seen entry starts with the chain head its writer adopted. A 1.4 device refuses such a
-  segment, so every device of a pool runs this version. (#38)
+  segment and this build refuses a 1.4 one, so every device of a pool runs this version. (#38)
 - Server: chain kind 6 no longer parses. (#38)
 
 ### Added
