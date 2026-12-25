@@ -967,9 +967,9 @@ never drops a key on another device's word alone, and keeps every key a member m
 A held epoch key from epoch 2 on is an orphan when the chain has no rotate that binds it to its epoch,
 or binds it to another commitment. A rotate that loses its seq leaves one behind. The device seals
 again each record it wrote that opens only under an orphan, under the current epoch, as one new
-version that names the old version as its parent. An orphan is dropped once no record the device wrote
-still opens only under it. This is the one case where a stored record is rewritten. It keeps a record
-sealed under a losing key readable to every device.
+version that names the old version as its parent. The senior active member does the same for records
+of removed authors, when it holds the orphan. An orphan is dropped once no record the device seals again
+still opens only under it. So a record sealed under a losing key stays readable to every member.
 
 ## Versioning rules
 

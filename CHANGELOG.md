@@ -256,8 +256,9 @@ the release pipeline.
 - A device whose stored head lost a fork follows the winner instead of holding its writes. A
   removal, leave, kit, veto or delete that loses its seq is written again on the new head, up to
   three times. A leave or delete whose device is gone is applied by the most senior member. (#38)
-- Records sealed under a key that lost a rotate fork are sealed again under the winning key, so no
-  member loses them. (#38)
+- Records sealed under a key that lost a rotate fork are sealed again under the current key by
+  their writer, or by the most senior member when the writer was removed, so no member loses them.
+  (#38)
 - A delete's tombstone carries a copy of the deleter's chain, so a device that never read the
   deleting member's admission still applies it. (#38)
 

@@ -116,6 +116,32 @@ void main() {
       expect(g.ownerAdapter.text('notes', 'm2'), 'third writes');
     });
 
+    test('a removed device\'s record under the losing key is sealed again by '
+        'the senior member, for members that never held that key', () async {
+      final folder = RacingFolder();
+      final g = await folderGroup(5, folder: folder);
+      await g.syncAll();
+      // Member 4 leaves, so members 1 and 2 both rotate at one seq. Member 2's
+      // lands first: it seals a record under its key, and the owner adopts it.
+      // The votes split, and member 1 is more senior, so member 1's rotate wins.
+      await g.devices[4].leavePool(adapter: g.adapters[4]);
+      g.adapters[2].put('notes', 'x', 'before removal', modifiedMs: 6);
+      folder.prefix = 'feeds/${g.devices[1].device.id}/';
+      folder.beforeWrite = () async {
+        await g.devices[2].sync(g.adapters[2]);
+        await g.owner.sync(g.ownerAdapter);
+      };
+      await g.devices[1].sync(g.adapters[1]);
+      // Member 2 is removed before it learns its rotate lost, so it never
+      // seals its record again. Member 3 never held member 2's key.
+      await g.devices[1].removeDevice(g.devices[2].device.id);
+
+      await _syncLive(g, [0, 3, 0, 3]);
+
+      expect(g.adapters[3].text('notes', 'x'), 'before removal');
+      expect((await storedPoolJson(g.secrets[0]))['orphans'], isEmpty);
+    });
+
     test(
       'orphan keys survive a restart taken before the re-seal ran',
       () async {

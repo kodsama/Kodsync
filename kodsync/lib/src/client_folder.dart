@@ -1717,8 +1717,8 @@ extension _FolderPools on Kodsync {
       view = await _readFolderView(folder, p.keys.poolId);
     }
     // Any active member rotates a due pool that it holds the epoch key of.
-    // Two members that rotate at once fork, and the chain settles it for the
-    // more senior one; the other adopts that rotation's key in _rotateFolder.
+    // Two members that rotate at once fork, and the fork rules pick one; the
+    // other adopts that rotation's key in _rotateFolder.
     if (!_staleRead(view) &&
         p.chain.rotationDue &&
         p.chain.isActive(_dev.id) &&
@@ -1902,9 +1902,10 @@ extension _FolderPools on Kodsync {
   /// conflict is left for a local edit. A record is re-sealed only where its
   /// writer is the device whose feed carries it.
   ///
-  /// A single head of this device's that opens only under an orphaned key (see
+  /// A single head that opens only under an orphaned key (see
   /// [PoolKeys.orphans]) is sealed again alone under the current epoch, naming
-  /// that head as its parent.
+  /// that head as its parent, by the same devices: its writer, or the senior
+  /// member for a removed writer.
   ///
   /// Returns the re-sealed records another device authored whose heads the app
   /// has not applied yet, with those heads and the new version's id: the
@@ -1950,10 +1951,7 @@ extension _FolderPools on Kodsync {
       final first = opened.first;
       final OpenedRecord o;
       if (heads.length == 1) {
-        final mine = first.writerDeviceId == _dev.id;
-        final removedAuthor =
-            isSenior && !view.chain.isActive(first.writerDeviceId);
-        if (!mine && !removedAuthor) continue;
+        if (!_resealsFor(view.chain, first.writerDeviceId)) continue;
         o = first;
       } else {
         if (!isSenior || !isReservedCollection(first.collection)) continue;
@@ -1979,18 +1977,17 @@ extension _FolderPools on Kodsync {
       bases[e.key] = {sealed};
       handled.add(e.key);
     }
-    // A single head this device sealed under an orphaned key is sealed again
-    // alone under the current epoch, so the version names exactly the head it
-    // replaces.
+    // A single head sealed under an orphaned key is sealed again alone under
+    // the current epoch, so the version names exactly the head it replaces.
     for (final e in view.heads.entries) {
       if (handled.contains(e.key) || e.value.length != 1) continue;
       final node = e.value.single;
-      if (node.deviceId != _dev.id) continue;
+      if (!_resealsFor(view.chain, node.deviceId)) continue;
       final epoch = peekEpoch(node.version.envelope);
       if (epoch == null || p.keys.orphanCount(epoch) == 0) continue;
       if (await _openable(p.keys, e.key, node)) continue;
       final o = await _openedUnderOrphan(p.keys, e.key, node);
-      if (o == null) continue;
+      if (o == null || o.writerDeviceId != node.deviceId) continue;
       final version = await _folderVersion(
         p.keys,
         o.collection,
@@ -2001,24 +1998,31 @@ extension _FolderPools on Kodsync {
         parents: [node.id],
       );
       entries.add(FeedEntry(FeedKind.record, version.encode()));
-      bases[e.key] = {b64u(await version.id())};
+      final sealed = b64u(await version.id());
+      final head = {b64u(node.id)};
+      if (o.writerDeviceId != _dev.id &&
+          !_sameHeads(head, bases[e.key] ?? const {})) {
+        unapplied[e.key] = (heads: head, sealed: sealed);
+        continue;
+      }
+      bases[e.key] = {sealed};
       handled.add(e.key);
     }
     await _appendFolderEntries(entries);
     return unapplied;
   }
 
-  /// Drops each orphaned key that no head this device still needs: a head of
-  /// this device's own that opens under it and under no current key. The view is
-  /// the one this sync read, so a head sealed again in this sync is dropped by
-  /// the next sync.
+  /// Drops each orphaned key that no head this device still needs: a head it
+  /// seals again (see [_resealsFor]) that opens under it and under no current
+  /// key. The view is the one this sync read, so a head sealed again in this
+  /// sync is dropped by the next sync.
   Future<void> _dropOrphanKeys(FeedView view) async {
     final p = _requirePool;
     if (p.keys.orphans.isEmpty) return;
     final needed = <(int, int)>{};
     for (final e in view.heads.entries) {
       for (final node in e.value) {
-        if (node.deviceId != _dev.id) continue;
+        if (!_resealsFor(view.chain, node.deviceId)) continue;
         final epoch = peekEpoch(node.version.envelope);
         if (epoch == null || p.keys.orphanCount(epoch) == 0) continue;
         if (await _openable(p.keys, e.key, node)) continue;
@@ -2333,6 +2337,12 @@ extension _FolderPools on Kodsync {
     await _writeFolderBases(bases);
     return (pushed: done.length, conflicts: conflicts);
   }
+
+  /// Whether this device seals again what [author] wrote: its own records, and
+  /// a removed device's when this device is the senior member, since a removed
+  /// device never will.
+  bool _resealsFor(ChainView chain, String author) =>
+      author == _dev.id || (chain.senior == _dev.id && !chain.isActive(author));
 
   /// Whether the head [node] of record [recordId] opens with [keys], under the
   /// current key of its epoch or an orphaned one. A head that opens with neither
