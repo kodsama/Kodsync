@@ -2534,11 +2534,10 @@ extension _FolderPools on Kodsync {
 
   /// Moves to the orphans each held epoch key from 2 up that the chain does not
   /// bind to: the chain names no rotate for its epoch, or names another auth for
-  /// it. Two members can rotate at one seq, and the chain settles it for the more
-  /// senior one; a rotate that lost its fork leaves its key here as an orphan,
-  /// which still opens what was sealed under it. Each read checks every epoch,
-  /// since a fork can settle after this device kept its own key. Returns whether
-  /// a key moved.
+  /// it. Two members can rotate at one seq, and the fork rules pick one; a
+  /// rotate that lost its fork leaves its key here as an orphan, which still
+  /// opens what was sealed under it. Each read checks every epoch, since a fork
+  /// can settle after this device kept its own key. Returns whether a key moved.
   Future<bool> _orphanLosingEpochs(FeedView view) async {
     final p = _requirePool;
     var moved = false;

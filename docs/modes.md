@@ -860,6 +860,9 @@ Large files: a file becomes sealed 4 MiB chunks plus a reference record, on ever
   route and no store route has no clock, so its recovery needs a member.
 - A race that no other member saw settles by the order rules alone. In a pool of two devices no entry can hold a
   majority, so a race between the two goes to the removal of the other signer, then to the more senior device.
+- A device removed before it seals again its records under a rotate that lost its fork leaves them to the
+  senior member, which seals them again only when it holds that losing key: it adopted the losing rotate
+  before the fork settled. Otherwise a member that never held that key cannot read them.
 - Rollback is detected only against a device's own archive. A device that joins after a rollback sees the route's
   version, and so cannot tell a rollback from a quiet route.
 - A device that joins after compaction starts each feed at its first segment present. It cannot tell a compacted
