@@ -330,6 +330,8 @@ extension KodsyncPeerSteps on Kodsync {
         if (raw != null) segments.add(raw);
       }
     }
+    // The stored acks and confirmed seqs settle forks as the folder read does,
+    // so a peer exchange that lacks an ack's segment picks the same winner.
     return readFeeds(
       app: config.appId,
       poolId: p.keys.poolId,
@@ -337,6 +339,9 @@ extension KodsyncPeerSteps on Kodsync {
       archive: folder.archive,
       listingRefusals: const [],
       signatures: _signatures,
+      knownChain: p.chain.hashes,
+      acks: p.chain.acks,
+      confirmed: p.chain.confirmed,
     );
   }
 
