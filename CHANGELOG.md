@@ -17,6 +17,10 @@ the release pipeline.
   transaction. `hasPendingChange` is asked before and after `applyRemote`.
   `lastWriterWins` breaks ties on the two versions' writers (`OutgoingChange.writerDeviceId`).
 - Server: feed segments count against the writer's byte budget.
+- Server: a pool has no owner, so the server applies a member's removal of another device, a
+  member's kit and a member's delete of any feed. A 1.4 device refuses those, so every device of a
+  pool runs this version. `DELETE /v1/pools/{poolId}` is removed: no client called it, and a pool is
+  deleted through its chain entry and its files. (#37)
 - Join layout v2: the answer names the member's signing key and the welcome is signed by it. A
   1.4 member's answer or welcome is refused, so both devices run this version to join.
 - Server: `POST /v1/feed-pools` needs a `challenge` and a `signature` (purpose `create-pool`) by
@@ -65,13 +69,11 @@ the release pipeline.
   longer copied back to the replica or to a new route.
 - A recovered device is admitted only after the kit's keys open from the folder, and a retry after
   a failed store finishes the join. A welcome is spent only after the old pool is left.
-- Server: a pool holds at most 32 devices by default (`KODSYNC_MAX_DEVICES_PER_POOL`); only an
-  owner's removal of a device still in the pool is exempt from the byte budget; junk chain entries
-  earn no write limit and are never parked; parked entries are capped at 64 per pool
-  (`507 pending_full`) and go with their segment.
-- Server: a removed device can no longer become the owner through recovery, an owner entry that
-  arrives before the device it names is kept and applied when that device lands, and a new device
-  cannot take a key any device of the pool has held. Feed segments count against their writer's
+- Server: a pool holds at most 32 devices by default (`KODSYNC_MAX_DEVICES_PER_POOL`); a member's
+  removal of a device still in the pool is exempt from the byte budget; junk chain entries earn no
+  write limit.
+- Server: a removed device can no longer be admitted through recovery, and a new device cannot take
+  a key any device of the pool has held. Feed segments count against their writer's
   budget; writes that apply no chain entry stop at three quarters of the pool limit, and only a
   removal of a device still in the pool is exempt.
 - Relayed inbound handshakes share one cap of four. A join checks the inviter's key before it
@@ -227,6 +229,9 @@ the release pipeline.
   verified and no longer re-applies entries itself, so the two can no longer drift.
 - Internal cleanup: recovery routes, offer routes and rendezvous sealing each share
   one code path, and the longest sync, load and chain methods are split.
+- Server: any active member may remove a device, itself included, replace the kit and delete any
+  file or feed. A legacy `owner` entry changes nothing, and no entry waits for a device the server
+  has not seen. (#37)
 
 ## 1.4.0 - 2026-12-23
 
