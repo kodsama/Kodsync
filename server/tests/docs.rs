@@ -174,7 +174,6 @@ const ERROR_CODES: &[&str] = &[
     "not_listening",
     "not_permitted",
     "offer_gone",
-    "pending_full",
     "pool_creation_closed",
     "pool_exists",
     "pool_mismatch",

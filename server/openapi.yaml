@@ -23,8 +23,9 @@ info:
     and checks only who may write it. A segment is written to the feed of the
     device that signed it, and carries the chain entries that change membership.
     The server reads those entries to learn who may write: an entry applies only
-    when its signer holds the authority its kind needs (the owner alone may make
-    an owner, a kit or a removal of another device).
+    when its signer holds the authority its kind needs. Every active member holds
+    the same authority: any member may remove a device, itself included, or
+    replace the kit. A pool has no owner; a legacy `owner` entry changes nothing.
 
     A session, a pool deletion or a pool registration spends a challenge from
     `POST /v1/challenges`. The signed message is the UTF-8 text
@@ -352,7 +353,7 @@ paths:
       summary: Register a feed pool from its genesis entry
       description: >
         The genesis entry is signed by the creator's device key and names the
-        recovery kit. The creator becomes the owner and an invited member; the
+        recovery kit. The creator becomes an invited member; the
         kit gets a reserved device row. `entries` are the chain entries after
         genesis, base64url, in seq order. They apply under the same rules as a
         segment's entries, and the registering device must be a member once they
@@ -473,7 +474,7 @@ paths:
         `clock/`. A file under `recover/` is at most 20 KB. A device's files under
         `feeds/`, `wraps/`, `offers/`, `clock/`, `recover/` and `blobs/` count against
         the budget of their writer, half the pool's byte limit, and past it answer `507
-        device_quota_exceeded`. The budget is per device id. The owner's removal of
+        device_quota_exceeded`. The budget is per device id. A member's removal of
         another device still in the pool is not refused for that budget. A write that
         applies no chain entry stops at three quarters of the pool's byte limit
         (`507 quota_exceeded`), and the rest is kept for chain entries.
@@ -495,9 +496,8 @@ paths:
       tags: [Files]
       summary: Remove a file or a folder
       description: >
-        A device removes its own feed. Another device's feed, and any other
-        path, is removed by the owner when the path is another device's feed,
-        and by any member otherwise. The kit device may delete only under `clock/`.
+        Any member removes any file or folder, another device's feed included:
+        deleting a pool removes every feed. The kit device may delete only under `clock/`.
       security: [{ session: [] }]
       responses:
         "204": { description: Removed. }
@@ -628,8 +628,7 @@ components:
         `file_exists` (409), `file_too_large` (413), `body_too_large` (413),
         `quota_exceeded` (507, the pool's byte limit, three quarters of it for writes
         that apply no chain entry), `device_quota_exceeded` (507, a device's half of it),
-        `offer_gone` (410), `pending_full` (507, the pool holds as many waiting chain
-        entries as it may),
+        `offer_gone` (410),
         `protocol_unsupported` (426), `protocol_retired` (426),
         `kit_exists` (409), `kit_not_found` (404), `rate_limited` (429, with
         `Retry-After`), `server_busy` (503, with `Retry-After`), `request_timeout`

@@ -76,7 +76,7 @@ Budgets. A file costs at least 1 KiB of the pool's byte limit (`KODSYNC_POOL_BYT
 Two more limits apply inside it:
 
 - A device id holds at most half the limit across its own files: its feed segments and its
-  files under `wraps/`, `offers/`, `clock/`, `recover/` and `blobs/`. The owner's removal of
+  files under `wraps/`, `offers/`, `clock/`, `recover/` and `blobs/`. A member's removal of
   another device still in the pool is not refused for this budget. A device removing itself
   pays like any other write, so a sybil cannot exempt itself.
 - A write that applies no chain entry stops at three quarters of the limit. The last quarter
@@ -89,12 +89,6 @@ holds, so a pool hands out at most that many budgets. A delete
 frees what its file was charged. A file written before the 1 KiB minimum was charged its
 length, so deleting it frees up to 1 KiB more than it counted, and the count stops at zero.
 Files written before the budgets were added count against no device.
-
-Waiting chain entries. A verified owner entry that names a device the server has not seen
-waits, and applies when that device's add arrives. Only such entries wait. Junk is never
-kept. A pool holds at most 64 waiting entries, and each is dropped with its segment, so
-deleting the segment, its folder or the pool clears them. Past the bound the write that
-would wait answers `507 pending_full`, and the owner deletes its own segment to make room.
 
 Upgrade note for migration 0019. Its `pool_keys` backfill holds only the keys devices had
 when the migration ran. A key a device rekeyed away before that is not recorded, so a new
@@ -415,16 +409,14 @@ counters live in memory on SQLite; on Postgres they are `rate_windows` rows keye
 an HMAC of the address, deleted a day after their window opened.
 
 Authority. A chain entry changes what the server lets write only when its signer
-holds the authority its kind needs. The owner alone makes an owner, a kit, or a
-removal of another device. A device may add a member, rekey its own keys, or
-remove itself. The recovery kit signs only recovery entries. An entry that fails
-this changes nothing, and the segment that carries it is still stored.
-An owner entry that names a device the server has not seen yet waits: the server keeps it
-with its segment and applies it once that device's add lands, so both orders end with the
-same owner. A device id the pool has held, removed ones included, cannot be added or
-recovered again, and neither can a public key a device of the pool has held, past keys
-included. A recovery complete moves ownership only when its device was admitted and the
-complete is newer than the owner entry already applied.
+holds the authority its kind needs. Every active member holds the same authority: any
+member may remove a device, itself included, replace the kit, or add a member. A
+device may rekey its own keys. The recovery kit signs only recovery entries. A pool
+has no owner, so a legacy `owner` entry changes nothing. An entry that fails this
+changes nothing, and the segment that carries it is still stored. A removal names a
+device the pool still holds; the kit's device is never removed by a chain entry.
+A device id the pool has held, removed ones included, cannot be added or recovered
+again, and neither can a public key a device of the pool has held, past keys included.
 
 Offer files. An `answer`, `reveal` or `welcome` file does not need the owner token.
 Every offer file is sealed and authenticated under keys derived from the QR secret,

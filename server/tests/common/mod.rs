@@ -37,6 +37,12 @@ pub use kodsync::sign::SignKey;
 
 pub const ADMIN_TOKEN: &str = "admin-token-0123456789-abcdefghij-xyz";
 
+/// Enables the admin routes, which answer to [ADMIN_TOKEN].
+pub fn with_admin_token(c: &mut Config) {
+    use sha2::Digest;
+    c.admin_token_hash = Some(sha2::Sha512::digest(ADMIN_TOKEN.as_bytes()).into());
+}
+
 pub fn b64u(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
@@ -487,25 +493,16 @@ impl Harness {
         self.send(Method::DELETE, uri, token, &[], None).await
     }
 
-    /// `{challenge, signature}` by `signer` for `purpose` on `target`.
-    pub async fn proof(&self, signer: &Dev, purpose: &str, pool_id: &str, target: &str) -> Value {
-        let challenge = self.challenge().await;
-        let app = self.app_of(pool_id);
-        let signature = sign_with(&signer.key, &app, purpose, &challenge, pool_id, target);
-        json!({ "challenge": challenge, "signature": signature })
-    }
-
     /// A DELETE of `uri` with `token` and `body`.
     pub async fn delete_with(&self, uri: &str, token: &str, body: Value) -> Reply {
         self.send(Method::DELETE, uri, Some(token), &[], Some(body))
             .await
     }
 
-    /// `signer`, holding `token`, deletes `pool_id`.
-    pub async fn delete_pool(&self, pool_id: &str, token: &str, signer: &Dev) -> Reply {
-        let proof = self.proof(signer, "delete-pool", pool_id, &signer.id).await;
-        let uri = format!("/v1/pools/{pool_id}");
-        self.send(Method::DELETE, &uri, Some(token), &[], Some(proof))
+    /// Deletes a pool row through the operator's admin route. The pool's id is
+    /// retired with it, and its kit package goes with it.
+    pub async fn admin_delete_pool(&self, pool_id: &str) -> Reply {
+        self.delete(&format!("/admin/v1/pools/{pool_id}"), Some(ADMIN_TOKEN))
             .await
     }
 

@@ -13,7 +13,7 @@ use common::*;
 use kodsync::chain::{KIT_ACTOR, Kind};
 use kodsync::protocol::CHAIN_ENTRY_MAX_BYTES;
 use kodsync::ratelimit::Clock;
-use kodsync::routes::files::{KIT_DEVICE, PENDING_ENTRIES_PER_POOL};
+use kodsync::routes::files::KIT_DEVICE;
 use kodsync::sign::SignKey;
 use serde_json::json;
 
@@ -614,13 +614,6 @@ async fn a_recovery_completes_only_once_the_wait_has_passed_on_the_store_clock()
         .await
         .expect(201);
     h.sign_in(&pool.id, &lost).await.expect(200);
-    // The recovered device is the owner now, as the chain says: only the
-    // owner deletes the pool, and the old owner no longer can.
-    let token = h.token(&pool.id, &lost).await;
-    h.delete_pool(&pool.id, &pool.token, &pool.owner)
-        .await
-        .expect_error(403, "not_permitted");
-    h.delete_pool(&pool.id, &token, &lost).await.expect(204);
 }
 
 #[tokio::test]
@@ -1404,9 +1397,9 @@ async fn a_device_marked_removed_in_the_store_loses_its_session_without_a_proof(
 }
 
 /// A removed device, still holding the words, starts and completes a recovery.
-/// It never becomes the owner, and the real owner can still delete the pool.
+/// The complete admits nothing: the removal is a proof it keeps.
 #[tokio::test]
-async fn a_removed_device_holding_the_words_never_becomes_owner() {
+async fn a_removed_device_holding_the_words_is_not_admitted() {
     let (h, now) = timed().await;
     let pool = h.create_pool("notes").await;
     let lost = Dev::new();
@@ -1450,19 +1443,16 @@ async fn a_removed_device_holding_the_words_never_becomes_owner() {
     h.sign_in(&pool.id, &lost)
         .await
         .expect_error(410, "device_removed");
-    h.delete_pool(&pool.id, &pool.token, &pool.owner)
-        .await
-        .expect(204);
 }
 
 /// A recovery names a device the pool already knows. The start is refused, so
-/// the complete admits nothing and moves no owner to that device.
+/// the complete admits nothing and the member keeps its session.
 #[tokio::test]
-async fn a_recovery_for_a_known_member_moves_no_ownership() {
+async fn a_recovery_for_a_known_member_admits_nothing() {
     let (h, now) = timed().await;
     let pool = h.create_pool("notes").await;
     let member = Dev::new();
-    let member_token = add_member(&h, &pool, 1, &member).await;
+    add_member(&h, &pool, 1, &member).await;
     let start = kit_entry(
         &pool,
         &pool.recovery,
@@ -1484,122 +1474,50 @@ async fn a_recovery_for_a_known_member_moves_no_ownership() {
     h.write_recovery(&pool, "member.complete", complete)
         .await
         .expect(201);
-    h.delete_pool(&pool.id, &member_token, &member)
-        .await
-        .expect_error(403, "not_permitted");
-    h.delete_pool(&pool.id, &pool.token, &pool.owner)
-        .await
-        .expect(204);
+    h.sign_in(&pool.id, &member).await.expect(200);
 }
 
-/// A complete older than the owner entry already applied admits its device
-/// but cannot move ownership back to it.
+/// A legacy owner entry that names a device the server has not seen applies
+/// nothing when that device lands: the creator keeps its rights.
 #[tokio::test]
-async fn a_replayed_older_recovery_complete_cannot_move_ownership_back() {
-    let (h, now) = timed().await;
+async fn a_legacy_owner_entry_before_the_add_applies_nothing() {
+    let h = Harness::new().await;
     let pool = h.create_pool("notes").await;
     let heir = Dev::new();
-    let heir_token = add_member(&h, &pool, 1, &heir).await;
-    let lost = Dev::new();
-    let start = kit_entry(
-        &pool,
-        &pool.recovery,
-        10,
-        Kind::RecoverStart,
-        &device_payload(&lost),
-    );
-    h.write_recovery(&pool, "lost.start", start)
-        .await
-        .expect(201);
     h.write_segment(
         &pool,
         &pool.token,
         &pool.owner,
-        2,
+        1,
         &[chain(
             &pool,
             &pool.owner,
-            20,
+            2,
             Kind::Owner,
             &remove_payload(&heir.id),
         )],
     )
     .await
     .expect(201);
-    at(&now, START_MS + WAIT_MS);
-    let replayed = kit_entry(
+    add_member(&h, &pool, 2, &heir).await;
+    h.write_segment(
         &pool,
-        &pool.recovery,
-        5,
-        Kind::RecoverComplete,
-        &remove_payload(&lost.id),
-    );
-    h.write_recovery(&pool, "lost.complete", replayed)
-        .await
-        .expect(201);
-    h.sign_in(&pool.id, &lost).await.expect(200);
-    let lost_token = h.token(&pool.id, &lost).await;
-    h.delete_pool(&pool.id, &lost_token, &lost)
-        .await
-        .expect_error(403, "not_permitted");
-    h.delete_pool(&pool.id, &heir_token, &heir)
-        .await
-        .expect(204);
-}
-
-/// An owner entry that names a device the server has not seen waits for that
-/// device's add, and applies then. Entries in either order end with the same
-/// owner.
-#[tokio::test]
-async fn an_owner_entry_before_the_add_applies_when_the_device_lands() {
-    let h = Harness::new().await;
-    let early = h.create_pool("early").await;
-    let heir_early = Dev::new();
-    h.write_segment(
-        &early,
-        &early.token,
-        &early.owner,
-        1,
+        &pool.token,
+        &pool.owner,
+        3,
         &[chain(
-            &early,
-            &early.owner,
-            2,
-            Kind::Owner,
-            &remove_payload(&heir_early.id),
+            &pool,
+            &pool.owner,
+            4,
+            Kind::Remove,
+            &remove_payload(&heir.id),
         )],
     )
     .await
     .expect(201);
-    let early_token = add_member(&h, &early, 2, &heir_early).await;
-
-    let late = h.create_pool("late").await;
-    let heir_late = Dev::new();
-    let late_token = add_member(&h, &late, 1, &heir_late).await;
-    h.write_segment(
-        &late,
-        &late.token,
-        &late.owner,
-        2,
-        &[chain(
-            &late,
-            &late.owner,
-            3,
-            Kind::Owner,
-            &remove_payload(&heir_late.id),
-        )],
-    )
-    .await
-    .expect(201);
-
-    for (pool, token, heir) in [
-        (&early, &early_token, &heir_early),
-        (&late, &late_token, &heir_late),
-    ] {
-        h.delete_pool(&pool.id, &pool.token, &pool.owner)
-            .await
-            .expect_error(403, "not_permitted");
-        h.delete_pool(&pool.id, token, heir).await.expect(204);
-    }
+    h.sign_in(&pool.id, &heir)
+        .await
+        .expect_error(410, "device_removed");
 }
 
 /// A device whose keys a removed device held cannot be admitted under them.
@@ -1683,38 +1601,14 @@ async fn a_junk_chain_entry_earns_no_chain_limit() {
     .expect_error(507, "quota_exceeded");
 }
 
-/// Chain entries that fail to verify are not kept, so no number of them fills
-/// the parked table or waits for a device.
+/// A legacy owner entry waits for nothing, so no number of them is refused for
+/// room: a segment carrying more than the old bound of waiting entries is stored.
 #[tokio::test]
-async fn a_junk_chain_entry_is_never_parked() {
-    let h = Harness::new().await;
-    let pool = h.create_pool("notes").await;
-    let junk: Vec<(u8, Vec<u8>)> = (0..PENDING_ENTRIES_PER_POOL + 1)
-        .map(|_| (SEG_CHAIN, b"junk".to_vec()))
-        .collect();
-    h.write_segment(&pool, &pool.token, &pool.owner, 1, &junk)
-        .await
-        .expect(201);
-    assert_eq!(parked(&h, &pool).await, 0);
-}
-
-async fn parked(h: &Harness, pool: &Pool) -> i64 {
-    h.sql_i64(
-        "SELECT COUNT(*) FROM pending_entries WHERE pool_id = $1",
-        &pool.id,
-    )
-    .await
-}
-
-/// An owner entry that names a device the server has not seen is kept until
-/// that device lands. Past the pool's bound the owner's next such entry is
-/// refused, so none is dropped silently.
-#[tokio::test]
-async fn a_full_parking_table_refuses_the_next_waiting_entry() {
+async fn a_pool_takes_any_number_of_legacy_owner_entries() {
     let h = Harness::new().await;
     let pool = h.create_pool("notes").await;
     let ghost = Dev::new();
-    let waiting: Vec<(u8, Vec<u8>)> = (0..PENDING_ENTRIES_PER_POOL as u64)
+    let entries: Vec<(u8, Vec<u8>)> = (0..65u64)
         .map(|i| {
             chain(
                 &pool,
@@ -1725,10 +1619,9 @@ async fn a_full_parking_table_refuses_the_next_waiting_entry() {
             )
         })
         .collect();
-    h.write_segment(&pool, &pool.token, &pool.owner, 1, &waiting)
+    h.write_segment(&pool, &pool.token, &pool.owner, 1, &entries)
         .await
         .expect(201);
-    assert_eq!(parked(&h, &pool).await, PENDING_ENTRIES_PER_POOL);
     h.write_segment(
         &pool,
         &pool.token,
@@ -1743,73 +1636,7 @@ async fn a_full_parking_table_refuses_the_next_waiting_entry() {
         )],
     )
     .await
-    .expect_error(507, "pending_full");
-    assert_eq!(parked(&h, &pool).await, PENDING_ENTRIES_PER_POOL);
-}
-
-/// Deleting a segment drops the entries parked under its path, so they never
-/// apply when the device they name lands.
-#[tokio::test]
-async fn deleting_a_segment_drops_its_parked_entries() {
-    let h = Harness::new().await;
-    let pool = h.create_pool("notes").await;
-    let heir = Dev::new();
-    h.write_segment(
-        &pool,
-        &pool.token,
-        &pool.owner,
-        1,
-        &[chain(
-            &pool,
-            &pool.owner,
-            2,
-            Kind::Owner,
-            &remove_payload(&heir.id),
-        )],
-    )
-    .await
     .expect(201);
-    assert_eq!(parked(&h, &pool).await, 1);
-    h.delete_file(
-        &pool.id,
-        &pool.token,
-        &format!("feeds/{}/1.seg", pool.owner.id),
-    )
-    .await
-    .expect(204);
-    assert_eq!(parked(&h, &pool).await, 0);
-    let heir_token = add_member(&h, &pool, 2, &heir).await;
-    h.delete_pool(&pool.id, &heir_token, &heir)
-        .await
-        .expect_error(403, "not_permitted");
-}
-
-/// Deleting a folder of feeds drops the entries parked under every segment in it.
-#[tokio::test]
-async fn deleting_a_feed_folder_drops_its_parked_entries() {
-    let h = Harness::new().await;
-    let pool = h.create_pool("notes").await;
-    let ghost = Dev::new();
-    h.write_segment(
-        &pool,
-        &pool.token,
-        &pool.owner,
-        1,
-        &[chain(
-            &pool,
-            &pool.owner,
-            2,
-            Kind::Owner,
-            &remove_payload(&ghost.id),
-        )],
-    )
-    .await
-    .expect(201);
-    assert_eq!(parked(&h, &pool).await, 1);
-    h.delete_file(&pool.id, &pool.token, &format!("feeds/{}", pool.owner.id))
-        .await
-        .expect(204);
-    assert_eq!(parked(&h, &pool).await, 0);
 }
 
 /// Members may add devices only up to the pool's cap. A device past it gets
@@ -1944,10 +1771,70 @@ async fn a_self_removal_at_the_budget_is_refused() {
     .expect_error(507, "device_quota_exceeded");
 }
 
-/// The owner's removal still passes when the pool is at its device cap and
-/// the owner's own budget is full.
+/// A member's removal of another device is not refused for the remover's own
+/// budget, as the creator's removal is not.
 #[tokio::test]
-async fn an_owner_removal_passes_when_the_pool_is_full() {
+async fn a_members_removal_of_another_passes_when_its_budget_is_full() {
+    let h = Harness::with_config(|c| c.pool_bytes = 256 * 1024).await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let carol = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    add_member(&h, &pool, 2, &carol).await;
+    let mut seq = 0;
+    loop {
+        let reply = h.write_segment(&pool, &bob_token, &bob, seq, &[]).await;
+        if reply.status.as_u16() != 201 {
+            reply.expect_error(507, "device_quota_exceeded");
+            break;
+        }
+        seq += 1;
+    }
+    h.write_segment(
+        &pool,
+        &bob_token,
+        &bob,
+        seq,
+        &[chain(
+            &pool,
+            &bob,
+            1000 + seq,
+            Kind::Remove,
+            &remove_payload(&carol.id),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &carol)
+        .await
+        .expect_error(410, "device_removed");
+}
+
+/// Any member may remove another member's feed: a pool's delete removes every
+/// device's feed, and a member runs it.
+#[tokio::test]
+async fn a_member_removes_another_members_feed() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let carol = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    let carol_token = add_member(&h, &pool, 2, &carol).await;
+    h.write_segment(&pool, &carol_token, &carol, 0, &[])
+        .await
+        .expect(201);
+    h.delete_file(&pool.id, &bob_token, &format!("feeds/{}/0.seg", carol.id))
+        .await
+        .expect(204);
+    h.get_file(&pool.id, &pool.token, &format!("feeds/{}/0.seg", carol.id))
+        .await
+        .expect_error(404, "not_found");
+}
+
+/// The creator's removal still passes when the pool is at its device cap and
+/// the creator's own budget is full.
+#[tokio::test]
+async fn a_creators_removal_passes_when_the_pool_is_full() {
     let h = Harness::with_config(|c| {
         c.pool_bytes = 256 * 1024;
         c.max_devices_per_pool = 3;

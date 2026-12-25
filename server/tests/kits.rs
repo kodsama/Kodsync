@@ -74,11 +74,9 @@ async fn a_kit_id_is_32_bytes_in_canonical_base64url() {
 
 #[tokio::test]
 async fn deleting_the_pool_takes_its_kit_package() {
-    let h = Harness::new().await;
+    let h = Harness::with_config(with_admin_token).await;
     let pool = h.create_pool("notes").await;
-    h.delete_pool(&pool.id, &pool.token, &pool.owner)
-        .await
-        .expect(204);
+    h.admin_delete_pool(&pool.id).await.expect(204);
     h.get(&fetch_uri(&kit_id_for(&pool.recovery.public())), None)
         .await
         .expect_error(404, "kit_not_found");

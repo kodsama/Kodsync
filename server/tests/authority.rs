@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Who may change a pool's server state through its chain entries. A member
-//! that is not the owner cannot take ownership, swap the kit or remove another
-//! member, and a kit cannot join a device or change the owner. Entries that
-//! fail these rules change nothing, and the segment carrying them is still
-//! stored.
+//! Who may change a pool's server state through its chain entries. Every active
+//! member is equal: any member may remove a device, itself included, or replace
+//! the kit. The kit signs only recovery entries, a removal names a device the
+//! pool holds, and a legacy owner entry changes nothing. Entries that fail these
+//! rules change nothing, and the segment carrying them is still stored.
 
 mod common;
 
 use common::*;
 use kodsync::auth::challenge_message;
 use kodsync::chain::{KIT_ACTOR, Kind};
+use kodsync::routes::files::KIT_DEVICE;
 use serde_json::json;
 
 /// A chain entry of `kind` signed by `actor`, as a segment carries it.
@@ -66,66 +67,116 @@ async fn pool_with_members(h: &Harness) -> (Pool, Dev, String, Dev) {
     (pool, bob, bob_token, carol)
 }
 
+/// A legacy owner entry changes nothing: the creator keeps the rights it had,
+/// and the device it names gains none.
 #[tokio::test]
-async fn a_member_cannot_make_itself_owner() {
+async fn a_legacy_owner_entry_applies_nothing() {
     let h = Harness::new().await;
-    let (pool, bob, bob_token, _carol) = pool_with_members(&h).await;
-    // The owner's own feed, which only the owner may delete while it owns the pool.
-    h.write_segment(&pool, &pool.token, &pool.owner, 0, &[])
-        .await
-        .expect(201);
-    let forged = h
-        .write_segment(
+    let (pool, bob, _bob_token, carol) = pool_with_members(&h).await;
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[chain(
             &pool,
-            &bob_token,
-            &bob,
-            0,
-            &[chain(&pool, &bob, 3, Kind::Owner, &remove_payload(&bob.id))],
-        )
-        .await;
-    forged.expect(201);
-    let delete = h
-        .delete_file(
-            &pool.id,
-            &bob_token,
-            &format!("feeds/{}/0.seg", pool.owner.id),
-        )
-        .await;
-    delete.expect_error(403, "not_permitted");
+            &pool.owner,
+            3,
+            Kind::Owner,
+            &remove_payload(&bob.id),
+        )],
+    )
+    .await
+    .expect(201);
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        3,
+        &[chain(
+            &pool,
+            &pool.owner,
+            4,
+            Kind::Remove,
+            &remove_payload(&carol.id),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &carol)
+        .await
+        .expect_error(410, "device_removed");
 }
 
 #[tokio::test]
-async fn a_member_cannot_swap_the_kit_key() {
+async fn a_member_replaces_the_kit() {
     let h = Harness::new().await;
     let (pool, bob, bob_token, _carol) = pool_with_members(&h).await;
-    let attacker = signing_key();
-    let kit_box = box_pub();
-    let forged = h
-        .write_segment(
+    let new_kit = signing_key();
+    h.write_segment(
+        &pool,
+        &bob_token,
+        &bob,
+        0,
+        &[chain(
             &pool,
-            &bob_token,
             &bob,
-            0,
-            &[chain(
-                &pool,
-                &bob,
-                3,
-                Kind::Kit,
-                &kit_payload(&attacker, &kit_id_for(&attacker.public()), &kit_box),
-            )],
-        )
-        .await;
-    forged.expect(201);
+            3,
+            Kind::Kit,
+            &kit_payload(&new_kit, &kit_id_for(&new_kit.public()), &box_pub()),
+        )],
+    )
+    .await
+    .expect(201);
+    kit_session_with(&h, &pool, &new_kit).await.expect(200);
     kit_session_with(&h, &pool, &pool.recovery)
-        .await
-        .expect(200);
-    kit_session_with(&h, &pool, &attacker)
         .await
         .expect_error(401, "signature_invalid");
 }
 
+/// A removed member's kit entry applies nothing, even when a live member's
+/// segment carries it.
 #[tokio::test]
-async fn a_member_cannot_remove_another_member() {
+async fn a_removed_member_replaces_no_kit() {
+    let h = Harness::new().await;
+    let (pool, bob, _bob_token, carol) = pool_with_members(&h).await;
+    let carol_token = h.token(&pool.id, &carol).await;
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[chain(
+            &pool,
+            &pool.owner,
+            3,
+            Kind::Remove,
+            &remove_payload(&bob.id),
+        )],
+    )
+    .await
+    .expect(201);
+    let attacker = signing_key();
+    let forged = chain(
+        &pool,
+        &bob,
+        4,
+        Kind::Kit,
+        &kit_payload(&attacker, &kit_id_for(&attacker.public()), &box_pub()),
+    );
+    h.write_segment(&pool, &carol_token, &carol, 0, &[forged])
+        .await
+        .expect(201);
+    kit_session_with(&h, &pool, &attacker)
+        .await
+        .expect_error(401, "signature_invalid");
+    kit_session_with(&h, &pool, &pool.recovery)
+        .await
+        .expect(200);
+}
+
+#[tokio::test]
+async fn a_member_removes_another_member() {
     let h = Harness::new().await;
     let (pool, bob, bob_token, carol) = pool_with_members(&h).await;
     h.write_segment(
@@ -143,13 +194,81 @@ async fn a_member_cannot_remove_another_member() {
     )
     .await
     .expect(201);
-    h.sign_in(&pool.id, &carol).await.expect(200);
+    h.sign_in(&pool.id, &carol)
+        .await
+        .expect_error(410, "device_removed");
+}
+
+/// No chain entry removes the kit's device: the kit signs in for recovery, and
+/// a member cannot take that away.
+#[tokio::test]
+async fn no_chain_entry_removes_the_kit_device() {
+    let h = Harness::new().await;
+    let (pool, _bob, _bob_token, _carol) = pool_with_members(&h).await;
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[chain(
+            &pool,
+            &pool.owner,
+            3,
+            Kind::Remove,
+            &remove_payload(KIT_DEVICE),
+        )],
+    )
+    .await
+    .expect(201);
+    kit_session_with(&h, &pool, &pool.recovery)
+        .await
+        .expect(200);
+}
+
+/// A removal names a device the pool holds. One that names a device the pool
+/// never held writes no removal, so the id can still join.
+#[tokio::test]
+async fn a_removal_of_an_unknown_device_burns_no_id() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("app").await;
+    let ghost = Dev::new();
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        1,
+        &[chain(
+            &pool,
+            &pool.owner,
+            1,
+            Kind::Remove,
+            &remove_payload(&ghost.id),
+        )],
+    )
+    .await
+    .expect(201);
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[chain(
+            &pool,
+            &pool.owner,
+            2,
+            Kind::Add,
+            &device_payload(&ghost),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &ghost).await.expect(200);
 }
 
 #[tokio::test]
-async fn a_kit_signed_add_or_owner_in_a_recovery_file_is_ignored() {
+async fn a_kit_signed_add_or_remove_in_a_recovery_file_is_ignored() {
     let h = Harness::new().await;
-    let (pool, bob, bob_token, _carol) = pool_with_members(&h).await;
+    let (pool, bob, _bob_token, _carol) = pool_with_members(&h).await;
     let stranger = Dev::new();
     let kit_add = entry(
         &pool.app,
@@ -168,53 +287,32 @@ async fn a_kit_signed_add_or_owner_in_a_recovery_file_is_ignored() {
         .await
         .expect_error(401, "signature_invalid");
 
-    let kit_owner = entry(
+    let kit_remove = entry(
         &pool.app,
         &pool.id,
         2,
         &[0; 64],
-        Kind::Owner,
+        Kind::Remove,
         KIT_ACTOR,
         &remove_payload(&bob.id),
         &pool.recovery,
     );
-    h.write_recovery(&pool, "takeover.complete", kit_owner)
+    h.write_recovery(&pool, "removal.complete", kit_remove)
         .await
         .expect(201);
-    h.write_segment(&pool, &pool.token, &pool.owner, 0, &[])
-        .await
-        .expect(201);
-    h.delete_file(
-        &pool.id,
-        &bob_token,
-        &format!("feeds/{}/0.seg", pool.owner.id),
-    )
-    .await
-    .expect_error(403, "not_permitted");
+    h.sign_in(&pool.id, &bob).await.expect(200);
 }
 
 #[tokio::test]
-async fn the_owners_entries_still_apply() {
+async fn the_creators_kit_and_removals_still_apply() {
     let h = Harness::new().await;
-    let (pool, bob, bob_token, carol) = pool_with_members(&h).await;
-    h.write_segment(&pool, &pool.token, &pool.owner, 10, &[])
-        .await
-        .expect(201);
-    // Bob cannot delete the owner's feed before the owner hands it over.
-    h.delete_file(
-        &pool.id,
-        &bob_token,
-        &format!("feeds/{}/10.seg", pool.owner.id),
-    )
-    .await
-    .expect_error(403, "not_permitted");
-
+    let (pool, _bob, _bob_token, carol) = pool_with_members(&h).await;
     let new_kit = signing_key();
     h.write_segment(
         &pool,
         &pool.token,
         &pool.owner,
-        11,
+        10,
         &[chain(
             &pool,
             &pool.owner,
@@ -234,7 +332,7 @@ async fn the_owners_entries_still_apply() {
         &pool,
         &pool.token,
         &pool.owner,
-        12,
+        11,
         &[chain(
             &pool,
             &pool.owner,
@@ -248,29 +346,6 @@ async fn the_owners_entries_still_apply() {
     h.sign_in(&pool.id, &carol)
         .await
         .expect_error(410, "device_removed");
-
-    h.write_segment(
-        &pool,
-        &pool.token,
-        &pool.owner,
-        13,
-        &[chain(
-            &pool,
-            &pool.owner,
-            5,
-            Kind::Owner,
-            &remove_payload(&bob.id),
-        )],
-    )
-    .await
-    .expect(201);
-    h.delete_file(
-        &pool.id,
-        &bob_token,
-        &format!("feeds/{}/10.seg", pool.owner.id),
-    )
-    .await
-    .expect(204);
 }
 
 #[tokio::test]
@@ -479,38 +554,7 @@ async fn an_older_kit_entry_replayed_later_does_not_bring_its_kit_back() {
 }
 
 #[tokio::test]
-async fn an_older_owner_entry_replayed_later_does_not_move_ownership_back() {
-    let h = Harness::new().await;
-    let (pool, bob, bob_token, _carol) = pool_with_members(&h).await;
-    let to_bob = chain(&pool, &pool.owner, 3, Kind::Owner, &remove_payload(&bob.id));
-    h.write_segment(
-        &pool,
-        &pool.token,
-        &pool.owner,
-        2,
-        std::slice::from_ref(&to_bob),
-    )
-    .await
-    .expect(201);
-    let back = chain(&pool, &bob, 4, Kind::Owner, &remove_payload(&pool.owner.id));
-    h.write_segment(&pool, &bob_token, &bob, 0, &[back])
-        .await
-        .expect(201);
-    // The owner's first transfer, carried again: it must not hand the pool to Bob.
-    h.write_segment(&pool, &pool.token, &pool.owner, 3, &[to_bob])
-        .await
-        .expect(201);
-    h.delete_file(
-        &pool.id,
-        &bob_token,
-        &format!("feeds/{}/2.seg", pool.owner.id),
-    )
-    .await
-    .expect_error(403, "not_permitted");
-}
-
-#[tokio::test]
-async fn the_owner_cannot_remove_itself_while_members_remain() {
+async fn the_creator_may_remove_itself_while_members_remain() {
     let h = Harness::new().await;
     let (pool, _bob, _bob_token, _carol) = pool_with_members(&h).await;
     h.write_segment(
@@ -528,7 +572,9 @@ async fn the_owner_cannot_remove_itself_while_members_remain() {
     )
     .await
     .expect(201);
-    h.sign_in(&pool.id, &pool.owner).await.expect(200);
+    h.sign_in(&pool.id, &pool.owner)
+        .await
+        .expect_error(410, "device_removed");
 }
 
 #[tokio::test]
@@ -566,30 +612,15 @@ async fn a_removed_device_is_not_let_back_in_by_its_old_add_entry() {
         .expect_error(401, "signature_invalid");
 }
 
+/// Deleting a pool removes every feed, so any member may remove the whole
+/// `feeds` folder.
 #[tokio::test]
-async fn a_member_cannot_delete_every_feed_at_once() {
+async fn a_member_deletes_every_feed_at_once() {
     let h = Harness::new().await;
     let (pool, _bob, bob_token, _carol) = pool_with_members(&h).await;
     h.delete_file(&pool.id, &bob_token, "feeds")
         .await
-        .expect_error(403, "not_permitted");
-    h.delete_file(&pool.id, &pool.token, "feeds")
-        .await
         .expect(204);
-}
-
-/// Only the owner deletes a pool. A member with a live session and its own
-/// proof is refused, and the pool and its files survive.
-#[tokio::test]
-async fn a_member_cannot_delete_the_pool() {
-    let h = Harness::new().await;
-    let (pool, bob, bob_token, _carol) = pool_with_members(&h).await;
-    h.delete_pool(&pool.id, &bob_token, &bob)
-        .await
-        .expect_error(403, "not_permitted");
-    h.list_files(&pool.id, &pool.token, "feeds")
-        .await
-        .expect(200);
 }
 
 #[tokio::test]
