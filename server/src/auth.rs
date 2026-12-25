@@ -7,7 +7,7 @@ use axum::http::Method;
 use axum::http::header::{self, AUTHORIZATION};
 use axum::http::request::Parts;
 use sha2::{Digest, Sha512};
-use sqlx::{AnyConnection, AnyPool};
+use sqlx::AnyConnection;
 
 use crate::chain::{self, push_lp};
 use crate::error::ApiError;
@@ -41,9 +41,6 @@ pub async fn new_challenge(
         .await?;
     Ok((challenge, expires_at))
 }
-
-/// A device key whose signature verified outside the write transaction.
-pub struct VerifiedKey(Vec<u8>);
 
 /// Single use: the row is deleted by the read that finds it, so a replay burns
 /// the challenge.
@@ -99,8 +96,8 @@ pub fn sign_in_origin(public_origin: Option<&str>, headers: &HeaderMap) -> Strin
     )
 }
 
-/// `purpose` is `session`, `delete-pool` or `create-pool`. The signature must
-/// verify for `origin` exactly.
+/// `purpose` is `session` or `create-pool`. The signature must verify for
+/// `origin` exactly.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_signature(
     purpose: &str,
@@ -159,13 +156,6 @@ pub async fn issue_session(
     Ok(serde_json::json!({ "token": token, "expiresAt": expires_at }))
 }
 
-/// A fresh signature for a call a token alone may not make.
-#[derive(serde::Deserialize)]
-pub struct Proof {
-    pub challenge: String,
-    pub signature: String,
-}
-
 /// Session, device and pool columns read for a bearer token.
 type SessionRow = (String, String, String, i64, i64, i64);
 
@@ -210,61 +200,6 @@ impl Auth {
             status.as_deref().unwrap_or("gone"),
         )
         .await
-    }
-
-    /// Deleting a pool or removing a device also needs a signature over a
-    /// fresh challenge, `purpose` and `target`, by this device's key. A leaked
-    /// token alone then cannot destroy anything. The signature is checked
-    /// before the write transaction; [`Auth::confirm`] consumes the challenge
-    /// and rereads the key inside it.
-    pub async fn check_confirm(
-        &self,
-        db: &AnyPool,
-        purpose: &str,
-        target: &str,
-        origin: &str,
-        proof: &Proof,
-    ) -> Result<VerifiedKey, ApiError> {
-        let (sign_pub, app): (Vec<u8>, String) = sqlx::query_as(
-            "SELECT d.sign_pub, p.app FROM devices d JOIN pools p ON p.id = d.pool_id \
-             WHERE d.pool_id = $1 AND d.id = $2",
-        )
-        .bind(&self.pool_id)
-        .bind(&self.device_id)
-        .fetch_one(db)
-        .await?;
-        verify_signature(
-            purpose,
-            &app,
-            &proof.challenge,
-            &self.pool_id,
-            target,
-            origin,
-            &sign_pub,
-            &proof.signature,
-        )?;
-        Ok(VerifiedKey(sign_pub))
-    }
-
-    /// Consumes the proof's challenge and checks the key is still the one
-    /// [`Auth::check_confirm`] verified.
-    pub async fn confirm(
-        &self,
-        conn: &mut AnyConnection,
-        proof: &Proof,
-        verified: VerifiedKey,
-    ) -> Result<(), ApiError> {
-        consume_challenge(conn, &proof.challenge, crate::now()).await?;
-        sqlx::query_scalar::<_, i64>(
-            "SELECT 1 FROM devices WHERE pool_id = $1 AND id = $2 AND sign_pub = $3",
-        )
-        .bind(&self.pool_id)
-        .bind(&self.device_id)
-        .bind(&verified.0)
-        .fetch_optional(conn)
-        .await?
-        .ok_or_else(ApiError::signature_invalid)?;
-        Ok(())
     }
 
     /// The token must belong to the pool in the path.

@@ -1,19 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! A pool's row, its device rows and its deletion. Membership, keys and files
-//! are the feed's, see `routes::files`; the server keeps only what those need.
+//! A pool's row and its device rows. Membership, keys and files are the feed's,
+//! see `routes::files`; the server keeps only what those need.
 
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 use sqlx::AnyConnection;
 use sqlx::FromRow;
 
-use crate::auth::{Auth, Proof};
-use crate::chain;
-use crate::db::{Scope, begin_write};
 use crate::error::ApiError;
-use crate::json::Body;
-use crate::state::AppState;
 use crate::wire::Device;
 
 #[derive(FromRow)]
@@ -118,31 +111,4 @@ pub async fn put_device(
     .execute(conn)
     .await?;
     Ok(())
-}
-
-pub async fn delete(
-    State(state): State<AppState>,
-    auth: Auth,
-    Path(pool_id): Path<String>,
-    headers: HeaderMap,
-    Body(proof): Body<Proof>,
-) -> Result<StatusCode, ApiError> {
-    auth.for_pool(&pool_id)?;
-    let origin = crate::auth::sign_in_origin(state.config.public_origin.as_deref(), &headers);
-    let verified = auth
-        .check_confirm(&state.db, "delete-pool", &auth.device_id, &origin, &proof)
-        .await?;
-    let mut tx = begin_write(&state, Scope::Pool(&pool_id)).await?;
-    auth.recheck(&mut tx).await?;
-    auth.confirm(&mut tx, &proof, verified).await?;
-    let pool = fetch_pool(&mut tx, &pool_id).await?;
-    if auth.device_id != pool.owner_id {
-        return Err(chain::not_permitted());
-    }
-    sqlx::query("DELETE FROM pools WHERE id = $1")
-        .bind(&pool_id)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
 }

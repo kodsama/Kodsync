@@ -27,11 +27,11 @@ info:
     the same authority: any member may remove a device, itself included, or
     replace the kit. A pool has no owner; a legacy `owner` entry changes nothing.
 
-    A session, a pool deletion or a pool registration spends a challenge from
+    A session or a pool registration spends a challenge from
     `POST /v1/challenges`. The signed message is the UTF-8 text
     `kodsync/2/<purpose>\n`, then the app as a 2-byte big-endian length and its
     UTF-8 bytes, then the UTF-8 text `<challenge>\n<poolId>\n<deviceId>\n<origin>`.
-    Purpose is `session`, `delete-pool` or `create-pool`. `origin` is
+    Purpose is `session` or `create-pool`. `origin` is
     `https://host[:port]` of the server the device dialed; the server takes only
     its configured `KODSYNC_PUBLIC_ORIGIN`, or on a loopback development server the
     https origin of the request's Host.
@@ -387,30 +387,6 @@ paths:
         "429": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
 
-  /v1/pools/{poolId}:
-    parameters:
-      - $ref: "#/components/parameters/PoolId"
-    delete:
-      tags: [Pools]
-      summary: Delete the pool's server copy
-      description: >
-        Owner only. The body is a fresh challenge and a signature by the owner's
-        device key over `delete-pool`. Deleting the pool frees its id for no
-        one: the id is retired.
-      security: [{ session: [] }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/Proof" }
-      responses:
-        "204": { description: The pool is gone. }
-        "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
-        "404": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }
-
   /v1/pools/{poolId}/files:
     parameters:
       - $ref: "#/components/parameters/PoolId"
@@ -711,13 +687,6 @@ components:
         SignedData instead (RFC 5652, RFC 9882), with the signed body as
         eContent, the signer named by the SHA-512 of the public key cut to 32
         bytes, and the message digest, content type and signature checked.
-
-    Proof:
-      type: object
-      required: [challenge, signature]
-      properties:
-        challenge: { $ref: "#/components/schemas/B64u" }
-        signature: { $ref: "#/components/schemas/Signature" }
 
     DeviceIn:
       type: object

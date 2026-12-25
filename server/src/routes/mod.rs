@@ -182,7 +182,6 @@ fn api_routes(peers: bool) -> Router<AppState> {
             get(files::get).put(files::put).delete(files::delete),
         )
         .route("/v1/sessions", post(sessions::create_session))
-        .route("/v1/pools/{poolId}", delete(pools::delete))
         .route("/v1/kits/{kitId}", get(kits::get))
         .route("/v1/offers/{offerId}", delete(mailbox::delete))
         .route(
