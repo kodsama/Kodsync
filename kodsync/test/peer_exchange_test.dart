@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:kodsync/directory.dart';
@@ -18,8 +19,15 @@ import 'tls/support/tls_support.dart';
 import 'support/memory_feed_archive.dart';
 
 import 'package:kodsync/src/client.dart' show KodsyncPeerSteps;
+import 'package:kodsync/src/chain.dart';
+import 'package:kodsync/src/codec.dart' show unb64u;
+import 'package:kodsync/src/crypto.dart' show sha512;
+import 'package:kodsync/src/feed.dart';
+import 'package:kodsync/src/feed_writer.dart';
+import 'package:kodsync/src/pool_scope.dart';
 
 import 'support/admit.dart';
+import 'support/member_key.dart';
 import 'support/pool_layout.dart';
 
 /// A folder store that refuses every call once [locked] is set.
@@ -498,6 +506,101 @@ void main() {
       final (_, rc) = await _handshake(c, b);
       expect(rc, isA<TlsIntegrityFailure>());
       expect((rc as TlsIntegrityFailure).message, contains('not pinned'));
+    });
+  });
+
+  group('a fork settled over a peer exchange', () {
+    test('keeps the stored sibling of a member that acknowledged it before it '
+        'signed its own entry at that seq', () async {
+      final folder = MemoryFolderStore();
+      final archiveA = MemoryFeedArchive();
+      final secretsA = MemorySecretStore();
+      final secretsB = MemorySecretStore();
+      final a = _device(
+        'AAAAAAAAAAAAAAAAAAAAAA',
+        1,
+        secrets: secretsA,
+        archive: archiveA,
+      );
+      await a.open();
+      await a.createPool(routes: [PoolRoute.folder(folderDescriptor(folder))]);
+      final b = _device(
+        'BAAAAAAAAAAAAAAAAAAAAA',
+        2,
+        secrets: secretsB,
+        archive: MemoryFeedArchive(),
+        join: folder,
+      );
+      await b.open();
+      final c = _device(
+        'CAAAAAAAAAAAAAAAAAAAAA',
+        3,
+        archive: MemoryFeedArchive(),
+        join: folder,
+      );
+      await c.open();
+      final adA = MemoryAdapter();
+      final adB = MemoryAdapter();
+      await _join(a, adA, b, adB);
+      await _join(a, adA, c, MemoryAdapter());
+      await b.sync(adB);
+
+      // B removes C at seq n. A adopts it and acknowledges it, and B stores
+      // that acknowledgement. C never syncs again, so it votes for nothing.
+      Future<Map<String, Object?>> chainOfB() async =>
+          (await storedPoolJson(secretsB))['chain']! as Map<String, Object?>;
+      final n = ((await chainOfB())['hashes']! as List).length;
+      await b.removeDevice(c.device.id);
+      await a.sync(adA);
+      await b.sync(adB);
+      final stored = await chainOfB();
+      final storedAtN = (stored['hashes']! as List)[n];
+      expect(
+        (stored['confirmed']! as Map)[a.device.id],
+        greaterThanOrEqualTo(n),
+      );
+
+      // A then signs its own removal of B at seq n, after the fact, and names
+      // that entry as its head. Only a peer exchange carries it to B.
+      final poolId = a.pool!.poolId;
+      final signer = await storedSignKey(secretsA, folderTestApp);
+      final backdated = await buildChainEntry(
+        app: folderTestApp,
+        poolId: poolId,
+        seq: n,
+        prev: unb64u((stored['hashes']! as List)[n - 1]! as String),
+        kind: ChainKind.remove,
+        actor: a.device.id,
+        payload: ChainPayload.remove(deviceId: b.device.id),
+        signer: signer,
+        random: Random(7),
+      );
+      await FeedWriter(
+        app: folderTestApp,
+        poolId: poolId,
+        deviceId: a.device.id,
+        archive: scopeToPool(
+          FolderMode(store: MemoryFolderStore(), archive: archiveA),
+          poolId,
+        ).archive,
+        folder: MemoryFolderStore(),
+        signer: signer,
+        random: Random(8),
+        marker: PublishMarker(MemorySecretStore(), 'publish'),
+      ).append([
+        FeedEntry(FeedKind.chain, backdated),
+        FeedEntry(
+          FeedKind.seen,
+          encodeSeenVector(ChainHead(n, await sha512(backdated)), const {}),
+        ),
+      ]);
+
+      // The votes split, and the order rules alone would pick A's entry, which
+      // removes B. A confirmed B's entry first, so A's entry is withdrawn.
+      final (_, rb) = await _exchange(a, adA, b, adB);
+      expect(rb, isA<PeerSyncReport>());
+      expect(b.pool, isNotNull);
+      expect(((await chainOfB())['hashes']! as List)[n], storedAtN);
     });
   });
 }
