@@ -122,8 +122,7 @@ class MemberRecord {
     }
     return MemberRecord(
       name: _str(j, 'name'),
-      // Records written before 1.3.0 name no platform.
-      platform: j['platform'] is String ? j['platform']! as String : '',
+      platform: _str(j, 'platform'),
       client: _str(j, 'client'),
       library: _str(j, 'library'),
       protocolMin: p[0] as int,

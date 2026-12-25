@@ -162,24 +162,9 @@ class _Pool {
   /// A pool whose members sync with each other directly.
   bool get peer => routes.any((r) => r is PeersPoolRoute);
 
-  /// How this device reaches the pool's first shared folder, or null.
-  Map<String, Object?>? get folderDescriptor => [
-    for (final r in routes)
-      if (r is FolderPoolRoute) r.descriptor,
-  ].firstOrNull;
-
   /// This device's own way to some of [routes], such as its own login to a
   /// shared folder. Kept on this device alone.
   Map<PoolRoute, PoolRoute> standIns = const {};
-
-  /// A pool a 1.1 device made in a shared folder: its archive stays the one
-  /// the app gave with that folder, so nothing it verified is read again.
-  bool folderArchive = false;
-
-  /// The archive, and the replica in the device folder, are kept apart by pool
-  /// (`pool_scope.dart`). False only for a pool a 1.0 device made or joined,
-  /// whose files sit unscoped and stay where they are.
-  bool scoped = true;
 
   /// Refusals from the last folder read this session. Not persisted: a fresh
   /// session reports none until its first read.
@@ -278,11 +263,8 @@ class Kodsync {
   /// of shared folders this device reaches before it is in any pool, such as
   /// the app's iCloud container: a new device writes its offer into each, so
   /// a member of a pool kept there finds it with no network path between the
-  /// two. [legacyFolder] is the descriptor of the shared folder of a pool
-  /// stored by 1.0.0, which kept none; it is stored with the pool on the
-  /// first start, so later starts need it no more. [open] throws
-  /// [FolderRequiredException] when the stored pool needs storage this
-  /// instance was not given.
+  /// two. [open] throws [FolderRequiredException] when the stored pool needs
+  /// storage this instance was not given.
   ///
   /// [directJoin] false keeps a new device from listening for its offer on
   /// its network addresses: an app whose pools have no peers route opens no
@@ -308,7 +290,6 @@ class Kodsync {
     this._deviceFolder,
     this._openFolder,
     this._joinFolders = const [],
-    this._legacyFolder,
     this._directJoin = true,
     this._localDiscovery,
     DateTime Function()? clock,
@@ -348,7 +329,6 @@ class Kodsync {
   final FolderMode? _deviceFolder;
   final OpenFolder? _openFolder;
   final List<Map<String, Object?>> _joinFolders;
-  final Map<String, Object?>? _legacyFolder;
   final bool _directJoin;
   final LocalDiscovery? _localDiscovery;
   final Future<List<String>> Function()? _peerHosts;
@@ -504,27 +484,23 @@ class Kodsync {
     final poolBytes = await _readPoolBody();
     if (poolBytes == null) return;
     final j = _unjson(poolBytes);
-    final listed = j['routes'] as List<Object?>?;
-    final routes = _storedRoutes(j);
-    if (routes == null) {
-      // A 1.0 or 1.1 hosted pool: 1.2 keeps no records on a server, so the
-      // pool is not carried over. The app makes a new one.
-      await _forgetNow();
-      return;
+    // A record with no routes list is refused by the read below. One that
+    // keeps a shared archive for its folder is a form this build never
+    // writes, and its archive would not be where the pool reads it.
+    if (j.containsKey('folderArchive')) {
+      throw const UnreadableStateException('pool');
     }
+    final routes = [
+      for (final r in j['routes']! as List<Object?>) PoolRoute.fromJson(r),
+    ];
     final standIns = {
       for (final e in (j['standIns'] as List<Object?>?) ?? const [])
         PoolRoute.fromJson((e! as Map<String, Object?>)['route']):
             PoolRoute.fromJson((e as Map<String, Object?>)['by']),
     };
-    final folderArchive =
-        j['folderArchive'] == true ||
-        (listed == null && j['mode'] == 'folder' && j['peer'] != true);
     _folder = await _poolFolder(
       j['poolId']! as String,
       routes,
-      scoped: j['scoped'] == true,
-      folderArchive: folderArchive,
       standIns: standIns,
     );
     final keys = PoolKeys(
@@ -546,22 +522,18 @@ class Kodsync {
             Uri.parse(j['server']! as String),
             j['protocol']! as int,
             await keys.keyword(),
-            j['chain'] is Map<String, Object?>
-                ? ChainState.fromJson(
-                    app: config.appId,
-                    poolId: keys.poolId,
-                    json: j['chain']! as Map<String, Object?>,
-                  )
-                : ChainState.empty(app: config.appId, poolId: keys.poolId),
+            ChainState.fromJson(
+              app: config.appId,
+              poolId: keys.poolId,
+              json: j['chain']! as Map<String, Object?>,
+            ),
           )
           ..routes = routes
           ..standIns = standIns
-          ..folderArchive = folderArchive
-          ..scoped = j['scoped'] == true
           ..wipePending = j['wipePending'] == true
           ..lastFullSyncMs = j['lastFullSyncMs'] as int?
           ..lastFullCheckMs = j['lastFullCheckMs'] as int?
-          ..folderSnapshotSeq = (j['folderSnapshotSeq'] as int?) ?? 0;
+          ..folderSnapshotSeq = j['folderSnapshotSeq']! as int;
     for (final e
         in ((j['peerEndpoints'] as Map<String, Object?>?) ?? const {})
             .entries) {
@@ -573,8 +545,7 @@ class Kodsync {
       ((j['departed'] as List<Object?>?) ?? const []).cast<String>(),
     );
     _members = {
-      for (final e
-          in ((j['members'] as Map<String, Object?>?) ?? const {}).entries)
+      for (final e in (j['members']! as Map<String, Object?>).entries)
         e.key: MemberRecord.fromJson(e.value! as Map<String, Object?>),
     };
     final kit = j['recovery'];
@@ -590,29 +561,6 @@ class Kodsync {
         kemSeed: unb64u(pending['kemSeed']! as String),
       );
     }
-    // An older record is rewritten as routes once, so the descriptor an
-    // app gave for a 1.0 folder pool is kept.
-    if (listed == null) await _persistPool();
-  }
-
-  /// The routes a stored pool record names, or null for a 1.0 or 1.1 hosted
-  /// pool. A 1.1 record names its one folder or its peer flag; a 1.2 record
-  /// lists its routes.
-  List<PoolRoute>? _storedRoutes(Map<String, Object?> j) {
-    final listed = j['routes'] as List<Object?>?;
-    if (listed != null) return [for (final r in listed) PoolRoute.fromJson(r)];
-    if (j['peer'] == true) return const [PoolRoute.peers()];
-    if (j['mode'] == 'folder') {
-      return [
-        PoolRoute.folder(
-          j['folder'] as Map<String, Object?>? ??
-              _legacyFolder ??
-              (throw const FolderRequiredException()),
-        ),
-      ];
-    }
-    if (j['poolId'] is String) return null;
-    return const [];
   }
 
   /// This device's identity. Throws [StateError] before [open].
@@ -788,15 +736,12 @@ class Kodsync {
         },
         'folderSnapshotSeq': p.folderSnapshotSeq,
         'chain': p.chain.toJson(),
-        'mode': 'folder',
         'routes': [for (final r in p.routes) r.toJson()],
-        if (p.folderArchive) 'folderArchive': true,
         if (p.standIns.isNotEmpty)
           'standIns': [
             for (final e in p.standIns.entries)
               {'route': e.key.toJson(), 'by': e.value.toJson()},
           ],
-        if (p.scoped) 'scoped': true,
         if (p.peerEndpoints.isNotEmpty) 'peerEndpoints': p.peerEndpoints,
         if (p.departed.isNotEmpty) 'departed': p.departed.toList(),
         if (p.wipePending) 'wipePending': true,
@@ -2154,19 +2099,6 @@ class Kodsync {
       throw const IntegrityException('welcome epochs are incomplete');
     }
     final route = offer.route!;
-    // A welcome lists the pool's routes and may come on any offer route. A
-    // 1.1 member's names one folder or the peer flag, and comes only on the
-    // route that kind of pool uses; a 1.1 hosted pool is not joined.
-    final fits =
-        welcome.routes.isNotEmpty ||
-        switch (route) {
-          ServerRoute() => false,
-          FolderRoute() => welcome.folder != null && !welcome.peer,
-          PeerRoute() => welcome.folder != null,
-        };
-    if (!fits) {
-      throw const IntegrityException('welcome is for another kind of pool');
-    }
     Uint8List? naming;
     for (final e in welcome.epochs.values) {
       naming = _commonNaming(naming, e.naming);
@@ -2181,7 +2113,7 @@ class Kodsync {
     if (await keys.keyword() != welcome.keyword) {
       throw const IntegrityException('keyword does not match the keys');
     }
-    final routes = _welcomeRoutes(welcome);
+    final routes = welcome.routes;
     // This device keeps reaching the folder the way it found the offer.
     final standIns = route is FolderRoute
         ? _standIns(routes, route.descriptor)
@@ -2196,9 +2128,7 @@ class Kodsync {
         final device = _deviceFolder ?? (throw const FolderRequiredException());
         return FolderMode(
           store: PoolStore(mailbox, const []),
-          archive: _ProbeArchive(
-            scopeToPool(device, welcome.poolId, replica: true).archive,
-          ),
+          archive: _ProbeArchive(scopeToPool(device, welcome.poolId).archive),
           limits: device.limits,
         );
       }
@@ -2235,14 +2165,6 @@ class Kodsync {
       standIns: standIns,
     );
   }
-
-  /// The routes [welcome] names. A 1.1 member's welcome names one folder or
-  /// the peer flag instead.
-  List<PoolRoute> _welcomeRoutes(Welcome welcome) => welcome.routes.isNotEmpty
-      ? welcome.routes
-      : welcome.peer
-      ? const [PoolRoute.peers()]
-      : [PoolRoute.folder(welcome.folder!)];
 
   /// This device's own way to a listed folder: the joinFolders descriptor it
   /// found the offer through, which may carry its own login. It stands in for

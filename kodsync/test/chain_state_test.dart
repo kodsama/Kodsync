@@ -314,41 +314,6 @@ void main() {
       },
     );
 
-    test(
-      'a legacy owner entry is accepted and changes no membership',
-      () async {
-        await chain.add(
-          ChainKind.add,
-          alice.id,
-          ChainPayload.add(
-            deviceId: bob.id,
-            signPub: bob.signPub,
-            boxPub: bob.boxPub,
-          ),
-          alice.sign,
-        );
-        final state = await chain.replay();
-        final naming = await chain.build(
-          ChainKind.owner,
-          bob.id,
-          ChainPayload.owner(deviceId: bob.id),
-          bob.sign,
-        );
-        await _expectRefused(() => state.extend(naming));
-        final after = await state.extend(
-          await chain.build(
-            ChainKind.owner,
-            bob.id,
-            ChainPayload.owner(deviceId: alice.id),
-            bob.sign,
-          ),
-        );
-        expect(after.head.seq, state.head.seq + 1);
-        expect(after.isActive(alice.id), isTrue);
-        expect(after.isActive(bob.id), isTrue);
-      },
-    );
-
     test('a device may leave on its own', () async {
       await chain.add(
         ChainKind.add,
@@ -530,33 +495,6 @@ void main() {
         await _expectRefused(() => removed.extend(byRemovedBob));
       },
     );
-
-    test('a legacy owner entry names only an active device', () async {
-      await chain.add(
-        ChainKind.add,
-        alice.id,
-        ChainPayload.add(
-          deviceId: bob.id,
-          signPub: bob.signPub,
-          boxPub: bob.boxPub,
-        ),
-        alice.sign,
-      );
-      await chain.add(
-        ChainKind.remove,
-        alice.id,
-        ChainPayload.remove(deviceId: bob.id),
-        alice.sign,
-      );
-      final state = await chain.replay();
-      final toBob = await chain.build(
-        ChainKind.owner,
-        alice.id,
-        ChainPayload.owner(deviceId: bob.id),
-        alice.sign,
-      );
-      await _expectRefused(() => state.extend(toBob));
-    });
   });
 
   group('upgrades', () {

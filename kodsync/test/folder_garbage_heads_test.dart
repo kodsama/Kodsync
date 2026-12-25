@@ -49,7 +49,6 @@ Future<void> _writeAsOwner(
     archive: scopeToPool(
       FolderMode(store: MemoryFolderStore(), archive: archive),
       poolId,
-      replica: true,
     ).archive,
     folder: g.folder,
     signer: SignKey.fromSeed(unb64u(device['signSeed']! as String)),

@@ -242,15 +242,6 @@ Future<String?> _refuseRule({
       }
       if (!facts.rotationDue) return 'no rotation is due';
       return null;
-    case ChainKind.owner:
-      // Legacy: nothing writes one any more, and it changes nothing. Chains
-      // written before the owner was dropped still hold them, so they still
-      // verify.
-      final id = body.deviceId!;
-      if (id == entry.actor || !facts.isActive(id)) {
-        return 'the named device must be another active member';
-      }
-      return null;
     case ChainKind.upgrade:
       final next = body.protocol!;
       if (next <= facts.protocol || next > kProtocolMax) {

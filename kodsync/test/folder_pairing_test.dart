@@ -6,6 +6,7 @@ import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/errors.dart';
 import 'package:kodsync/src/folder_pairing.dart';
 import 'package:kodsync/src/folder_store.dart';
+import 'package:kodsync/src/models.dart';
 import 'package:kodsync/src/members.dart';
 import 'package:kodsync/src/offers.dart';
 import 'package:kodsync/src/wrap.dart';
@@ -62,7 +63,9 @@ Welcome _welcome(String deviceId, {String pool = _pool}) => Welcome(
   invitedById: 'MEMBER',
   invitedByName: 'Owner',
   invitedAtMs: 0,
-  folder: {'kind': 'webdav', 'url': 'https://dav.example/notes'},
+  routes: [
+    PoolRoute.folder({'kind': 'webdav', 'url': 'https://dav.example/notes'}),
+  ],
 );
 
 void main() {
@@ -175,7 +178,10 @@ void main() {
       ephemeral: ephemeral,
       blob: (await readFolderWelcome(folder: folder, keys: keys))!,
     );
-    expect(welcome.folder?['url'], 'https://dav.example/notes');
+    expect(
+      (welcome.routes.single as FolderPoolRoute).descriptor['url'],
+      'https://dav.example/notes',
+    );
   });
 
   test('a second hello under one offer id is refused', () async {

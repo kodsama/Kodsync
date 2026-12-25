@@ -1,24 +1,15 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
-import 'package:kodsync/src/crypto.dart' show kAuthBytes, kKeyBytes;
-import 'package:kodsync/src/folder_pairing.dart';
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
-import 'package:kodsync/src/offers.dart';
-import 'package:kodsync/src/wrap.dart' show EpochKey;
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
-import 'support/member_key.dart';
-
 import 'support/admit.dart';
-import 'support/folder_group.dart'
-    show folderDescriptor, openTestFolder, storedPoolJson, writeStoredPoolJson;
+import 'support/folder_group.dart' show folderDescriptor, openTestFolder;
 import 'support/memory_feed_archive.dart';
 import 'tls/support/tls_support.dart' show openSslLibPath;
 
@@ -379,33 +370,6 @@ void main() {
         expect((await joiner.sync.status()).members, hasLength(2));
       },
     );
-
-    test('a pool a 1.0 device made keeps its files where they are', () async {
-      final store = MemoryFolderStore();
-      final member = await _Device.create(fake, 'member', deviceStore: store);
-      await member.sync.createPool(routes: const [PoolRoute.peers()]);
-      final poolId = member.sync.pool!.poolId;
-      // The 1.0 layout: the pool's files at the root, and no scope flag.
-      final prefix = 'pools/$poolId/';
-      for (final path in store.files.keys.toList()) {
-        store.files[path.substring(prefix.length)] = store.files.remove(path)!;
-      }
-      final record = await storedPoolJson(member.secrets);
-      expect(record.remove('scoped'), isTrue);
-      await writeStoredPoolJson(member.secrets, record);
-
-      final again = await _Device.create(
-        fake,
-        'member',
-        secrets: member.secrets,
-        deviceStore: store,
-      );
-      expect((await again.sync.status()).members, hasLength(1));
-      again.adapter.put('notes', 'n1', 'kept', modifiedMs: 1);
-      await again.sync.sync(again.adapter);
-      expect(store.files.keys.where((p) => p.startsWith('pools/')), isEmpty);
-      expect(await storedPoolJson(again.secrets), isNot(contains('scoped')));
-    });
   });
 
   group('storage the app did not give', () {
@@ -512,90 +476,6 @@ void main() {
       expect(bare.sync.pool, isNull);
     });
   });
-
-  test(
-    'a welcome in a shared folder that claims a hosted pool is refused',
-    () async {
-      final shared = MemoryFolderStore();
-      final joiner = await _Device.create(
-        fake,
-        'joiner',
-        peerHosts: const [],
-        joinFolders: [folderDescriptor(shared)],
-      );
-      final offer = await joiner.sync.openOffer(adapter: joiner.adapter);
-      // Someone holding the QR and the folder answers and sends a welcome for
-      // a server pool, which a folder never carries.
-      final random = Random(7);
-      final hello = await openHello(
-        keys: offer.keys,
-        app: 'notes',
-        blob: offer.helloBlob,
-      );
-      await publishFolderAnswer(
-        folder: shared,
-        keys: offer.keys,
-        answer: await sealAnswer(
-          signPub: offerMemberKey.publicKey,
-          keys: offer.keys,
-          app: 'notes',
-          poolId: 'POOLPOOLPOOLPOOL',
-          memberId: 'intruder',
-          random: random,
-        ),
-      );
-      Uint8List bytes(int n, int v) => Uint8List.fromList(List.filled(n, v));
-      final welcome = Welcome(
-        app: 'notes',
-        server: 'https://sync.test',
-        poolId: 'POOLPOOLPOOLPOOL',
-        protocol: kProtocolVersion,
-        keyword: 'any word',
-        currentEpoch: 1,
-        epochs: {
-          1: EpochKey(
-            epoch: 1,
-            key: bytes(kKeyBytes, 1),
-            auth: bytes(kAuthBytes, 2),
-            naming: bytes(kKeyBytes, 3),
-          ),
-        },
-        chainSeq: 1,
-        chainHash: bytes(64, 4),
-        deviceId: joiner.sync.device.id,
-        invitedById: 'intruder',
-        invitedByName: 'Intruder',
-        invitedAtMs: 0,
-      );
-      var revealed = false;
-      await joiner.sync.waitForWelcome(
-        offer,
-        cancelled: () => revealed,
-        onDigits: (_) => revealed = true,
-      );
-      await writeFolderWelcome(
-        folder: shared,
-        keys: offer.keys,
-        welcome: await sealWelcome(
-          signer: offerMemberKey,
-          keys: offer.keys,
-          welcome: welcome,
-          newDeviceEphPub: hello.ephPub,
-          random: random,
-        ),
-      );
-      await expectLater(
-        joiner.sync.waitForWelcome(offer),
-        throwsA(
-          isA<IntegrityException>().having(
-            (e) => e.message,
-            'message',
-            contains('another kind of pool'),
-          ),
-        ),
-      );
-    },
-  );
 }
 
 /// What a test pool keeps its files on: a server, a shared folder, or its

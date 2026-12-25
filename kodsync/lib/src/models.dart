@@ -387,7 +387,7 @@ class MemberView {
   final String? name;
 
   /// For example `android`, as the device reported it in its member record.
-  /// Empty for a device whose library predates 1.3.0.
+  /// Empty while the device has no member record.
   final String platform;
 
   /// The app and version on the device, as it reported them.

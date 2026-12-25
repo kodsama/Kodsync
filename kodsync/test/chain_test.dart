@@ -53,6 +53,12 @@ void main() {
     expect(() => ChainKind.fromCode(99), throwsFormatException);
   });
 
+  // Code 6 was the owner entry. Nothing reads it any more, so it is refused as
+  // any number outside the frozen set is.
+  test('the former owner type code 6 is refused', () {
+    expect(() => ChainKind.fromCode(6), throwsFormatException);
+  });
+
   late SignKey alice;
   late SignKey bob;
   late Uint8List addPayload;
@@ -99,6 +105,8 @@ void main() {
       // Kind 99 is not one of the frozen numbers.
       final unknownKind = Uint8List.fromList(raw)..[1 + 8 + 64] = 99;
       expect(() => ChainEntry.parse(unknownKind), throwsFormatException);
+      final formerOwner = Uint8List.fromList(raw)..[1 + 8 + 64] = 6;
+      expect(() => ChainEntry.parse(formerOwner), throwsFormatException);
     });
 
     test(
@@ -230,11 +238,7 @@ void main() {
       );
       expect(genesis.kitSignPub, bob.publicKey);
 
-      for (final kind in [
-        ChainKind.remove,
-        ChainKind.owner,
-        ChainKind.recoverCancel,
-      ]) {
+      for (final kind in [ChainKind.remove, ChainKind.recoverCancel]) {
         final b = ChainBody.parse(kind, lpStr('DEVAAAAAAAAAAAAAAAAAAA'));
         expect(b.deviceId, 'DEVAAAAAAAAAAAAAAAAAAA', reason: kind.name);
       }

@@ -10,6 +10,7 @@ import 'package:kodsync/src/codes.dart';
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/errors.dart';
 import 'package:kodsync/src/feed.dart';
+import 'package:kodsync/src/members.dart';
 import 'package:kodsync/src/pool_keys.dart';
 import 'package:test/test.dart';
 
@@ -29,6 +30,27 @@ void main() {
       keys.dropBelow(2);
       expect(k1.every((b) => b == 0), isFalse);
       expect(keys.key(2), k2);
+    });
+  });
+
+  group('member record', () {
+    Map<String, Object?> json() => {
+      'name': 'Pixel',
+      'platform': 'android',
+      'client': 'notes/1',
+      'library': '1.5.0',
+      'protocols': [1, 1],
+    };
+
+    test('reads back the platform it names', () {
+      expect(MemberRecord.fromJson(json()).platform, 'android');
+    });
+
+    test('without a platform it does not parse', () {
+      expect(
+        () => MemberRecord.fromJson(json()..remove('platform')),
+        throwsFormatException,
+      );
     });
   });
 

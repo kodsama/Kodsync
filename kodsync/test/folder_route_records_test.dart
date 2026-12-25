@@ -60,7 +60,6 @@ void main() {
       archive: scopeToPool(
         FolderMode(store: MemoryFolderStore(), archive: archive),
         keys.poolId,
-        replica: true,
       ).archive,
       folder: g.folder,
       signer: SignKey.fromSeed(unb64u(device['signSeed']! as String)),
@@ -78,7 +77,7 @@ void main() {
       'own delete drops it', () async {
     final g = await folderGroup(1);
     final record = await storedPoolJson(g.secrets[0]);
-    // As a 1.1 device held it: listed on the device, never written as a record.
+    // Listed on the device, never written as a record.
     record['routes'] = [
       ...record['routes']! as List<Object?>,
       const PoolRoute.peers().toJson(),
@@ -175,7 +174,6 @@ void main() {
       archive: scopeToPool(
         FolderMode(store: MemoryFolderStore(), archive: archive),
         keys.poolId,
-        replica: true,
       ).archive,
       folder: g.folder,
       signer: SignKey.fromSeed(unb64u(device['signSeed']! as String)),

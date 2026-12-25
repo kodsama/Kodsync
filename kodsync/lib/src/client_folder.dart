@@ -76,12 +76,9 @@ extension _FolderPools on Kodsync {
   /// Takes the route changes the feeds hold: a route with a live record is
   /// added, and a held route goes only when its own record is deleted. A
   /// member that writes a record naming one route therefore cannot drop the
-  /// others silently; removing one takes a delete each member reads. A pool
-  /// whose feeds hold no route record yet (made by 1.1) keeps the list it
-  /// has. Returns whether the list changed, so the sync opens the new routes
-  /// when it ends.
+  /// others silently; removing one takes a delete each member reads. Returns
+  /// whether the list changed, so the sync opens the new routes when it ends.
   Future<bool> _adoptRoutes(Map<String, Uint8List?> records) async {
-    if (records.isEmpty) return false;
     final p = _requirePool;
     final next = [
       for (final r in p.routes)
@@ -119,13 +116,8 @@ extension _FolderPools on Kodsync {
   }
 
   /// [_poolFolder] for pool [p] as this device keeps it, over [routes].
-  Future<FolderMode> _folderOf(_Pool p, List<PoolRoute> routes) => _poolFolder(
-    p.keys.poolId,
-    routes,
-    scoped: p.scoped,
-    folderArchive: p.folderArchive,
-    standIns: p.standIns,
-  );
+  Future<FolderMode> _folderOf(_Pool p, List<PoolRoute> routes) =>
+      _poolFolder(p.keys.poolId, routes, standIns: p.standIns);
 
   /// One sync of a feed pool: the peers first when the pool has them, then
   /// the feed engine over the replica and its routes, then each route that
@@ -211,17 +203,12 @@ extension _FolderPools on Kodsync {
   Future<FolderMode> _poolFolder(
     String poolId,
     List<PoolRoute> routes, {
-    bool scoped = true,
-    bool folderArchive = false,
     Map<PoolRoute, PoolRoute> standIns = const {},
     SignKey? kit,
     bool probe = false,
   }) async {
     final device = _deviceFolder ?? (throw const FolderRequiredException());
-    final replica = scoped
-        ? scopeToPool(device, poolId, replica: true)
-        : device;
-    var archive = replica.archive;
+    final replica = scopeToPool(device, poolId);
     final opened = <OpenRoute>[];
     final unopened = <PoolRoute, Object>{};
     for (final route in routes) {
@@ -251,9 +238,6 @@ extension _FolderPools on Kodsync {
           continue;
         }
         opened.add(OpenRoute(route, shared.store));
-        if (folderArchive && opened.length == 1) {
-          archive = scopeToPool(shared, poolId, replica: false).archive;
-        }
       }
     }
     if (opened.isEmpty && !routes.any((r) => r is PeersPoolRoute)) {
@@ -261,7 +245,7 @@ extension _FolderPools on Kodsync {
     }
     return FolderMode(
       store: PoolStore(replica.store, opened, unopened: unopened),
-      archive: probe ? _ProbeArchive(archive) : archive,
+      archive: probe ? _ProbeArchive(replica.archive) : replica.archive,
       limits: replica.limits,
     );
   }
@@ -1283,10 +1267,6 @@ extension _FolderPools on Kodsync {
       invitedAtMs: _nowMs,
       chainSeq: chainSeq,
       chainHash: chainHash,
-      // A pool with peers alone sends no descriptor: the new device keeps the pool in its
-      // own device folder.
-      folder: p.folderDescriptor ?? const {},
-      peer: p.peer,
       routes: p.routes,
     );
     return sealWelcome(

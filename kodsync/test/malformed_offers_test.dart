@@ -77,6 +77,9 @@ class _Welcome extends Welcome {
         invitedById: 'inviter',
         invitedByName: 'Alex',
         invitedAtMs: 1,
+        routes: [
+          PoolRoute.folder(const {'folder': 'shared'}),
+        ],
       );
 
   final void Function(Map<String, Object?>) edit;
@@ -161,6 +164,33 @@ void main() {
     test('opens an untouched body', () async {
       final w = await openDoctored((_) {});
       expect(w.keyword, 'amber butterfly');
+      expect(w.routes, [
+        PoolRoute.folder(const {'folder': 'shared'}),
+      ]);
+    });
+
+    test('refuses a body that lists no routes', () async {
+      await expectLater(openDoctored((j) => j['routes'] = []), malformed);
+    });
+
+    test('refuses a body that names its folder or peer flag instead of '
+        'its routes', () async {
+      await expectLater(
+        openDoctored((j) {
+          j
+            ..remove('routes')
+            ..['folder'] = {'folder': 'shared'};
+        }),
+        malformed,
+      );
+      await expectLater(
+        openDoctored((j) {
+          j
+            ..remove('routes')
+            ..['peer'] = true;
+        }),
+        malformed,
+      );
     });
 
     for (final field in ['key', 'auth', 'naming']) {

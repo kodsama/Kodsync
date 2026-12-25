@@ -35,6 +35,7 @@ void main() {
         invitedById: 'inviter',
         invitedByName: 'Alex',
         invitedAtMs: 1234,
+        routes: const [PoolRoute.peers()],
       ),
       replacesPoolKeyword: null,
       compatibility: Compatibility.ok,

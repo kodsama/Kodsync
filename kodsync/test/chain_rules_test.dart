@@ -394,46 +394,6 @@ void main() {
       );
     });
 
-    test('a legacy owner entry by a member changes nothing', () async {
-      final view = await log.folder(
-        await log.entry(
-          ChainKind.owner,
-          bob.id,
-          ChainPayload.owner(deviceId: dave.id),
-          bob.sign,
-        ),
-      );
-      expect(view.head!.seq, log.raws.length);
-      expect([
-        for (final m in view.members.values)
-          if (m.active) m.id,
-      ], unorderedEquals([alice.id, bob.id, dave.id]));
-    });
-
-    test('a legacy owner entry naming its own actor or a removed device is '
-        'refused', () async {
-      await _expectRefused(
-        log,
-        await log.entry(
-          ChainKind.owner,
-          alice.id,
-          ChainPayload.owner(deviceId: alice.id),
-          alice.sign,
-        ),
-        'legacy owner entry naming its actor',
-      );
-      await _expectRefused(
-        log,
-        await log.entry(
-          ChainKind.owner,
-          alice.id,
-          ChainPayload.owner(deviceId: carol.id),
-          alice.sign,
-        ),
-        'legacy owner entry naming a removed device',
-      );
-    });
-
     test('a delete by any active member ends the pool', () async {
       final ok = await log.entry(
         ChainKind.delete,

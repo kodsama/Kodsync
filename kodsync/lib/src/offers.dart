@@ -11,7 +11,7 @@ import 'errors.dart';
 import 'members.dart';
 import 'padding.dart';
 import 'wrap.dart';
-import 'models.dart' show PoolRoute;
+import 'models.dart' show PeersPoolRoute, PoolRoute;
 
 /// Everything derived from one offer secret, which only the QR code carries.
 class OfferKeys {
@@ -169,9 +169,9 @@ Uint8List _answerAad(String app, String offerId) =>
 
 /// The version of the answer and welcome layouts. Version 2 carries the
 /// member's signing key in the answer and the member's signature in the
-/// welcome. A joiner refuses any other version, so a 1.4 member's answer or
-/// welcome fails with a message naming an older Kodsync, rather than opening
-/// with the wrong meaning.
+/// welcome. A joiner refuses any other version, so an answer or welcome of
+/// another layout fails with a message naming an older Kodsync, rather than
+/// opening with the wrong meaning.
 const int kOfferLayoutVersion = 2;
 
 /// The member's answer: a fresh nonce, and the pool, the member and the signing
@@ -296,9 +296,7 @@ class Welcome {
     required this.invitedById,
     required this.invitedByName,
     required this.invitedAtMs,
-    this.folder,
-    this.peer = false,
-    this.routes = const [],
+    required this.routes,
   });
 
   /// The epoch keys by number. Each field has the size its kind of value
@@ -334,6 +332,12 @@ class Welcome {
     }
     final pool = j['pool']! as Map<String, Object?>;
     final by = j['invitedBy']! as Map<String, Object?>;
+    final routes = [
+      for (final r in j['routes']! as List<Object?>) PoolRoute.fromJson(r),
+    ];
+    if (routes.isEmpty) {
+      throw const FormatException('a welcome lists no routes');
+    }
     final chainHash = unb64u(
       (j['chain']! as Map<String, Object?>)['hash']! as String,
     );
@@ -354,19 +358,7 @@ class Welcome {
       invitedById: by['id']! as String,
       invitedByName: by['name']! as String,
       invitedAtMs: j['invitedAtMs']! as int,
-      folder: j['folder'] as Map<String, Object?>?,
-      peer: switch (j['peer']) {
-        null => false,
-        final bool b => b,
-        _ => throw const FormatException('malformed peer flag'),
-      },
-      routes: switch (j['routes']) {
-        null => const [],
-        final List<Object?> list => [
-          for (final r in list) PoolRoute.fromJson(r),
-        ],
-        _ => throw const FormatException('malformed routes'),
-      },
+      routes: routes,
     );
   }
 
@@ -391,18 +383,15 @@ class Welcome {
   final int chainSeq;
   final Uint8List chainHash;
 
-  /// Where a 1.1 folder pool's sealed data lives and the credentials to reach
-  /// it; a 1.2 welcome lists [routes] instead. Only the sealed welcome carries it, so the
-  /// storage provider never sees it.
-  final Map<String, Object?>? folder;
-
-  /// A 1.1 peer pool: [folder] is then empty, and the new device keeps the pool
-  /// in its own device folder, filled by the member over the offer session.
-  final bool peer;
-
   /// Where the pool's files live off the device: the new device opens each
-  /// route it can and syncs its replica with them.
+  /// route it can and syncs its replica with them. Only the sealed welcome
+  /// carries the routes, so the storage provider never sees their
+  /// credentials.
   final List<PoolRoute> routes;
+
+  /// A pool whose members sync with each other directly: the new device keeps
+  /// it in its own device folder, filled by the member over the offer session.
+  bool get peer => routes.any((r) => r is PeersPoolRoute);
 
   Map<String, Object?> toJson() => {
     'v': kOfferLayoutVersion,
@@ -427,9 +416,7 @@ class Welcome {
     'device': {'id': deviceId},
     'invitedBy': {'id': invitedById, 'name': invitedByName},
     'invitedAtMs': invitedAtMs,
-    if (folder != null) 'folder': folder,
-    if (peer) 'peer': true,
-    if (routes.isNotEmpty) 'routes': [for (final r in routes) r.toJson()],
+    'routes': [for (final r in routes) r.toJson()],
   };
 }
 

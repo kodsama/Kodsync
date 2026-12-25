@@ -874,9 +874,6 @@ Future<_ChainState?> _apply(
       next.members[id]!.active = false;
       next.removedBy[id] = e.actor;
       next.rotationAfter(e, othersActive: next.activeDeviceIds.isNotEmpty);
-    case ChainKind.owner:
-      // Legacy: changes nothing. The entry still verifies, so the chain keeps it.
-      break;
     case ChainKind.delete:
       next.deleted = true;
     case ChainKind.kit:

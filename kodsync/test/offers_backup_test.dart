@@ -236,6 +236,7 @@ void main() {
       invitedAtMs: 99,
       chainSeq: 4,
       chainHash: chainHash ?? bytes(64, 13),
+      routes: const [PoolRoute.peers()],
     );
 
     Future<Welcome> openWith({

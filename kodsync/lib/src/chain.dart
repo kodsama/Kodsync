@@ -32,7 +32,8 @@ enum ChainKind {
   remove(3),
   rotate(4),
   kit(5),
-  owner(6),
+  // 6 was the owner entry. The number stays unused, so such an entry fails to
+  // parse like any other unknown one.
   recoverStart(7),
   recoverCancel(8),
   recoverComplete(9),
@@ -268,10 +269,6 @@ abstract final class ChainPayload {
   /// Deletes the pool. The payload is empty: the entry itself is the order.
   static Uint8List delete() => Uint8List(0);
 
-  /// The device a legacy owner entry names. Nothing writes one any more; chains
-  /// that hold one still verify.
-  static Uint8List owner({required String deviceId}) => lpStr(deviceId);
-
   /// A recover-cancel names the device whose open recovery is vetoed.
   static Uint8List recoverCancel({required String deviceId}) => lpStr(deviceId);
 
@@ -401,7 +398,6 @@ class ChainBody {
         boxPub: r.readLp(),
       ),
       ChainKind.remove ||
-      ChainKind.owner ||
       ChainKind.recoverCancel => ChainBody(deviceId: r.readLpStr()),
       ChainKind.recoverComplete => ChainBody(
         deviceId: r.readLpStr(),

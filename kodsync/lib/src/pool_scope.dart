@@ -10,12 +10,8 @@ import 'models.dart';
 /// as a rollback of the new one. Each pool therefore keeps its own part: the
 /// archive by pool, and the replica in the device folder too. A shared folder
 /// belongs to its pool already and is never prefixed: other devices read it.
-FolderMode scopeToPool(
-  FolderMode folder,
-  String poolId, {
-  required bool replica,
-}) => FolderMode(
-  store: replica ? _PoolStore(folder.store, 'pools/$poolId/') : folder.store,
+FolderMode scopeToPool(FolderMode folder, String poolId) => FolderMode(
+  store: _PoolStore(folder.store, 'pools/$poolId/'),
   archive: _PoolArchive(folder.archive, poolId),
   limits: folder.limits,
 );

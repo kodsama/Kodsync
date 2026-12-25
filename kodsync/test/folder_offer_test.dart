@@ -150,7 +150,8 @@ void main() {
       final offer = await b.openOffer(adapter: MemoryAdapter());
       final approval = await a.approveOffer(await a.readOffer(offer.qrText));
       final (incoming, _) = await admitOffer(a, approval, b, offer);
-      expect(incoming!.welcome.folder, containsPair('password', _secret));
+      final route = incoming!.welcome.routes.single as FolderPoolRoute;
+      expect(route.descriptor, containsPair('password', _secret));
       final secret = utf8.encode(_secret);
       for (final bytes in folder.files.values) {
         expect(_contains(bytes, secret), isFalse);
