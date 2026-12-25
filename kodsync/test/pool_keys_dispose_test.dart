@@ -89,6 +89,30 @@ void main() {
     expect(keys.orphans, isEmpty);
   });
 
+  test(
+    'dropping the epochs below one wipes their orphans and keeps the rest',
+    () {
+      final key2 = Uint8List.fromList(List.filled(32, 9));
+      final key3 = Uint8List.fromList(List.filled(32, 7));
+      final keys = PoolKeys(
+        app: 'notes',
+        poolId: 'POOLAAAAAAAAAAAAAAAAAA',
+        naming: Uint8List.fromList(List.filled(64, 3)),
+        epochs: {1: Uint8List(32), 2: key2, 3: key3},
+      );
+      keys.orphanEpoch(2);
+      keys.orphanEpoch(3);
+      final below = keys.orphans[2]!.single;
+      final kept = keys.orphans[3]!.single;
+
+      keys.dropBelow(3);
+
+      expect(below.every((b) => b == 0), isTrue);
+      expect(keys.orphans.keys, [3]);
+      expect(kept.every((b) => b == 7), isTrue);
+    },
+  );
+
   test('dispose wipes every key the pool keys hold', () async {
     final naming = Uint8List.fromList(List.filled(64, 3));
     final epochKey = Uint8List.fromList(List.filled(32, 5));

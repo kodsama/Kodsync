@@ -1750,12 +1750,8 @@ extension _FolderPools on Kodsync {
       if (winner == null) continue;
       for (final raw in fork.entries) {
         if (constantTimeEquals(raw, winner)) continue;
-        final ChainEntry entry;
-        try {
-          entry = ChainEntry.parse(raw);
-        } on FormatException {
-          continue;
-        }
+        // Every fork entry parsed when the read listed it.
+        final entry = ChainEntry.parse(raw);
         if (!chain.isActive(entry.actor)) continue;
         if (entry.kind == ChainKind.delete) {
           deleters.add(entry.actor);
