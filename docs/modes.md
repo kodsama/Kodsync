@@ -787,7 +787,9 @@ the app decides whether to wipe, as after a removal. A route with the tombstone 
 A route with no feed left, while a device's archive holds one, is refused as `emptied`: nothing is wiped, and it
 is not a rollback. The tombstone is what lets deletion stand without emptying the route. `deletePool` first
 checks that every route is reachable and fails, writing nothing, when one is not: a route without the
-tombstone would keep the pool for the members that read it alone.
+tombstone would keep the pool for the members that read it alone. With peers alone there is no route to check. The owner
+writes the tombstone, then sends it to every other active member; a member that takes it forgets the pool. A member
+missed keeps the pool until a retry reaches it, and a retry skips the members that took it.
 
 ## Leaving a pool
 
@@ -796,6 +798,8 @@ with it. A device that leaves writes its tombstone, its remove entry and a cut n
 segment. Its records stay counted for later readers, as after a removal. `leavePool` fails, and keeps the pool,
 when the removal reaches no route. A server that already refuses the device after its removal counts as done.
 A route that is down then gets the removal from a member that reaches it, since catch-up pushes every feed.
+With peers alone, the leaving device sends its feed through the removal to a member in a session. The member takes
+the removal and relays it on its later exchanges. The leave throws, keeping the pool, when no member takes it.
 
 ## For third-party apps
 

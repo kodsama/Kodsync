@@ -196,6 +196,12 @@ class _Pool {
   /// with no server.
   final Map<String, List<String>> peerEndpoints = {};
 
+  /// Members that took this device's departure feed, a leave's removal or a
+  /// delete's tombstone, through the seq it names. Such a member has left the
+  /// pool and refuses this device, so a retry must not reach it again. Empty
+  /// outside a departure.
+  final Set<String> departed = {};
+
   /// The membership chain this device verified, up to the head it holds.
   ChainState chain;
 
@@ -539,6 +545,9 @@ class Kodsync {
         e.value! as List<Object?>,
       );
     }
+    _pool!.departed.addAll(
+      ((j['departed'] as List<Object?>?) ?? const []).cast<String>(),
+    );
     _members = {
       for (final e
           in ((j['members'] as Map<String, Object?>?) ?? const {}).entries)
@@ -734,6 +743,7 @@ class Kodsync {
           ],
         if (p.scoped) 'scoped': true,
         if (p.peerEndpoints.isNotEmpty) 'peerEndpoints': p.peerEndpoints,
+        if (p.departed.isNotEmpty) 'departed': p.departed.toList(),
         if (p.wipePending) 'wipePending': true,
         if (p.lastFullSyncMs != null) 'lastFullSyncMs': p.lastFullSyncMs,
         'members': {for (final e in _members.entries) e.key: e.value.toJson()},
@@ -2451,7 +2461,9 @@ class Kodsync {
 
   /// Removes another device and tombstones its member record. The key rotates
   /// before this returns when this device can rotate it; otherwise the next
-  /// member that syncs does.
+  /// member that syncs does. With peers alone the removal is in this device's
+  /// feed, and each other member learns it at this device's next exchange with
+  /// it, which a sync runs.
   Future<void> removeDevice(String deviceId) => _exclusive(() async {
     if (deviceId == _dev.id) {
       throw ArgumentError.value(deviceId, 'deviceId', 'use leavePool');
@@ -2461,8 +2473,10 @@ class Kodsync {
 
   /// Leaves the pool. When this is the last device and [deletePoolIfLast] is
   /// set, the pool is deleted on every route instead, as by [deletePool].
-  /// Throws, keeping the pool, when the removal reaches no route. Local data
-  /// is wiped unless [wipeLocalData] is false.
+  /// Throws, keeping the pool, when the removal reaches no route. With peers
+  /// alone, the removal reaches the pool when one member takes this device's
+  /// feed through it; until one does, this throws and a later call tries
+  /// again. Local data is wiped unless [wipeLocalData] is false.
   Future<void> leavePool({
     required SyncAdapter adapter,
     bool deletePoolIfLast = false,
@@ -2538,9 +2552,12 @@ class Kodsync {
   });
 
   /// Deletes the pool's files on every route, for every device, and forgets
-  /// it here. Only the owner may. Throws, writing nothing and keeping the
-  /// pool, while any route cannot be reached. Local app data stays: the app
-  /// wipes it if it wants to.
+  /// it here. Only the owner may. Throws, keeping the pool, while any route
+  /// cannot be reached; a route that is down is found before anything is
+  /// written. With peers alone, every other active member must take the
+  /// tombstone before this device forgets the pool, and a member that takes it
+  /// forgets the pool too. A retry reaches the members still missing it. Local
+  /// app data stays: the app wipes it if it wants to.
   Future<void> deletePool() => _exclusive(() async {
     await _deleteFolderPool();
     await _forget();

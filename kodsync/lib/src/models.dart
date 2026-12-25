@@ -686,6 +686,7 @@ class PeerSyncReport {
     required this.received,
     required this.applied,
     required this.refusals,
+    this.sent = const {},
   });
 
   /// Feed segments taken from the peer.
@@ -696,6 +697,12 @@ class PeerSyncReport {
 
   /// What verification refused or flagged in the exchange.
   final List<FolderRefusal> refusals;
+
+  /// The highest seq this device sent of each device's feed in the exchange. A
+  /// departure reads its own entry to know its feed was sent through the
+  /// removal or the tombstone.
+  @internal
+  final Map<String, int> sent;
 }
 
 /// One peer exchange in a sync round: the exchange's report, or the error that

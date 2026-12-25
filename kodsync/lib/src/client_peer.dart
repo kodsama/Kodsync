@@ -974,6 +974,9 @@ extension _PeerServing on Kodsync {
       remembered: Map.of(_requirePool.peerEndpoints),
       local: await _localEndpoints(),
     );
+    // A member's exchange may have adopted the removal of this device, or the
+    // owner's delete: the pool is forgotten then, as a folder sync reports it.
+    if (_pool == null) throw const DeviceRemovedException();
     final report = await _syncFolder(adapter);
     return report.withPeers(outcomes);
   });

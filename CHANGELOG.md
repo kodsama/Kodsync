@@ -188,6 +188,13 @@ the release pipeline.
 - Orphan pool slots are dropped on open; replaced pool keys are disposed.
 - The install snippet in `kodsync/README.md` names v1.4.0.
 
+- A peers-only `leavePool` and `deletePool` reach the members before the device forgets the pool:
+  a member that takes the removal or the tombstone forgets the pool or drops the device. A call that
+  reaches no member throws and keeps the pool, and a retry skips the members that took it. A
+  `removeDevice` in a peers-only pool reaches each member at the owner's next exchange with it. A join
+  that replaces a peers-only pool leaves it the same way, so it waits until one of that pool's members
+  is reached. (#26)
+
 ### Changed
 
 - Chain rules run in one engine, the feed reader. The stored chain keeps what it

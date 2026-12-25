@@ -3068,15 +3068,98 @@ extension _FolderPools on Kodsync {
     // The removal must reach a route before this device forgets the pool, or
     // the members would never see it leave. A route that is down is left to
     // any member that reaches it and another route: catch-up carries every
-    // feed it holds.
+    // feed it holds. With peers alone, a member is the route.
     final store = _requireFolder.store as PoolStore;
     if (store.routes.isNotEmpty) {
       store.reset();
       await store.catchUp(_requireFolder.archive, self: _dev.id);
       store.requireOneRoute();
+    } else {
+      await _departToPeers(await _ownHighestSeq(), everyMember: false);
     }
     _members.remove(_dev.id);
     await _persistPool();
+  }
+
+  /// The seq of this device's newest segment in the archive.
+  Future<int> _ownHighestSeq() async =>
+      await _requireFolder.archive.highestSeq(_dev.id) ?? -1;
+
+  /// Hands this device's feed, through seq [through], to the members of a
+  /// peers-only pool. A leave needs one member to take it; a delete needs every
+  /// active member other than this device, since a member that takes the
+  /// tombstone forgets the pool and cannot pass it on. A member that holds the
+  /// feed through [through] is recorded in [_Pool.departed] at once, so a retry
+  /// does not reach it again. Throws when the departure is not complete.
+  Future<void> _departToPeers(int through, {required bool everyMember}) async {
+    final p = _requirePool;
+    if (!everyMember && p.departed.isNotEmpty) return;
+    final required = [
+      for (final e in p.chain.devices.entries)
+        if (e.value.active && e.key != _dev.id) e.key,
+    ];
+    final server = _peerServer;
+    final round = await exchangePresences([
+      ...?server?.endpoints,
+    ], relay: server?.relayToken);
+    final local = await _localEndpoints();
+    // Every member the round or the local network names may be dialed, so the
+    // cap never cuts a required member short for a device that is no member.
+    final targets = _peerTargets(
+      round,
+      p.peerEndpoints,
+      local: local,
+      cap: round.peers.length + local.length + p.chain.devices.length,
+    );
+    for (final t in targets) {
+      if (!required.contains(t.id) || p.departed.contains(t.id)) continue;
+      try {
+        final sent = await _withPeer(
+          t.id,
+          t.endpoints,
+          t.relay,
+          (session, {relayed = false, dialed}) => _departOn(
+            session,
+            endpoint: server?.endpoint ?? '',
+            relayed: relayed,
+          ),
+        );
+        if ((sent[_dev.id] ?? -1) >= through) {
+          p.departed.add(t.id);
+          await _persistPool();
+        }
+      } on Object {
+        // This member is out of reach or refused; the next may take the feed.
+      }
+    }
+    final done = everyMember
+        ? required.every(p.departed.contains)
+        : required.isEmpty || required.any(p.departed.contains);
+    if (done) return;
+    throw const PeerUnreachableException(
+      'no member took the departure feed of this device',
+    );
+  }
+
+  /// One departure exchange: both endpoint frames, as a sync sends them, then
+  /// this device's feed. The peer's feed is read and dropped, since a device
+  /// that leaves keeps nothing of the pool. Returns the highest seq sent of each
+  /// device's feed, see [PeerSyncReport.sent].
+  Future<Map<String, int>> _departOn(
+    PeerSession session, {
+    required String endpoint,
+    bool relayed = false,
+  }) async {
+    var active = session;
+    try {
+      await session.send(Uint8List.fromList(utf8.encode(endpoint)));
+      await session.receive();
+      if (relayed) active = await _upgradeSession(session);
+      final t = await _transferFeeds(active, _requirePool, _requireFolder);
+      return t.sent;
+    } finally {
+      await active.close();
+    }
   }
 
   /// Writes this device's tombstone, its remove entry and the cut in one
@@ -3136,26 +3219,39 @@ extension _FolderPools on Kodsync {
         code: 'not_permitted',
       );
     }
-    // Every route must be reachable before the tombstone is written: a route
-    // that misses it keeps the pool for the members that read it alone, and
-    // this device forgets the pool right after.
     final store = folder.store as PoolStore;
-    if (store.routes.isNotEmpty) {
-      await store.catchUp(_requireFolder.archive, strict: true, self: _dev.id);
-    }
-    final at = await nextPosition(folder.archive, _dev.id);
-    await _folderWriter(poolId).append([
-      FeedEntry(
-        FeedKind.chain,
-        await _entryAfter(
-          head,
-          poolId,
-          ChainKind.delete,
-          ChainPayload.delete(),
+    // A delete tried again after a member was missed already wrote its
+    // tombstone, so it only delivers it on.
+    if (!view.chain.deleted) {
+      // Every route must be reachable before the tombstone is written: a route
+      // that misses it keeps the pool for the members that read it alone, and
+      // this device forgets the pool right after.
+      if (store.routes.isNotEmpty) {
+        await store.catchUp(
+          _requireFolder.archive,
+          strict: true,
+          self: _dev.id,
+        );
+      }
+      await _folderWriter(poolId).append([
+        FeedEntry(
+          FeedKind.chain,
+          await _entryAfter(
+            head,
+            poolId,
+            ChainKind.delete,
+            ChainPayload.delete(),
+          ),
         ),
-      ),
-    ]);
-    final keep = segmentPath(_dev.id, at.seq);
+      ]);
+    }
+    final tombstone = await _ownHighestSeq();
+    // With peers alone, every member must take the tombstone before the files
+    // go: a member that is missed keeps the pool until a retry reaches it.
+    if (store.routes.isEmpty) {
+      await _departToPeers(tombstone, everyMember: true);
+    }
+    final keep = segmentPath(_dev.id, tombstone);
     for (final device in await store.list('feeds')) {
       for (final name in await store.list('feeds/$device')) {
         final path = 'feeds/$device/$name';

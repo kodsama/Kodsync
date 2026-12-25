@@ -38,8 +38,8 @@ extension KodsyncPeerSteps on Kodsync {
   }
 
   /// Sends the segments the peer lacks, feed by feed, up to the folder's caps,
-  /// then their count. Returns how many were sent.
-  Future<int> _sendSegments(
+  /// then their count. Returns the highest seq sent of each device.
+  Future<Map<String, int>> _sendSegments(
     PeerSession session,
     FolderMode folder,
     Map<String, int> local,
@@ -49,6 +49,7 @@ extension KodsyncPeerSteps on Kodsync {
     var sentFiles = 0;
     var sentBytes = 0;
     var stopped = false;
+    final sentHigh = <String, int>{};
     for (final device in local.keys) {
       final high = local[device]!;
       for (
@@ -74,6 +75,7 @@ extension KodsyncPeerSteps on Kodsync {
         );
         sentFiles++;
         sentBytes += raw.length;
+        sentHigh[device] = seq;
       }
       if (stopped) break;
     }
@@ -83,7 +85,7 @@ extension KodsyncPeerSteps on Kodsync {
         u32(sentFiles),
       ]),
     );
-    return sentFiles;
+    return sentHigh;
   }
 
   /// Sends the epoch wraps the peer lacks, from this folder's copy under the
@@ -206,41 +208,29 @@ extension KodsyncPeerSteps on Kodsync {
   ) async => _exclusive(() async {
     final p = _requirePool;
     final folder = _requireFolder;
-    final local = await _localHeads(p, folder);
-    await session.send(encodePeerVector(local, p.keys.currentEpoch));
-    final peer = decodePeerVector(await session.receive());
-    final remote = peer.seen;
+    final before = p.chain;
+    final t = await _transferFeeds(session, p, folder);
 
-    // Both sides send while they read: a side that sent everything first would
-    // block on a peer doing the same once either socket buffer fills.
-    final sending = () async {
-      await _sendSegments(session, folder, local, remote);
-      await _sendWraps(session, p, peer.epoch);
-    }();
-    final receiving = () async {
-      final (received, inBytes) = await _receiveSegments(
-        session,
-        folder.limits,
-      );
-      final wraps = await _receiveWraps(session, folder.limits, inBytes);
-      return (received, inBytes, wraps);
-    }();
-    await Future.wait<Object?>([sending, receiving]);
-    final (received, inBytes, wraps) = await receiving;
-
-    final view = await _peerFeedView(p, folder, local, received);
+    final view = await _peerFeedView(p, folder, t.local, t.received);
     // An invite's receipt time is the shared folder's file time, which a peer
     // exchange must not read. No invite counts as lapsed here: that only
     // delays a key drop until the next folder read, never loses data.
     final settled = await _settleFolderView(
       view,
       p.keys.poolId,
-      inBytes,
+      t.inBytes,
       const {},
       folderRead: false,
     );
-    if (p.peer) await _keepReceivedSegments(folder, received);
-    await _importPeerWraps(p, settled, wraps);
+    // An exchange that brings this device's removal, or a delete this device did
+    // not write, ends the pool here, as a folder read does.
+    if ((before.isActive(_dev.id) && !p.chain.isActive(_dev.id)) ||
+        (!before.deleted && p.chain.deleted && p.chain.owner != _dev.id)) {
+      await _forget();
+      throw const DeviceRemovedException();
+    }
+    if (p.peer) await _keepReceivedSegments(folder, t.received);
+    await _importPeerWraps(p, settled, t.wraps);
 
     final merged = await mergeFeedRecords(
       keys: p.keys,
@@ -262,11 +252,58 @@ extension KodsyncPeerSteps on Kodsync {
     await _writeFolderBases(bases);
     await _persistPool();
     return PeerSyncReport(
-      received: received.length,
+      received: t.received.length,
       applied: applied,
       refusals: settled.refusals,
+      sent: t.sent,
     );
   });
+
+  /// Both sides send their seen vector, then the segments and epoch wraps the
+  /// other lacks, while each reads what the other sends. Nothing is verified
+  /// here: the caller does that. Returns what arrived, the highest seq this side
+  /// sent of each device, and the local heads. The peer's own vector is only a
+  /// claim, so nothing here counts it as held.
+  Future<
+    ({
+      Map<String, int> local,
+      Map<String, int> sent,
+      List<Uint8List> received,
+      int inBytes,
+      List<({int epoch, Uint8List blob})> wraps,
+    })
+  >
+  _transferFeeds(PeerSession session, _Pool p, FolderMode folder) async {
+    final local = await _localHeads(p, folder);
+    await session.send(encodePeerVector(local, p.keys.currentEpoch));
+    final peer = decodePeerVector(await session.receive());
+    final remote = peer.seen;
+
+    // Both sides send while they read: a side that sent everything first would
+    // block on a peer doing the same once either socket buffer fills.
+    late Map<String, int> sent;
+    final sending = () async {
+      sent = await _sendSegments(session, folder, local, remote);
+      await _sendWraps(session, p, peer.epoch);
+    }();
+    final receiving = () async {
+      final (received, inBytes) = await _receiveSegments(
+        session,
+        folder.limits,
+      );
+      final wraps = await _receiveWraps(session, folder.limits, inBytes);
+      return (received, inBytes, wraps);
+    }();
+    await Future.wait<Object?>([sending, receiving]);
+    final (received, inBytes, wraps) = await receiving;
+    return (
+      local: local,
+      sent: sent,
+      received: received,
+      inBytes: inBytes,
+      wraps: wraps,
+    );
+  }
 
   /// The highest seq this device holds of each member's feed, by device id,
   /// -1 for a member with none.
@@ -364,6 +401,9 @@ extension KodsyncPeerSteps on Kodsync {
       local: local,
       cap: cap,
     )) {
+      // An exchange may have forgotten the pool: a member adopted this device's
+      // removal, or the owner's delete. Nothing is left to dial for.
+      if (_pool == null) break;
       outcomes.add(
         await _dialPeer(
           peer.id,

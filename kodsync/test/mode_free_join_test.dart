@@ -363,6 +363,13 @@ void main() {
         final joiner = await _Device.create(fake, 'joiner');
         await _join(first, joiner);
         joiner.adapter.put('notes', 'n1', 'first pool', modifiedMs: 1);
+        // Leaving the first pool takes one of its members, so one is up.
+        final serving = await first.sync.servePeers(
+          adapter: first.adapter,
+          host: '127.0.0.1',
+        );
+        addTearDown(serving.close);
+        await first.sync.sync(first.adapter);
         await joiner.sync.sync(joiner.adapter);
         final (membership, added) = await _join(second, joiner);
         expect(added, isTrue);
