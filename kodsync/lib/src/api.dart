@@ -166,6 +166,7 @@ class SessionGrant {
   final int poolProtocol;
 }
 
+/// What a Kodsync server reports at `GET /v1/meta`, which needs no sign-in.
 class ServerMeta {
   const ServerMeta({
     required this.server,
@@ -176,8 +177,14 @@ class ServerMeta {
     this.relay = false,
   });
 
+  /// The server's name, `kodsync`.
   final String server;
+
+  /// The HTTP API version.
   final int api;
+
+  /// The oldest and the newest pool protocol the server accepts, and the one
+  /// it recommends for a new pool.
   final int protocolMin;
   final int protocolMax;
   final int protocolRecommended;

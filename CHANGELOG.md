@@ -43,6 +43,9 @@ the release pipeline.
   one carried by an `httpClient` the app passes in. A silent server fails the call as a
   `RouteUnavailableException` instead of holding it, and the calls queued behind it, until the
   operating system gives up. A pool file read or write waits up to 5 minutes. (#25)
+- `Kodsync.serverMeta(Uri)` and the exported `ServerMeta` tell an app whether a server answers over
+  the package's own TLS, with its trust anchors and HTTP client. It needs no pool, does not wait
+  behind other pool calls, and fails as `RouteUnavailableException` within `requestTimeout`. (#28)
 - `BackupKey.dispose()` wipes the backup key.
 - `Welcome` is exported: it is the type of `IncomingWelcome.welcome`.
 - `MalformedListingException`: a store raises it for a listing it cannot read as names. At a

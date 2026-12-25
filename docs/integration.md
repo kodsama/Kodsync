@@ -92,7 +92,13 @@ A copy that lives elsewhere, or under another name, goes in `openSslLibssl` and 
 
 Every call to a Kodsync server stops waiting after `SyncConfig.requestTimeout`, 15 seconds unless the app sets another, whichever HTTP client carries it: the package's own or one passed as `httpClient`. A server that takes the connection and says nothing costs a call at most that long. The call then fails as a `RouteUnavailableException`, as it does for a server that is down, and in a `sync` the route's `RouteOutcome.error` holds it. Reading or writing a pool file carries up to 8 MiB, so it waits up to 5 minutes instead. The package's own client also drops a connection that sends nothing for 20 seconds, whatever `requestTimeout` says. The setting does not apply to shared folders or to peers.
 
-Pool calls run one after another, so a server that does not answer delays each call queued behind it by up to `requestTimeout`. There is no way to cancel a call, and a call that needs no server still waits its turn in that queue.
+Pool calls run one after another, so a server that does not answer delays each call queued behind it by up to `requestTimeout`. There is no way to cancel a call, and a call that needs no server, such as a `createPool` with only a peers route, still waits its turn in that queue.
+
+### Checking that a server answers
+
+`serverMeta(Uri server)` asks a server for `GET /v1/meta` over the package's own TLS, with the trust anchors and the HTTP client the `Kodsync` instance was given, and returns a `ServerMeta`: `server`, `api`, `protocolMin`, `protocolMax`, `protocolRecommended` and `relay`. Use it to show "Reaching the server" and to fail early before a pool call. A plain HTTP request to `/healthz` cannot do that when the server's certificate comes from a private CA: the platform client cannot verify the chain, so a server that is up reads as down.
+
+It needs no pool and no `open()`, and it does not wait in the queue of pool calls, so a stuck `createPool` does not delay it. It fails as a `RouteUnavailableException` when the server cannot be reached or does not answer within `requestTimeout`, and as a `SyncApiException` for an answer that is not 2xx or is not a Kodsync server's. `server` is an `https` URL with no path, as `SyncConfig.server` is.
 
 ### SecretStore over flutter_secure_storage
 
@@ -382,6 +388,7 @@ A start is contested only when another device's write lands on the route between
 | `SyncApiException` `server_busy` (503) | "The sync server is busy. Trying again shortly." Retry after `details['retryAfter']`. From `sync`, read it on the route's `error.cause`. |
 | `ImpostorOfferException` (an `InvalidCodeException`) from `approveOffer` | "This QR belongs to a device pretending to be one of yours. Do not add it." |
 | `RouteOutcome.error` is a `RouteUnavailableException` without a `code` | The route could not be reached: no DNS answer, a refused connection, a server that does not answer within `SyncConfig.requestTimeout`, or a TLS handshake that broke off. A sync does not throw for it; other routes still sync. A TLS pin or certificate that does not match, or a peer that breaks the protocol, is not a route failure and is never reported as one: the error goes to the caller. "Could not reach the sync server." Retry later; never wipe on a network error. |
+| `RouteUnavailableException` from `serverMeta` | "Could not reach the sync server." The connection failed or the server did not answer within `requestTimeout`. Retry later. |
 | other `SyncApiException`, and socket or timeout errors from a call outside sync | "Could not reach the sync server." Retry later; never wipe on a network error. |
 
 `KodsyncException.code` is a short string, or null when none is set; branch on it, never on `message`. `SyncApiException` carries `status`, `code`, `message` and `details`; branch on `code`, show your own translated text, never the English `message`.

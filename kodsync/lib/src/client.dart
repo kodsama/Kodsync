@@ -626,6 +626,22 @@ class Kodsync {
     return _pool?.membershipOf(_dev.id);
   }
 
+  /// What the Kodsync server at [server] says about itself, read over this
+  /// instance's TLS: the trust anchors in [SyncConfig.trustAnchorsPem] and the
+  /// HTTP client it was given. It tells an app whether a server answers before
+  /// a pool call, which a plain HTTP request to `/healthz` cannot when the
+  /// server's certificate comes from a private CA.
+  ///
+  /// It needs no pool and no [open], and does not wait behind the calls that
+  /// change this device's pool. It waits [SyncConfig.requestTimeout] at most.
+  ///
+  /// Throws [RouteUnavailableException] when the server cannot be reached or
+  /// does not answer in time, and [SyncApiException] for an answer that is not
+  /// 2xx or is not a Kodsync server's. [server] must be `https` with no path,
+  /// as [SyncConfig.server] is, or it throws [ArgumentError].
+  Future<ServerMeta> serverMeta(Uri server) =>
+      reachRoute('the server', () => _apiFor(server).meta());
+
   /// Stops what this instance runs in the background: the peer server and its
   /// relay listen, the offers this device listens on with their reposts, and
   /// each [changes] stream, which ends at its next poll. Then closes the HTTP

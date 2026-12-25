@@ -223,6 +223,15 @@ void defineScenarios(Future<Env> Function() makeEnv) {
   late Env env;
   setUp(() async => env = await makeEnv());
 
+  test('serverMeta reads the server before any pool exists', () async {
+    final a = await TestDevice.create(env, 'A');
+    final meta = await a.sync.serverMeta(env.server);
+    expect(meta.server, 'kodsync');
+    expect(meta.protocolMin, lessThanOrEqualTo(kProtocolVersion));
+    expect(meta.protocolMax, greaterThanOrEqualTo(kProtocolVersion));
+    expect(a.sync.pool, isNull);
+  });
+
   test('a device is in no pool until it creates one', () async {
     final a = await TestDevice.create(env, 'A');
     expect(a.sync.pool, isNull);
