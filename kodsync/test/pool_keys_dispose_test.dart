@@ -20,8 +20,8 @@ void main() {
 
     expect(keys.epochs.keys, {1});
     expect(keys.auths, isEmpty);
-    expect(keys.orphans.keys, {2});
-    final opened = await keys.orphanRecordKey(2);
+    expect(keys.orphanCount(2), 1);
+    final opened = await keys.orphanRecordKey(2, 0);
     final reference = PoolKeys(
       app: 'notes',
       poolId: 'POOLAAAAAAAAAAAAAAAAAA',
@@ -30,13 +30,46 @@ void main() {
     );
     expect(opened, await reference.recordKey(2));
 
-    keys.dropOrphan(2);
+    keys.dropOrphan(2, 0);
 
     expect(keys.orphans, isEmpty);
     await expectLater(
-      keys.orphanRecordKey(2),
+      keys.orphanRecordKey(2, 0),
       throwsA(isA<IntegrityException>()),
     );
+  });
+
+  test('an epoch keeps every orphan it switches away from, and drops them one '
+      'by one', () async {
+    final first = Uint8List.fromList(List.filled(32, 9));
+    final second = Uint8List.fromList(List.filled(32, 8));
+    final keys = PoolKeys(
+      app: 'notes',
+      poolId: 'POOLAAAAAAAAAAAAAAAAAA',
+      naming: Uint8List.fromList(List.filled(64, 3)),
+      epochs: {2: first},
+      auths: {2: Uint8List(64)},
+    );
+    keys.orphanEpoch(2);
+    keys.epochs[2] = second;
+    keys.auths[2] = Uint8List(64);
+    keys.orphanEpoch(2);
+
+    expect(keys.orphanCount(2), 2);
+    final firstRecord = await keys.orphanRecordKey(2, 0);
+    final secondRecord = await keys.orphanRecordKey(2, 1);
+    final reference = PoolKeys(
+      app: 'notes',
+      poolId: 'POOLAAAAAAAAAAAAAAAAAA',
+      naming: keys.naming,
+      epochs: {2: first},
+    );
+    expect(firstRecord, await reference.recordKey(2));
+
+    keys.dropOrphan(2, 0);
+
+    expect(keys.orphanCount(2), 1);
+    expect(await keys.orphanRecordKey(2, 0), secondRecord);
   });
 
   test('dispose wipes the orphaned keys too', () async {
@@ -48,7 +81,7 @@ void main() {
       epochs: {1: Uint8List(32), 2: key2},
     );
     keys.orphanEpoch(2);
-    final held = keys.orphans[2]!;
+    final held = keys.orphans[2]!.single;
 
     keys.dispose();
 

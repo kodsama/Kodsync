@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+
+import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 import 'package:test/test.dart';
 
 import 'support/folder_group.dart';
@@ -10,8 +13,64 @@ Future<void> _syncLive(FolderGroup g, List<int> live) async {
   }
 }
 
+/// A folder that runs the hook registered for a path prefix once, just before
+/// the first write under that prefix.
+class _ScriptedFolder extends MemoryFolderStore {
+  final Map<String, Future<void> Function()> beforeWriteUnder = {};
+
+  @override
+  Future<bool> writeOnce(String path, Uint8List bytes) async {
+    final prefix = beforeWriteUnder.keys.where(path.startsWith).firstOrNull;
+    if (prefix != null) await beforeWriteUnder.remove(prefix)!();
+    return super.writeOnce(path, bytes);
+  }
+}
+
 void main() {
   group('the keys of a rotation that lost its fork', () {
+    test(
+      'a device that switches twice at one epoch keeps both orphans, and seals '
+      'both of its records again',
+      () async {
+        final folder = _ScriptedFolder();
+        final g = await folderGroup(5, folder: folder);
+        await g.syncAll();
+        // Member 4 leaves, so the pool is due for a rotation that three members
+        // make at one seq: member 2's, then member 1's, then the owner's. Each
+        // wins over the ones before it, since the owner is the most senior.
+        await g.devices[4].leavePool(adapter: g.adapters[4]);
+        final observer = g.devices[3];
+        final observerAdapter = g.adapters[3];
+        folder.beforeWriteUnder['feeds/${g.devices[1].device.id}/'] = () async {
+          await g.devices[2].sync(g.adapters[2]);
+          observerAdapter.put('notes', 'first', 'first rotate', modifiedMs: 6);
+          await observer.sync(observerAdapter);
+        };
+        folder.beforeWriteUnder['feeds/${g.owner.device.id}/'] = () async {
+          await g.devices[1].sync(g.adapters[1]);
+          observerAdapter.put(
+            'notes',
+            'second',
+            'second rotate',
+            modifiedMs: 7,
+          );
+          // The app stops after the second record is pushed, so the observer
+          // switches to member 1's key and holds both keys before the owner's
+          // rotate lands and before anything is sealed again.
+          observerAdapter.onMarkPushed = () =>
+              throw StateError('the app stopped');
+          await expectLater(observer.sync(observerAdapter), throwsStateError);
+          observerAdapter.onMarkPushed = null;
+        };
+        await g.owner.sync(g.ownerAdapter);
+
+        await _syncLive(g, [3, 0, 3, 0]);
+
+        expect(g.ownerAdapter.text('notes', 'first'), 'first rotate');
+        expect(g.ownerAdapter.text('notes', 'second'), 'second rotate');
+      },
+    );
+
     test('records the loser sealed before it learned of the winner are read by '
         'the winner', () async {
       final folder = RacingFolder();

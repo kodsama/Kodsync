@@ -1987,19 +1987,10 @@ extension _FolderPools on Kodsync {
       final node = e.value.single;
       if (node.deviceId != _dev.id) continue;
       final epoch = peekEpoch(node.version.envelope);
-      if (epoch == null || !p.keys.orphans.containsKey(epoch)) continue;
-      if (await _openable(p.keys, e.key, node, underOrphan: false)) continue;
-      final OpenedRecord o;
-      try {
-        o = await openRecordData(
-          keys: p.keys,
-          recordId: e.key,
-          data: node.version.envelope,
-          underOrphan: true,
-        );
-      } on IntegrityException {
-        continue;
-      }
+      if (epoch == null || p.keys.orphanCount(epoch) == 0) continue;
+      if (await _openable(p.keys, e.key, node)) continue;
+      final o = await _openedUnderOrphan(p.keys, e.key, node);
+      if (o == null) continue;
       final version = await _folderVersion(
         p.keys,
         o.collection,
@@ -2018,28 +2009,34 @@ extension _FolderPools on Kodsync {
   }
 
   /// Drops each orphaned key that no head this device still needs: a head of
-  /// this device's own that opens only under it. The view is the one this sync
-  /// read, so a head sealed again in this sync is dropped by the next sync.
+  /// this device's own that opens under it and under no current key. The view is
+  /// the one this sync read, so a head sealed again in this sync is dropped by
+  /// the next sync.
   Future<void> _dropOrphanKeys(FeedView view) async {
     final p = _requirePool;
     if (p.keys.orphans.isEmpty) return;
-    final needed = <int>{};
+    final needed = <(int, int)>{};
     for (final e in view.heads.entries) {
       for (final node in e.value) {
         if (node.deviceId != _dev.id) continue;
         final epoch = peekEpoch(node.version.envelope);
-        if (epoch == null || !p.keys.orphans.containsKey(epoch)) continue;
-        if (await _openable(p.keys, e.key, node, underOrphan: false)) continue;
-        if (await _openable(p.keys, e.key, node, underOrphan: true)) {
-          needed.add(epoch);
+        if (epoch == null || p.keys.orphanCount(epoch) == 0) continue;
+        if (await _openable(p.keys, e.key, node)) continue;
+        for (var i = 0; i < p.keys.orphanCount(epoch); i++) {
+          if (await _openable(p.keys, e.key, node, orphan: i)) {
+            needed.add((epoch, i));
+          }
         }
       }
     }
     var dropped = false;
     for (final epoch in p.keys.orphans.keys.toList()) {
-      if (needed.contains(epoch)) continue;
-      p.keys.dropOrphan(epoch);
-      dropped = true;
+      // Highest index first, so the indices still to check keep their place.
+      for (var i = p.keys.orphanCount(epoch) - 1; i >= 0; i--) {
+        if (needed.contains((epoch, i))) continue;
+        p.keys.dropOrphan(epoch, i);
+        dropped = true;
+      }
     }
     if (dropped) await _persistPool();
   }
@@ -2343,28 +2340,52 @@ extension _FolderPools on Kodsync {
   /// version this device cannot read, which may be honest under a key this
   /// device has lost.
   Future<bool> _opens(PoolKeys keys, String recordId, VersionNode node) async =>
-      await _openable(keys, recordId, node, underOrphan: false) ||
-      await _openable(keys, recordId, node, underOrphan: true);
+      await _openable(keys, recordId, node) ||
+      await _openedUnderOrphan(keys, recordId, node) != null;
 
-  /// Whether the head [node] opens under the current key or, with [underOrphan],
-  /// under the orphaned key of its epoch.
+  /// Whether the head [node] opens under the current key of its epoch, or under
+  /// orphan [orphan] of that epoch when one is given.
   Future<bool> _openable(
     PoolKeys keys,
     String recordId,
     VersionNode node, {
-    required bool underOrphan,
+    int? orphan,
   }) async {
     try {
       await openRecordData(
         keys: keys,
         recordId: recordId,
         data: node.version.envelope,
-        underOrphan: underOrphan,
+        orphan: orphan,
       );
       return true;
     } on IntegrityException {
       return false;
     }
+  }
+
+  /// The record [node] opens to under the first orphan of its epoch that opens
+  /// it, or null when no orphan of the epoch does.
+  Future<OpenedRecord?> _openedUnderOrphan(
+    PoolKeys keys,
+    String recordId,
+    VersionNode node,
+  ) async {
+    final epoch = peekEpoch(node.version.envelope);
+    if (epoch == null) return null;
+    for (var i = 0; i < keys.orphanCount(epoch); i++) {
+      try {
+        return await openRecordData(
+          keys: keys,
+          recordId: recordId,
+          data: node.version.envelope,
+          orphan: i,
+        );
+      } on IntegrityException {
+        continue;
+      }
+    }
+    return null;
   }
 
   /// A pending local change as [SyncAdapter.resolve] sees it. This device wrote

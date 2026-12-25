@@ -517,7 +517,9 @@ class Kodsync {
       },
       orphans: {
         for (final e in (j['orphans']! as Map<String, Object?>).entries)
-          int.parse(e.key): unb64u(e.value! as String),
+          int.parse(e.key): [
+            for (final k in e.value! as List<Object?>) unb64u(k! as String),
+          ],
       },
     );
     _pool =
@@ -736,7 +738,8 @@ class Kodsync {
           for (final e in p.keys.epochs.entries) '${e.key}': b64u(e.value),
         },
         'orphans': {
-          for (final e in p.keys.orphans.entries) '${e.key}': b64u(e.value),
+          for (final e in p.keys.orphans.entries)
+            '${e.key}': [for (final k in e.value) b64u(k)],
         },
         'auths': {
           for (final e in p.keys.auths.entries) '${e.key}': b64u(e.value),

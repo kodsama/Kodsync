@@ -30,11 +30,14 @@ class PoolKeys {
     required Uint8List naming,
     required Map<int, Uint8List> epochs,
     Map<int, Uint8List> auths = const {},
-    Map<int, Uint8List> orphans = const {},
+    Map<int, List<Uint8List>> orphans = const {},
   }) : naming = Uint8List.fromList(naming),
        epochs = _copyValues(epochs),
        auths = _copyValues(auths),
-       orphans = _copyValues(orphans);
+       orphans = {
+         for (final e in orphans.entries)
+           e.key: [for (final k in e.value) Uint8List.fromList(k)],
+       };
 
   static Map<int, Uint8List> _copyValues(Map<int, Uint8List> m) => {
     for (final e in m.entries) e.key: Uint8List.fromList(e.value),
@@ -49,10 +52,11 @@ class PoolKeys {
   /// the epoch on in a welcome after its predecessor key is gone.
   final Map<int, Uint8List> auths;
 
-  /// Keys of epochs the chain now binds to another key: the loser of a rotation
-  /// that lost its fork. They open what was sealed under them before this device
-  /// learned of the winner, until that content is sealed again.
-  final Map<int, Uint8List> orphans;
+  /// Keys of epochs the chain now binds to another key: the losers of rotations
+  /// that lost their forks. An epoch can hold several, since a device can switch
+  /// more than once before its content is sealed again, and each opens what was
+  /// sealed under it.
+  final Map<int, List<Uint8List>> orphans;
 
   final Map<int, Uint8List> _recordKeys = {};
   String? _keyword;
@@ -74,29 +78,33 @@ class PoolKeys {
     return a;
   }
 
-  /// The record key of the orphaned epoch [epoch].
-  Future<Uint8List> orphanRecordKey(int epoch) async {
-    final k = orphans[epoch];
-    if (k == null) throw IntegrityException('no orphan key for epoch $epoch');
-    return derive(k, 'record', [app, poolId]);
+  /// The record key of orphan [index] held for [epoch].
+  Future<Uint8List> orphanRecordKey(int epoch, int index) async {
+    final ks = orphans[epoch];
+    if (ks == null || index >= ks.length) {
+      throw IntegrityException('no orphan key $index for epoch $epoch');
+    }
+    return derive(ks[index], 'record', [app, poolId]);
   }
 
-  /// Moves the held key of [epoch] to [orphans], since the chain binds that epoch
-  /// to another key. Its auth and record key go with it. An orphan already held
-  /// for [epoch] is wiped: one epoch has one orphan at a time.
+  /// How many orphans [epoch] holds.
+  int orphanCount(int epoch) => orphans[epoch]?.length ?? 0;
+
+  /// Holds the key of [epoch] as one more orphan, since the chain binds that
+  /// epoch to another key. Its auth and record key go with it.
   void orphanEpoch(int epoch) {
-    wipeBytes(orphans[epoch] ?? Uint8List(0));
-    orphans[epoch] = epochs.remove(epoch)!;
+    (orphans[epoch] ??= <Uint8List>[]).add(epochs.remove(epoch)!);
     final a = auths.remove(epoch);
     if (a != null) wipeBytes(a);
     final r = _recordKeys.remove(epoch);
     if (r != null) wipeBytes(r);
   }
 
-  /// Wipes the orphaned key of [epoch], once no record sealed under it is left.
-  void dropOrphan(int epoch) {
-    final k = orphans.remove(epoch);
-    if (k != null) wipeBytes(k);
+  /// Wipes orphan [index] of [epoch], once no record sealed under it is left.
+  void dropOrphan(int epoch, int index) {
+    final ks = orphans[epoch]!;
+    wipeBytes(ks.removeAt(index));
+    if (ks.isEmpty) orphans.remove(epoch);
   }
 
   /// Drops every epoch key below [epoch]. Their record keys go with them.
@@ -104,7 +112,13 @@ class PoolKeys {
     _wipeBelow(epochs, epoch);
     auths.removeWhere((e, _) => e < epoch);
     _wipeBelow(_recordKeys, epoch);
-    _wipeBelow(orphans, epoch);
+    for (final e in orphans.keys.toList()) {
+      if (e >= epoch) continue;
+      for (final k in orphans[e]!) {
+        wipeBytes(k);
+      }
+      orphans.remove(e);
+    }
   }
 
   /// Wipes every key this object holds. A pool's keys are dropped with it, so
@@ -120,8 +134,10 @@ class PoolKeys {
     for (final k in _recordKeys.values) {
       wipeBytes(k);
     }
-    for (final k in orphans.values) {
-      wipeBytes(k);
+    for (final ks in orphans.values) {
+      for (final k in ks) {
+        wipeBytes(k);
+      }
     }
     epochs.clear();
     auths.clear();
