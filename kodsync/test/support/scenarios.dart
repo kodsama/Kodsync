@@ -744,8 +744,9 @@ void defineScenarios(Future<Env> Function() makeEnv) {
         words: kit.wordsText,
         adapter: c.adapter,
       ),
-      // The pool's kit packages went with the pool.
-      throwsA(isA<WrongRecoveryWordsException>()),
+      // The delete keeps the chain it extends, kit package included, but the
+      // wraps of the pool's keys went with the pool, so the words open nothing.
+      throwsA(isA<IntegrityException>()),
     );
   });
 

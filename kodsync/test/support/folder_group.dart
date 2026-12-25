@@ -37,6 +37,25 @@ Future<void> writeStoredPoolJson(
   Uint8List.fromList(utf8.encode(jsonEncode(pool))),
 );
 
+/// A folder that runs [beforeWrite] just before the first write under [prefix],
+/// or before every such write when [repeat] is set: another device's entry lands
+/// at the head the writer read.
+class RacingFolder extends MemoryFolderStore {
+  Future<void> Function()? beforeWrite;
+  String prefix = '';
+  bool repeat = false;
+
+  @override
+  Future<bool> writeOnce(String path, Uint8List bytes) async {
+    final hook = beforeWrite;
+    if (hook != null && path.startsWith(prefix)) {
+      if (!repeat) beforeWrite = null;
+      await hook();
+    }
+    return super.writeOnce(path, bytes);
+  }
+}
+
 /// The chain head seq the pool record stores on [secrets].
 Future<int> storedHeadSeq(SecretStore secrets) async {
   final chain =
@@ -257,6 +276,7 @@ Future<FolderGroup> folderGroup(
   DateTime Function()? clock,
   FeedArchive? ownerArchive,
   Future<void> Function(Duration)? ownerSleep,
+  Map<int, FeedArchive> joinerArchives = const {},
 }) async {
   final store = folder ?? MemoryFolderStore();
   final secrets = <SecretStore>[MemorySecretStore()];
@@ -281,6 +301,7 @@ Future<FolderGroup> folderGroup(
       seed + i,
       secrets: secrets[i],
       folder: store,
+      archive: joinerArchives[i],
       clock: clock,
     );
     await joiner.open();

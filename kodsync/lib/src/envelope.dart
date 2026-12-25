@@ -162,11 +162,13 @@ int? peekEpoch(Uint8List data) =>
 
 /// Opens [data] stored under [recordId]. Throws [IntegrityException] for any
 /// failure: bad header, unknown epoch, seal, a record id that does not match
-/// the opened collection and id, bad compression.
+/// the opened collection and id, bad compression. With [underOrphan], the
+/// record opens under the orphaned key of its epoch instead of the held one.
 Future<OpenedRecord> openRecordData({
   required PoolKeys keys,
   required String recordId,
   required Uint8List data,
+  bool underOrphan = false,
 }) async {
   if (data.length < kRecordOverhead) {
     throw const IntegrityException('record too short');
@@ -184,7 +186,7 @@ Future<OpenedRecord> openRecordData({
     throw const IntegrityException('unknown record flags');
   }
   final epoch = ByteData.sublistView(header).getUint32(2);
-  if (!keys.epochs.containsKey(epoch)) {
+  if (!underOrphan && !keys.epochs.containsKey(epoch)) {
     throw IntegrityException('no key for epoch $epoch');
   }
   final headerReader = ByteReader(header)..take(6);
@@ -199,7 +201,9 @@ Future<OpenedRecord> openRecordData({
     Uint8List.fromList(headerReader.take(kChainHashBytes)),
   );
   final plain = await openSym(
-    key: await keys.recordKey(epoch),
+    key: underOrphan
+        ? await keys.orphanRecordKey(epoch)
+        : await keys.recordKey(epoch),
     label: _label,
     context: _context(keys: keys, recordId: recordId, header: header),
     sealed: Uint8List.sublistView(data, kHeaderBytes),

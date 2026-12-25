@@ -16,31 +16,12 @@ import 'package:test/test.dart';
 
 import 'support/folder_group.dart';
 
-import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
-
 import 'support/memory_feed_archive.dart';
-
-/// A folder that runs [beforeWrite] once, just before the first write under
-/// [prefix]: another device's entry lands at the head the writer read.
-class _RacingFolder extends MemoryFolderStore {
-  Future<void> Function()? beforeWrite;
-  String prefix = '';
-
-  @override
-  Future<bool> writeOnce(String path, Uint8List bytes) async {
-    final hook = beforeWrite;
-    if (hook != null && path.startsWith(prefix)) {
-      beforeWrite = null;
-      await hook();
-    }
-    return super.writeOnce(path, bytes);
-  }
-}
 
 void main() {
   group('rekeying a device in a folder pool', () {
     test('a rekey that loses the chain race keeps the old key', () async {
-      final folder = _RacingFolder();
+      final folder = RacingFolder();
       final g = await folderGroup(2, folder: folder);
       final member = g.devices[1];
       final memberId = member.device.id;
@@ -415,7 +396,7 @@ void main() {
   group('two members rotating one due pool at once', () {
     // A device leaves, which leaves the pool due. The creator is the most senior
     // member, so its rotate wins a fork at the seq both rotates name.
-    Future<FolderGroup> dueAfterLeave(_RacingFolder folder) async {
+    Future<FolderGroup> dueAfterLeave(RacingFolder folder) async {
       final g = await folderGroup(3, folder: folder);
       await g.syncAll();
       await g.devices[2].leavePool(adapter: g.adapters[2]);
@@ -437,7 +418,7 @@ void main() {
 
     test('the junior that rotates first adopts the senior rotate that takes '
         'the seq', () async {
-      final folder = _RacingFolder();
+      final folder = RacingFolder();
       final g = await dueAfterLeave(folder);
       final junior = g.devices[1].device.id;
       // The senior's sync runs just before the junior's rotate lands, so the
@@ -450,7 +431,7 @@ void main() {
 
     test('the junior whose rotate lands first and reads back alone still '
         'adopts the senior rotate that lands later', () async {
-      final folder = _RacingFolder();
+      final folder = RacingFolder();
       final g = await dueAfterLeave(folder);
       final senior = g.devices[0].device.id;
       // The junior rotates while the senior's rotate is still unwritten, so the

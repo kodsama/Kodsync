@@ -30,9 +30,11 @@ class PoolKeys {
     required Uint8List naming,
     required Map<int, Uint8List> epochs,
     Map<int, Uint8List> auths = const {},
+    Map<int, Uint8List> orphans = const {},
   }) : naming = Uint8List.fromList(naming),
        epochs = _copyValues(epochs),
-       auths = _copyValues(auths);
+       auths = _copyValues(auths),
+       orphans = _copyValues(orphans);
 
   static Map<int, Uint8List> _copyValues(Map<int, Uint8List> m) => {
     for (final e in m.entries) e.key: Uint8List.fromList(e.value),
@@ -46,6 +48,11 @@ class PoolKeys {
   /// The auth tag each held epoch arrived with, kept so this device can offer
   /// the epoch on in a welcome after its predecessor key is gone.
   final Map<int, Uint8List> auths;
+
+  /// Keys of epochs the chain now binds to another key: the loser of a rotation
+  /// that lost its fork. They open what was sealed under them before this device
+  /// learned of the winner, until that content is sealed again.
+  final Map<int, Uint8List> orphans;
 
   final Map<int, Uint8List> _recordKeys = {};
   String? _keyword;
@@ -67,11 +74,37 @@ class PoolKeys {
     return a;
   }
 
+  /// The record key of the orphaned epoch [epoch].
+  Future<Uint8List> orphanRecordKey(int epoch) async {
+    final k = orphans[epoch];
+    if (k == null) throw IntegrityException('no orphan key for epoch $epoch');
+    return derive(k, 'record', [app, poolId]);
+  }
+
+  /// Moves the held key of [epoch] to [orphans], since the chain binds that epoch
+  /// to another key. Its auth and record key go with it. An orphan already held
+  /// for [epoch] is wiped: one epoch has one orphan at a time.
+  void orphanEpoch(int epoch) {
+    wipeBytes(orphans[epoch] ?? Uint8List(0));
+    orphans[epoch] = epochs.remove(epoch)!;
+    final a = auths.remove(epoch);
+    if (a != null) wipeBytes(a);
+    final r = _recordKeys.remove(epoch);
+    if (r != null) wipeBytes(r);
+  }
+
+  /// Wipes the orphaned key of [epoch], once no record sealed under it is left.
+  void dropOrphan(int epoch) {
+    final k = orphans.remove(epoch);
+    if (k != null) wipeBytes(k);
+  }
+
   /// Drops every epoch key below [epoch]. Their record keys go with them.
   void dropBelow(int epoch) {
     _wipeBelow(epochs, epoch);
     auths.removeWhere((e, _) => e < epoch);
     _wipeBelow(_recordKeys, epoch);
+    _wipeBelow(orphans, epoch);
   }
 
   /// Wipes every key this object holds. A pool's keys are dropped with it, so
@@ -87,9 +120,13 @@ class PoolKeys {
     for (final k in _recordKeys.values) {
       wipeBytes(k);
     }
+    for (final k in orphans.values) {
+      wipeBytes(k);
+    }
     epochs.clear();
     auths.clear();
     _recordKeys.clear();
+    orphans.clear();
   }
 
   Future<Uint8List> recordKey(int epoch) async =>
