@@ -128,11 +128,29 @@ class _WrapStore implements FolderReader {
   void put(String path, Uint8List bytes) => _files[path] = bytes;
 }
 
+/// The ids of the devices [chain] shows as active.
+Set<String> _activeIds(ChainState chain) => {
+  for (final e in chain.devices.entries)
+    if (e.value.active) e.key,
+};
+
 /// A running peer server. Its [endpoints] are the addresses the device posts
 /// in its presence and the ones other devices dial. [close] stops serving;
 /// sessions already running finish first.
 class PeerServer {
   PeerServer._(this.endpoints, this._listener, this._onClose, this.relayToken);
+
+  final StreamController<PeerSessionEvent> _sessions =
+      StreamController<PeerSessionEvent>.broadcast();
+
+  /// The outcome of each inbound session that runs an exchange or fails: what
+  /// it applied, whether it changed the membership, or why it failed. Events
+  /// are not kept for a listener that is not there yet. Closed by [close].
+  Stream<PeerSessionEvent> get sessions => _sessions.stream;
+
+  void _report(PeerSessionEvent event) {
+    if (!_sessions.isClosed) _sessions.add(event);
+  }
 
   /// Every address the server listens at, IPv4 first. Empty when the device
   /// has none another device can dial: then only the relay reaches it.
@@ -162,6 +180,7 @@ class PeerServer {
     await _waiting?.close();
     await _subscription?.cancel();
     await _listener.close();
+    await _sessions.close();
     _onClose(this);
   }
 }
@@ -965,7 +984,8 @@ extension _PeerServing on Kodsync {
   /// server's [kInboundQueueMax] slots until it ends, so sockets that never
   /// complete a handshake cannot hold up members or this device's sync, and a
   /// flood of connections cannot queue without bound. Any failure closes the
-  /// connection and is not thrown to the listener.
+  /// connection and is not thrown to the listener; it is reported on
+  /// [PeerServer.sessions] instead.
   Future<void> _queueInbound(
     PeerServer server,
     PeerChannel channel,
@@ -996,8 +1016,9 @@ extension _PeerServing on Kodsync {
       final TlsSession tls;
       try {
         tls = await _acceptTls(bounded);
-      } on Object {
+      } on Object catch (e) {
         await bounded.close().then((_) {}, onError: (Object _) {});
+        server._report(PeerSessionEvent(error: e));
         return;
       } finally {
         _releaseUnauthed(server, source);
@@ -1005,6 +1026,7 @@ extension _PeerServing on Kodsync {
       // The connection budget starts now, not when the body gets its turn, so a
       // body queued behind a local call cannot outlive it.
       bounded.reset(kPeerConnectionMax);
+      String? member;
       try {
         await _exclusive(() async {
           final id = _memberIdOf(_requirePool, tls.peerPublicKey);
@@ -1012,15 +1034,28 @@ extension _PeerServing on Kodsync {
             await _serveRecovery(tls);
             return;
           }
-          await _answerMember(
+          member = id;
+          final before = _activeIds(_requirePool.chain);
+          final report = await _answerMember(
             PeerSession(tls, peerKey: tls.peerPublicKey, peerDeviceId: id),
             adapter,
             endpoint: endpoint,
             relayed: relayed,
           );
+          if (report == null) return;
+          final after = _activeIds(_requirePool.chain);
+          server._report(
+            PeerSessionEvent(
+              deviceId: id,
+              report: report,
+              membershipChanged:
+                  !(before.containsAll(after) && after.containsAll(before)),
+            ),
+          );
         });
-      } on Object {
+      } on Object catch (e) {
         await tls.close();
+        server._report(PeerSessionEvent(deviceId: member, error: e));
       }
     } finally {
       server._inbound--;
@@ -1298,8 +1333,9 @@ extension _PeerRecovery on Kodsync {
 
   /// Member: answers an active member's session. Both sides send their endpoint
   /// first. A joiner that recovered asks for the epoch wraps with one byte
-  /// instead of an endpoint, and gets them; any other session is an exchange.
-  Future<void> _answerMember(
+  /// instead of an endpoint, and gets them; any other session is an exchange,
+  /// whose report is returned. The fetches return null.
+  Future<PeerSyncReport?> _answerMember(
     PeerSession session,
     SyncAdapter adapter, {
     required String endpoint,
@@ -1313,7 +1349,7 @@ extension _PeerRecovery on Kodsync {
       } finally {
         await session.close();
       }
-      return;
+      return null;
     }
     if (first.length == 1 && first[0] == _tagWrapsFetch) {
       try {
@@ -1323,9 +1359,9 @@ extension _PeerRecovery on Kodsync {
       } finally {
         await session.close();
       }
-      return;
+      return null;
     }
-    await _exchangeOn(
+    return _exchangeOn(
       session,
       adapter,
       endpoint: endpoint,

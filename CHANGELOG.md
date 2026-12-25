@@ -44,6 +44,9 @@ the release pipeline.
 - `MalformedListingException`: a store raises it for a listing it cannot read as names. At a
   top-level listing it takes the route down, as `FolderLimitException` does.
 
+- `PeerServer.sessions` reports each inbound peer session that ran an exchange or failed, as a
+  `PeerSessionEvent` (member, report, membership change, error). `close()` ends it. (#27)
+
 ### Security
 
 - A head that fails to open under a key this device holds, or names an epoch the chain has not
