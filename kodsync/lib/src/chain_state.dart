@@ -1,8 +1,10 @@
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'chain.dart';
 import 'chain_rules.dart';
 import 'codec.dart';
+import 'crypto.dart';
 import 'feed_state.dart';
 
 /// One device as the verified chain names it. An inactive device keeps its
@@ -90,12 +92,16 @@ class ChainState with ChainMembership implements ChainFacts {
     required this.currentEpoch,
     required this.rotationDue,
     required Map<int, EpochBinding> epochs,
+    required Map<String, FeedAck> acks,
+    required Map<String, int> confirmed,
     this.kitReceivedAt,
     this.pending,
     this.kitSpent = false,
     this.deleted = false,
   }) : devices = Map.unmodifiable(devices),
-       epochs = Map.unmodifiable(epochs);
+       epochs = Map.unmodifiable(epochs),
+       acks = Map.unmodifiable(acks),
+       confirmed = Map.unmodifiable(confirmed);
 
   /// Before genesis. The first entry must have sequence 0 and a zero prev,
   /// which is what [ChainHead]'s next values give here.
@@ -114,15 +120,20 @@ class ChainState with ChainMembership implements ChainFacts {
         currentEpoch: 0,
         rotationDue: false,
         epochs: const {},
+        acks: const {},
+        confirmed: const {},
       );
 
   /// The chain a feed read verified, as the pool's stored chain. [view] must
-  /// have a head.
+  /// have a head. [acks] and [confirmed] are the members' acks the read merged
+  /// and the seqs they confirm (see [confirmedAfter]).
   factory ChainState.fromVerifiedView(
     ChainView view, {
     required String app,
     required String poolId,
     int? kitReceivedAt,
+    Map<String, FeedAck> acks = const {},
+    Map<String, int> confirmed = const {},
   }) {
     final head = view.head;
     if (head == null) throw StateError('a chain view without a head');
@@ -165,8 +176,67 @@ class ChainState with ChainMembership implements ChainFacts {
       kitSpent: view.kitSpent,
       deleted: view.deleted,
       kitReceivedAt: kitReceivedAt,
+      acks: acks,
+      confirmed: confirmed,
     );
   }
+
+  /// The confirmed seq of each member once [view] is stored over [held], which
+  /// is null for a pool this device has not stored. An ack whose head [view]
+  /// holds raises its member's value to that seq, so the value is the highest
+  /// stored seq the member has acknowledged. A value never passes the first
+  /// entry [view] drops from [held]: the entries after it were built on another
+  /// branch, so what the member named there is gone.
+  static Map<String, int> confirmedAfter({
+    required ChainState? held,
+    required ChainView view,
+    required Map<String, FeedAck> acks,
+  }) {
+    final out = Map.of(held?.confirmed ?? const <String, int>{});
+    for (final e in acks.entries) {
+      final head = e.value.head;
+      if (view.hasEntry(head.seq, head.hash)) {
+        out[e.key] = max(out[e.key] ?? -1, head.seq);
+      }
+    }
+    final cut = held?.divergence(view);
+    if (cut != null) out.updateAll((_, seq) => min(seq, cut - 1));
+    return out;
+  }
+
+  /// The first seq where [view] lacks the entry this chain holds there, or null
+  /// when it holds them all.
+  int? divergence(ChainView view) {
+    for (var seq = 0; seq < hashes.length; seq++) {
+      if (!view.hasEntry(seq, hashes[seq])) return seq;
+    }
+    return null;
+  }
+
+  /// Whether [view] may replace this chain. It holds every entry here, or the
+  /// first entry it drops is one that a fork in [view] listed as a contender:
+  /// the fork settled the other way, and the entries after it were built on the
+  /// loser. Any other drop is a read that lacks entries, such as a folder that
+  /// withholds a segment the archive does not hold, and the chain stays.
+  Future<bool> admits(ChainView view) async {
+    final cut = divergence(view);
+    if (cut == null) return true;
+    for (final fork in view.forks) {
+      if (fork.seq != cut) continue;
+      for (final raw in fork.entries) {
+        if (constantTimeEquals(await sha512(raw), hashes[cut])) return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether [other] has the same head and acks. The head fixes the entries
+  /// and so the state they make, and [confirmed] only moves with a head or an
+  /// ack, so a store of [other] would write nothing new.
+  bool sameAs(ChainState other) =>
+      head.seq == other.head.seq &&
+      constantTimeEquals(head.hash, other.head.hash) &&
+      sameFeedAcks(acks, other.acks);
 
   final String app;
   final String poolId;
@@ -216,6 +286,15 @@ class ChainState with ChainMembership implements ChainFacts {
   /// Bindings for epochs 2 and up. Epoch 1 is bound by genesis, which has no
   /// rotate entry.
   final Map<int, EpochBinding> epochs;
+
+  /// The newest ack of each member, kept across reads so a member's ack counts
+  /// at a fork even when the folder no longer shows its segment.
+  final Map<String, FeedAck> acks;
+
+  /// The highest stored seq at which each member's ack head is in this chain.
+  /// Every stored entry up to it lies on that member's acked path, so a member
+  /// that signed a sibling of such an entry loses its own (see [evaluateChain]).
+  final Map<String, int> confirmed;
 
   /// The open recovery, if one is. Only one may be open.
   final PendingRecovery? pending;
@@ -274,6 +353,15 @@ class ChainState with ChainMembership implements ChainFacts {
             'boxPub': b64u(pending!.boxPub),
             'startHash': b64u(pending!.startHash),
           },
+    'acks': {
+      for (final e in acks.entries)
+        e.key: {
+          'feedSeq': e.value.feedSeq,
+          'seq': e.value.head.seq,
+          'hash': b64u(e.value.head.hash),
+        },
+    },
+    'confirmed': confirmed,
     'kitSpent': kitSpent,
     'deleted': deleted,
   };
@@ -317,6 +405,14 @@ class ChainState with ChainMembership implements ChainFacts {
     };
     // Stores from before recovery was in the chain have neither key.
     final pj = json['pending'] as Map<String, Object?>?;
+    final acks = <String, FeedAck>{};
+    for (final e in (json['acks']! as Map<String, Object?>).entries) {
+      final a = e.value! as Map<String, Object?>;
+      acks[e.key] = (
+        feedSeq: a['feedSeq']! as int,
+        head: ChainHead(a['seq']! as int, bytes(a['hash'])),
+      );
+    }
     return ChainState._(
       app: app,
       poolId: poolId,
@@ -343,6 +439,11 @@ class ChainState with ChainMembership implements ChainFacts {
       // Absent in states stored before the chain tracked rotation.
       rotationDue: json['rotationDue'] as bool? ?? false,
       epochs: epochs,
+      acks: acks,
+      confirmed: {
+        for (final e in (json['confirmed']! as Map<String, Object?>).entries)
+          e.key: e.value! as int,
+      },
     );
   }
 }

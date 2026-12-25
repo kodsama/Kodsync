@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'chain.dart';
 import 'codec.dart';
 import 'config.dart';
 import 'crypto.dart';
@@ -122,9 +123,10 @@ class FeedWriter {
   }
 
   /// Publishes what this device has verified, so the members can tell which
-  /// segments of its feed they may compact away.
-  Future<Uint8List> publishSeen(Map<String, int> seen) =>
-      append([FeedEntry(FeedKind.seen, encodeSeenVector(seen))]);
+  /// segments of its feed they may compact away, and the chain head it has
+  /// adopted, which is its ack.
+  Future<Uint8List> publishSeen(ChainHead head, Map<String, int> seen) =>
+      append([FeedEntry(FeedKind.seen, encodeSeenVector(head, seen))]);
 
   /// Compacts this device's feed by generation. Writes one snapshot segment
   /// that carries what still matters: the record versions this device heads,
@@ -141,8 +143,10 @@ class FeedWriter {
     if (high == null) return;
     final floor = _deletionFloor(view, activeMembers);
     // A snapshot that deletes nothing only adds a segment, so it waits until
-    // every other active member has verified some of this feed.
-    if (floor == null) return;
+    // every other active member has verified some of this feed. A view with no
+    // head verified no member's feed, so the floor is null then too.
+    final head = view.chain.head;
+    if (floor == null || head == null) return;
     // Another member's head can stop counting (a rollback, a removal), and then
     // the version it superseded is the record's only head left.
     final named = {
@@ -173,7 +177,7 @@ class FeedWriter {
     final generation = await _snapshotGeneration() + 1;
     carried
       ..add(FeedEntry(FeedKind.generation, encodeGeneration(generation)))
-      ..add(FeedEntry(FeedKind.seen, encodeSeenVector(view.seen)));
+      ..add(FeedEntry(FeedKind.seen, encodeSeenVector(head, view.seen)));
     if (carried.length > kFeedMaxEntries) {
       throw SegmentTooLargeException(
         'the live state needs ${carried.length} entries; one snapshot holds $kFeedMaxEntries',

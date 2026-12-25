@@ -8,7 +8,7 @@ import 'support/admit.dart';
 import 'support/folder_group.dart';
 import 'support/memory_feed_archive.dart';
 
-import 'package:kodsync/src/feed.dart' show FeedKind, Segment;
+import 'package:kodsync/src/feed.dart' show FeedKind, Segment, parseSeenVector;
 import 'package:kodsync/src/folder_pairing.dart' show answerPath, welcomePath;
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 
@@ -236,4 +236,95 @@ void main() {
       );
     });
   });
+
+  group('a member whose own entry lost a fork', () {
+    test('stores the winner, publishes its head and writes again', () async {
+      final folder = _RacingFolder();
+      final g = await folderGroup(3, folder: folder);
+      await g.syncAll();
+      final member = g.devices[1];
+      // A member's sync after the others' last writes publishes its vector, so
+      // the sync in the race changes only the head it publishes.
+      await member.sync(g.adapters[1]);
+      final before = await storedHeadSeq(g.secrets[1]);
+      // The joiner's offer is made before the race, so the member's admission
+      // of it is the member's own entry.
+      final joiner = folderDevice('joiner', 9, folder: folder);
+      await joiner.open();
+      final offer = await joiner.openOffer(adapter: MemoryAdapter());
+      final approval = await member.approveOffer(
+        await member.readOffer(offer.qrText),
+      );
+      await revealOffer(member, approval, joiner, offer);
+      // The owner's removal of the third device is written after the member's
+      // admission lands at the same seq, and the member's sync reads that
+      // admission before the removal is in the folder: the member stores it.
+      var storedAtRace = -1;
+      int? seenAtRace;
+      folder.prefix = 'feeds/${g.owner.device.id}/';
+      folder.beforeWrite = () async {
+        await member.admitDevice(approval);
+        await member.sync(g.adapters[1]);
+        storedAtRace = await storedHeadSeq(g.secrets[1]);
+        seenAtRace = newestSeenHeadSeq(folder, member.device.id);
+      };
+      await g.owner.removeDevice(g.devices[2].device.id);
+      expect(storedAtRace, before + 1);
+      // The sync that stored the admission published its head in that sync.
+      expect(seenAtRace, before + 1);
+
+      // The owner's removal wins the seq, so the admission is not in the chain.
+      // The member follows the winner and can write.
+      final report = await member.sync(g.adapters[1]);
+      expect(report.writesHeld, isFalse);
+      expect(report.refusals.map((r) => r.kind), [FolderRefusalKind.fork]);
+      expect(await storedHeadSeq(g.secrets[1]), before + 2);
+      expect(newestSeenHeadSeq(folder, member.device.id), before + 2);
+      g.adapters[1].put(
+        'notes',
+        'after',
+        'written after the fork',
+        modifiedMs: 5,
+      );
+      final written = await member.sync(g.adapters[1]);
+      expect(written.writesHeld, isFalse);
+      await g.owner.sync(g.adapters[0]);
+      expect(g.adapters[0].text('notes', 'after'), 'written after the fork');
+    });
+  });
+}
+
+/// A store that runs [beforeWrite] once, before the first write under [prefix],
+/// as a provider does when another device writes into the same seq meanwhile.
+class _RacingFolder extends MemoryFolderStore {
+  Future<void> Function()? beforeWrite;
+  String prefix = '';
+
+  @override
+  Future<bool> writeOnce(String path, Uint8List bytes) async {
+    final hook = beforeWrite;
+    if (hook != null && path.startsWith(prefix)) {
+      beforeWrite = null;
+      await hook();
+    }
+    return super.writeOnce(path, bytes);
+  }
+}
+
+/// The seq of the chain head in the newest seen entry of [device]'s feed, or
+/// null when the folder holds none.
+int? newestSeenHeadSeq(MemoryFolderStore folder, String device) {
+  final seqs =
+      folder.files.keys
+          .where((p) => p.startsWith('feeds/$device/'))
+          .map((p) => int.parse(p.split('/').last.split('.').first))
+          .toList()
+        ..sort((a, b) => b.compareTo(a));
+  for (final seq in seqs) {
+    final segment = Segment.parse(folder.files['feeds/$device/$seq.seg']!);
+    for (final e in segment.entries) {
+      if (e.kind == FeedKind.seen) return parseSeenVector(e.bytes).head.seq;
+    }
+  }
+  return null;
 }

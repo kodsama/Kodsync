@@ -103,17 +103,25 @@ void main() {
   });
 
   group('seen vector', () {
-    test('a vector with distinct devices parses', () {
+    final head = cat([u64(7), Uint8List(64)..[0] = 9]);
+
+    test('a vector with its head and distinct devices parses', () {
       final v = parseSeenVector(
-        cat([u32(2), lpStr('a'), u64(1), lpStr('b'), u64(2)]),
+        cat([head, u32(2), lpStr('a'), u64(1), lpStr('b'), u64(2)]),
       );
-      expect(v, {'a': 1, 'b': 2});
+      expect(v.head.seq, 7);
+      expect(v.head.hash[0], 9);
+      expect(v.seen, {'a': 1, 'b': 2});
+    });
+
+    test('a vector without its head is refused', () {
+      expect(() => parseSeenVector(cat([u32(0)])), throwsFormatException);
     });
 
     test('a repeated device is refused', () {
       expect(
         () => parseSeenVector(
-          cat([u32(2), lpStr('a'), u64(1), lpStr('a'), u64(2)]),
+          cat([head, u32(2), lpStr('a'), u64(1), lpStr('a'), u64(2)]),
         ),
         throwsFormatException,
       );

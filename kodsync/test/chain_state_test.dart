@@ -18,6 +18,14 @@ final _rand = Random(7);
 Uint8List _bytes(int n) =>
     Uint8List.fromList(List.generate(n, (_) => _rand.nextInt(256)));
 
+/// Whether hash [a] sorts before hash [b].
+bool _lowerHash(Uint8List a, Uint8List b) {
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return a[i] < b[i];
+  }
+  return false;
+}
+
 class _Person {
   _Person(this.id, this.sign, this.box);
 
@@ -1031,6 +1039,209 @@ void main() {
       expect(reloaded.head.hash, saved.head.hash);
       expect(reloaded.isActive(bob.id), isTrue);
       expect(reloaded.currentEpoch, 1);
+    });
+  });
+
+  group('acks in the stored chain', () {
+    test(
+      'the newest acks and the confirmed seqs survive a save and reload',
+      () async {
+        await chain.add(
+          ChainKind.add,
+          alice.id,
+          ChainPayload.add(
+            deviceId: bob.id,
+            signPub: bob.signPub,
+            boxPub: bob.boxPub,
+          ),
+          alice.sign,
+        );
+        final state = await chain.replay();
+        final acked = ChainState.fromVerifiedView(
+          await evaluateChain(
+            app: _app,
+            poolId: _pool,
+            raw: List.of(chain.raws),
+          ),
+          app: _app,
+          poolId: _pool,
+          acks: {bob.id: (feedSeq: 4, head: state.head)},
+          confirmed: {bob.id: 1},
+        );
+        final stored =
+            jsonDecode(jsonEncode(acked.toJson())) as Map<String, Object?>;
+        final reloaded = ChainState.fromJson(
+          app: _app,
+          poolId: _pool,
+          json: stored,
+        );
+        expect(reloaded.acks[bob.id]!.feedSeq, 4);
+        expect(reloaded.acks[bob.id]!.head.seq, 1);
+        expect(reloaded.acks[bob.id]!.head.hash, state.head.hash);
+        expect(reloaded.confirmed, {bob.id: 1});
+      },
+    );
+
+    test('a confirmed seq rises to the ack the view holds, and stops at the '
+        'first stored entry the view drops', () async {
+      await chain.add(
+        ChainKind.add,
+        alice.id,
+        ChainPayload.add(
+          deviceId: bob.id,
+          signPub: bob.signPub,
+          boxPub: bob.boxPub,
+        ),
+        alice.sign,
+      );
+      await chain.add(
+        ChainKind.add,
+        alice.id,
+        ChainPayload.add(
+          deviceId: carol.id,
+          signPub: carol.signPub,
+          boxPub: carol.boxPub,
+        ),
+        alice.sign,
+      );
+      final bobHash = await sha512(chain.raws[1]);
+      final carolHash = await sha512(chain.raws[2]);
+      final held = ChainState.fromVerifiedView(
+        await evaluateChain(app: _app, poolId: _pool, raw: List.of(chain.raws)),
+        app: _app,
+        poolId: _pool,
+        confirmed: {bob.id: 1, carol.id: 2},
+      );
+      // The view drops Carol's entry at seq 2 and keeps Bob's at seq 1.
+      final view = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: chain.raws.take(2).toList(),
+      );
+      final acks = {
+        bob.id: (feedSeq: 3, head: ChainHead(1, bobHash)),
+        carol.id: (feedSeq: 3, head: ChainHead(2, carolHash)),
+      };
+      expect(ChainState.confirmedAfter(held: held, view: view, acks: acks), {
+        bob.id: 1,
+        carol.id: 1,
+      });
+      final full = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: List.of(chain.raws),
+      );
+      expect(
+        ChainState.confirmedAfter(
+          held: null,
+          view: full,
+          acks: {carol.id: (feedSeq: 1, head: ChainHead(2, carolHash))},
+        ),
+        {carol.id: 2},
+      );
+    });
+  });
+
+  group('admitting a view', () {
+    test('a view that holds every stored entry is admitted', () async {
+      await chain.add(
+        ChainKind.add,
+        alice.id,
+        ChainPayload.add(
+          deviceId: bob.id,
+          signPub: bob.signPub,
+          boxPub: bob.boxPub,
+        ),
+        alice.sign,
+      );
+      final stored = await chain.replay();
+      await chain.add(
+        ChainKind.add,
+        alice.id,
+        ChainPayload.add(
+          deviceId: carol.id,
+          signPub: carol.signPub,
+          boxPub: carol.boxPub,
+        ),
+        alice.sign,
+      );
+      final view = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: List.of(chain.raws),
+      );
+      expect(await stored.admits(view), isTrue);
+    });
+
+    test('a view that drops a stored entry no fork settled is not admitted', () async {
+      await chain.add(
+        ChainKind.add,
+        alice.id,
+        ChainPayload.add(
+          deviceId: bob.id,
+          signPub: bob.signPub,
+          boxPub: bob.boxPub,
+        ),
+        alice.sign,
+      );
+      final stored = await chain.replay();
+      // A read that lacks Bob's entry, as a folder withholding a segment does.
+      final view = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [chain.raws.first],
+      );
+      expect(stored.divergence(view), 1);
+      expect(await stored.admits(view), isFalse);
+    });
+
+    test('a view that settles a fork the other way admits the stored entry the '
+        'fork dropped', () async {
+      final genesisHead = await chain.head();
+      final first = await chain.build(
+        ChainKind.add,
+        alice.id,
+        ChainPayload.add(
+          deviceId: bob.id,
+          signPub: bob.signPub,
+          boxPub: bob.boxPub,
+        ),
+        alice.sign,
+        at: genesisHead,
+      );
+      final rival = await chain.build(
+        ChainKind.add,
+        alice.id,
+        ChainPayload.add(
+          deviceId: carol.id,
+          signPub: carol.signPub,
+          boxPub: carol.boxPub,
+        ),
+        alice.sign,
+        at: genesisHead,
+      );
+      // Both are adds by one member at one seq, so the lower hash wins. The
+      // stored chain holds the loser.
+      final loser = _lowerHash(await sha512(first), await sha512(rival))
+          ? rival
+          : first;
+      final stored = ChainState.fromVerifiedView(
+        await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: [chain.raws.first, loser],
+        ),
+        app: _app,
+        poolId: _pool,
+      );
+      final view = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [chain.raws.first, first, rival],
+      );
+      expect(view.head!.hash, isNot(stored.head.hash));
+      expect(stored.divergence(view), 1);
+      expect(await stored.admits(view), isTrue);
     });
   });
 

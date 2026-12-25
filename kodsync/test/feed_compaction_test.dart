@@ -17,6 +17,7 @@ import 'support/memory_feed_archive.dart';
 
 const _app = 'notes';
 const _pool = 'K7M2XD4RTPV9QW3H';
+final _seenHead = ChainHead(0, ChainHead.zeroHash);
 
 class _Folder implements FolderStore {
   final Map<String, Uint8List> files = {};
@@ -172,7 +173,7 @@ void main() {
       await p.ownerWriter.append([
         _record(1, parents: [v1]),
       ]);
-      await p.bobWriter.publishSeen({});
+      await p.bobWriter.publishSeen(_seenHead, {});
 
       await p.ownerWriter.compact(
         view: await p.view(p.ownerArchive),
@@ -202,7 +203,7 @@ void main() {
       await p.ownerWriter.append([
         _record(1, parents: [v1]),
       ]);
-      await p.bobWriter.publishSeen({'AAAAAAAAAAAAAAAAAAAAAA': 1});
+      await p.bobWriter.publishSeen(_seenHead, {'AAAAAAAAAAAAAAAAAAAAAA': 1});
 
       await p.ownerWriter.compact(
         view: await p.view(p.ownerArchive),
@@ -235,7 +236,7 @@ void main() {
       await p.ownerWriter.append([_record(1)]);
       await p.ownerWriter.append([_record(2)]);
       await p.ownerWriter.append([_record(3)]);
-      await p.bobWriter.publishSeen({'AAAAAAAAAAAAAAAAAAAAAA': 99});
+      await p.bobWriter.publishSeen(_seenHead, {'AAAAAAAAAAAAAAAAAAAAAA': 99});
 
       await p.ownerWriter.compact(
         view: await p.view(p.ownerArchive),
@@ -260,7 +261,7 @@ void main() {
         _record(1, parents: [v1]),
       ]);
 
-      await p.bobWriter.publishSeen({'AAAAAAAAAAAAAAAAAAAAAA': 1});
+      await p.bobWriter.publishSeen(_seenHead, {'AAAAAAAAAAAAAAAAAAAAAA': 1});
 
       await p.ownerWriter.compact(
         view: await p.view(p.ownerArchive),
@@ -292,7 +293,7 @@ void main() {
         await p.ownerWriter.append([_record(1)]);
         await p.ownerWriter.append([_record(2)]);
         await p.ownerWriter.append([_record(3)]);
-        await p.bobWriter.publishSeen({'AAAAAAAAAAAAAAAAAAAAAA': 0});
+        await p.bobWriter.publishSeen(_seenHead, {'AAAAAAAAAAAAAAAAAAAAAA': 0});
 
         await p.ownerWriter.compact(
           view: await p.view(p.ownerArchive),
@@ -319,7 +320,7 @@ void main() {
       const a = 'AAAAAAAAAAAAAAAAAAAAAA';
       const b = 'BAAAAAAAAAAAAAAAAAAAAA';
       await p.ownerWriter.append([_record(1)]);
-      await p.bobWriter.publishSeen({a: 1});
+      await p.bobWriter.publishSeen(_seenHead, {a: 1});
       await p.ownerWriter.compact(
         view: await p.view(p.ownerArchive),
         activeMembers: {a, b},
@@ -328,7 +329,7 @@ void main() {
 
       p.folder.deleted.clear();
       await p.ownerWriter.append([_record(2)]);
-      await p.bobWriter.publishSeen({a: 3});
+      await p.bobWriter.publishSeen(_seenHead, {a: 3});
       await p.ownerWriter.compact(
         view: await p.view(p.ownerArchive),
         activeMembers: {a, b},
@@ -339,7 +340,7 @@ void main() {
     test('a feed this read did not verify is never compacted', () async {
       final p = await _Pool.make();
       await p.ownerWriter.append([_record(1)]);
-      await p.bobWriter.publishSeen({'AAAAAAAAAAAAAAAAAAAAAA': 1});
+      await p.bobWriter.publishSeen(_seenHead, {'AAAAAAAAAAAAAAAAAAAAAA': 1});
       final bobOnly = await readFeeds(
         signatures: SignatureCache(),
         app: _app,
@@ -365,7 +366,7 @@ void main() {
       await p.ownerWriter.append([_record(1)]);
       expect((await p.view(p.ownerArchive)).silentMembers, [bob]);
 
-      await p.bobWriter.publishSeen({'AAAAAAAAAAAAAAAAAAAAAA': 0});
+      await p.bobWriter.publishSeen(_seenHead, {'AAAAAAAAAAAAAAAAAAAAAA': 0});
       expect((await p.view(p.ownerArchive)).silentMembers, isEmpty);
     });
 
@@ -373,13 +374,13 @@ void main() {
         'segments', () async {
       final p = await _Pool.make();
       await p.ownerWriter.append([_record(1)]);
-      await p.bobWriter.publishSeen({'AAAAAAAAAAAAAAAAAAAAAA': 0});
+      await p.bobWriter.publishSeen(_seenHead, {'AAAAAAAAAAAAAAAAAAAAAA': 0});
       await p.ownerWriter.compact(
         view: await p.view(p.ownerArchive),
         activeMembers: {'AAAAAAAAAAAAAAAAAAAAAA', 'BAAAAAAAAAAAAAAAAAAAAA'},
       );
       await p.ownerWriter.append([_record(2)]);
-      await p.bobWriter.publishSeen({'AAAAAAAAAAAAAAAAAAAAAA': 3});
+      await p.bobWriter.publishSeen(_seenHead, {'AAAAAAAAAAAAAAAAAAAAAA': 3});
       await p.ownerWriter.compact(
         view: await p.view(p.ownerArchive),
         activeMembers: {'AAAAAAAAAAAAAAAAAAAAAA', 'BAAAAAAAAAAAAAAAAAAAAA'},
@@ -428,7 +429,7 @@ void main() {
       await p.bobWriter.append([
         _record(1, parents: [v1]),
       ]);
-      await p.bobWriter.publishSeen({a: 1});
+      await p.bobWriter.publishSeen(_seenHead, {a: 1});
 
       await p.ownerWriter.compact(
         view: await p.view(p.ownerArchive),
@@ -459,7 +460,7 @@ void main() {
           for (var i = start; i < start + 600; i++) _record(i + 1),
         ]);
       }
-      await p.bobWriter.publishSeen({'AAAAAAAAAAAAAAAAAAAAAA': 0});
+      await p.bobWriter.publishSeen(_seenHead, {'AAAAAAAAAAAAAAAAAAAAAA': 0});
       await expectLater(
         p.ownerWriter.compact(
           view: await p.view(p.ownerArchive),
@@ -482,7 +483,7 @@ void main() {
       await p.ownerWriter.append([
         _record(1, parents: [v1]),
       ]);
-      await p.bobWriter.publishSeen({owner: 1});
+      await p.bobWriter.publishSeen(_seenHead, {owner: 1});
       await p.ownerWriter.compact(
         view: await p.view(p.ownerArchive),
         activeMembers: {owner, 'BAAAAAAAAAAAAAAAAAAAAA'},

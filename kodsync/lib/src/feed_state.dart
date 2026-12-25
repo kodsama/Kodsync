@@ -63,7 +63,8 @@ class FeedMember implements ChainMemberRecord {
 
   /// The chain seq at which this device was admitted: 0 for the genesis device,
   /// the add's seq, or the recover-complete's seq. Null while a recovery of the
-  /// device is open. It ranks members when their entries fork (see [_beats]).
+  /// device is open. It ranks members when their entries fork (see
+  /// [_settlesBefore]).
   final int? admittedSeq;
 
   /// The first feed seq the current [signPub] signs. Segments below it are
@@ -246,7 +247,8 @@ class ChainView {
 }
 
 /// Valid entries that extend one head. [winner] is the entry the chain
-/// follows, or null when none can win and the chain stops at [seq].
+/// follows. Only a fork at genesis has no winner, since no member is admitted
+/// there, and the chain stops at [seq].
 class ChainFork {
   const ChainFork({
     required this.seq,
@@ -381,6 +383,10 @@ class _ChainReader {
     required this.verdicts,
     required this.signatures,
     required this.own,
+    required this.candidates,
+    required this.acks,
+    required this.confirmed,
+    required this.stored,
     this.recoveryElapsed,
     this.recoveryContested,
   });
@@ -392,6 +398,19 @@ class _ChainReader {
   final _OwnCarriers own;
   final RecoveryElapsed? recoveryElapsed;
   final RecoveryContested? recoveryContested;
+
+  /// Every parsed candidate of the read by the b64u of its hash, valid or not.
+  /// An ack's path runs through them.
+  final Map<String, _Candidate> candidates;
+
+  /// Each member's acked head. Only the members active in a fork's parent vote.
+  final Map<String, ChainHead> acks;
+
+  /// The highest stored seq each ack named (see [ChainState.confirmed]).
+  final Map<String, int> confirmed;
+
+  /// The stored chain's entry hashes by seq.
+  final List<Uint8List> stored;
 }
 
 /// The segments that carry a candidate in their own actor's feed, by feed and
@@ -449,11 +468,12 @@ class _OwnCarriers {
 /// does not matter for the chain itself. It does order the tries: see
 /// [_contenders].
 ///
-/// Where two valid entries extend the same head, [_beats] decides from the
-/// entries' actors and kinds, never from their hashes, because a removed
-/// device can sign many entries and keep the one whose hash it likes. Only two
-/// rotates by one member tie-break by hash. When no entry wins, the chain stops
-/// at that head and the fork is recorded in [ChainView.forks].
+/// Where valid entries extend the same head, [_forkWinner] picks one from the
+/// members' acks and from the entries' actors and kinds. Only the acks in
+/// [acks] move a fork that the rules would otherwise settle the same way: a
+/// member's ack names the branch it has verified, and [confirmed] and [stored]
+/// say which branch the stored chain took. A fork after genesis always has a
+/// winner, so the chain never stops there.
 ///
 /// A read holds at most [kChainCandidatesPerSeq] candidates per seq from other
 /// carriers, and tries at most [kChainAttemptsPerActor] verified and as many
@@ -470,6 +490,9 @@ Future<ChainView> evaluateChain({
   ChainVerdicts? verdicts,
   SignatureCache? signatures,
   int ownSegmentChecks = kChainOwnSegmentChecksMax,
+  Map<String, ChainHead> acks = const {},
+  Map<String, int> confirmed = const {},
+  List<Uint8List> stored = const [],
 }) async {
   final bySeq = await _candidatesBySeq([
     for (final c in carried) (raw: c.raw, carrier: c.carrier),
@@ -488,6 +511,13 @@ Future<ChainView> evaluateChain({
     ], maxChecks: ownSegmentChecks),
     recoveryElapsed: recoveryElapsed,
     recoveryContested: recoveryContested,
+    candidates: {
+      for (final cands in bySeq.values)
+        for (final c in cands) b64u(c.hash): c,
+    },
+    acks: acks,
+    confirmed: confirmed,
+    stored: stored,
   );
   _ChainState? state;
   var headSeq = -1;
@@ -510,7 +540,7 @@ Future<ChainView> evaluateChain({
     } else {
       final winner =
           await _commutedAdds(contenders, state, reader) ??
-          _forkWinner(contenders, state);
+          _forkWinner(contenders, state, reader, headSeq + 1);
       forks.add(
         ChainFork(
           seq: headSeq + 1,
@@ -729,49 +759,127 @@ Future<_Contender?> _commutedAdds(
   return _Contender(ordered.first.candidate, after);
 }
 
-/// The contender every other one loses to, or null when no such contender
-/// exists. Before genesis no member is admitted, so no fork there has a winner.
-_Contender? _forkWinner(List<_Contender> contenders, _ChainState? s) {
+/// The contender that settles the fork at [seq], or null before genesis, where
+/// no member is admitted and no fork has a winner. In three steps:
+///
+/// 1. A contender that more than half of the active members of [s] acknowledged
+///    wins. Each member votes for the contender on the path of its ack (see
+///    [_ackedAt]); an absent or stale ack counts against every contender.
+/// 2. A contender is withdrawn when its actor acknowledged a sibling of it (see
+///    [_withdrawn]). The withdrawn ones are dropped unless that drops them all.
+/// 3. The rest settle by [_settlesBefore], a total order, so the winner never
+///    depends on the order the entries were read in.
+_Contender? _forkWinner(
+  List<_Contender> contenders,
+  _ChainState? s,
+  _ChainReader reader,
+  int seq,
+) {
   if (s == null) return null;
-  for (final a in contenders) {
-    final beatsAll = contenders.every(
-      (b) => identical(a, b) || _beats(a.candidate, b.candidate, s) == true,
-    );
-    if (beatsAll) return a;
+  final voters = [
+    for (final m in s.members.values)
+      if (m.active) m.id,
+  ];
+  final byCandidate = {for (final c in contenders) c.candidate: c};
+  final votes = <String, _Contender>{};
+  for (final id in voters) {
+    final ack = reader.acks[id];
+    if (ack == null) continue;
+    final named = _ackedAt(ack, seq, reader.candidates);
+    final target = named == null ? null : byCandidate[named];
+    if (target != null) votes[id] = target;
   }
-  return null;
+  for (final c in contenders) {
+    final count = votes.values.where((v) => identical(v, c)).length;
+    if (count * 2 > voters.length) return c;
+  }
+  final alive = [
+    for (final c in contenders)
+      if (!_withdrawn(c, votes, contenders, reader, seq)) c,
+  ];
+  final open = alive.isEmpty ? contenders : alive;
+  final demoted = {for (final c in open) c: _demoted(c, open)};
+  return open.reduce((a, b) => _settlesBefore(a, b, demoted, s) ? a : b);
 }
 
-/// Whether [a] wins over [b] at one seq, or null when neither does. In order:
+/// The candidate that [ack] names at [seq]: the entry on the path from the acked
+/// head back down to [seq], through every parsed entry whatever its validity.
+/// Null when the path breaks or the head lies below [seq].
+_Candidate? _ackedAt(
+  ChainHead ack,
+  int seq,
+  Map<String, _Candidate> candidates,
+) {
+  if (ack.seq < seq) return null;
+  var hash = ack.hash;
+  while (true) {
+    final c = candidates[b64u(hash)];
+    if (c == null || c.entry.seq < seq) return null;
+    if (c.entry.seq == seq) return c;
+    hash = c.entry.prev;
+  }
+}
+
+/// Whether [c] is withdrawn. Its actor, by its own ack, either took a sibling at
+/// the fork's seq, or took the stored chain's entry there after a sibling of its
+/// own was stored: either way it gave its entry up.
+bool _withdrawn(
+  _Contender c,
+  Map<String, _Contender> votes,
+  List<_Contender> contenders,
+  _ChainReader reader,
+  int seq,
+) {
+  final actor = c.candidate.entry.actor;
+  final voted = votes[actor];
+  if (voted != null && !identical(voted, c)) return true;
+  if (seq >= reader.stored.length) return false;
+  if ((reader.confirmed[actor] ?? -1) < seq) return false;
+  final held = reader.stored[seq];
+  if (_same(held, c.candidate.hash)) return false;
+  return contenders.any((d) => _same(d.candidate.hash, held));
+}
+
+/// Whether [c] is demoted among [open]: another contender by a different actor
+/// removes [c]'s actor, and [c] does not remove that actor back. A mutual
+/// removal demotes neither side, and a cycle of removals demotes all of it.
+bool _demoted(_Contender c, List<_Contender> open) => open.any((d) {
+  final de = d.candidate.entry;
+  final ce = c.candidate.entry;
+  return de.actor != ce.actor &&
+      _removesActor(de, ce.actor) &&
+      !_removesActor(ce, de.actor);
+});
+
+/// Whether [a] settles a fork before [b]. The order is total, and it ends in the
+/// hash, which is distinct for every entry:
 ///
-/// 1. An entry that removes the actor of the other wins, unless the other
-///    removes the first one's actor too. A mutual removal falls through.
+/// 1. A demoted contender loses to one that is not (see [_demoted]).
 /// 2. A member's entry beats the recovery kit's. A removed device may still
 ///    sign kit entries, and a kit entry that won would orphan the members'
 ///    branch. A member's entry only delays a recovery: the kit retries at a
 ///    later seq.
 /// 3. Entries by two members: the more senior member wins. See
 ///    [FeedMember.admittedSeq]; equal seqs order by device id.
-/// 4. Two rotates by one member: the smaller hash wins. Any other pair by one
-///    actor has no winner, so the chain stops until a removal of that actor
-///    wins the seq by rule 1.
-///
-/// Each rule is antisymmetric, so for any pair at most one side wins and the
-/// order the contenders were read in does not matter.
-bool? _beats(_Candidate a, _Candidate b, _ChainState s) {
-  final ea = a.entry;
-  final eb = b.entry;
-  final aRemovesB = ea.kind == ChainKind.remove && _removes(ea, eb.actor);
-  final bRemovesA = eb.kind == ChainKind.remove && _removes(eb, ea.actor);
-  if (aRemovesB != bRemovesA) return aRemovesB;
-  if (ea.actor == eb.actor) {
-    final bothRotate =
-        ea.kind == ChainKind.rotate && eb.kind == ChainKind.rotate;
-    return bothRotate ? _compare(a.hash, b.hash) < 0 : null;
+/// 4. Entries by one actor: the smaller hash wins. A removed device can sign
+///    many entries at one seq, so the hash is the last word, and it is the
+///    same on every device.
+bool _settlesBefore(
+  _Contender a,
+  _Contender b,
+  Map<_Contender, bool> demoted,
+  _ChainState s,
+) {
+  final demotedA = demoted[a]!;
+  if (demotedA != demoted[b]!) return !demotedA;
+  final ea = a.candidate.entry;
+  final eb = b.candidate.entry;
+  final kitA = ea.actor == kKitActor;
+  if (kitA != (eb.actor == kKitActor)) return !kitA;
+  if (!kitA && ea.actor != eb.actor) {
+    return _admittedBefore(s.members[ea.actor]!, s.members[eb.actor]!);
   }
-  final aKit = ea.actor == kKitActor;
-  if (aKit != (eb.actor == kKitActor)) return !aKit;
-  return _admittedBefore(s.members[ea.actor]!, s.members[eb.actor]!);
+  return _compare(a.candidate.hash, b.candidate.hash) < 0;
 }
 
 /// Whether [a] was admitted before [b]: at an earlier seq, or at the same seq
@@ -782,8 +890,10 @@ bool _admittedBefore(FeedMember a, FeedMember b) {
   return bySeq != 0 ? bySeq < 0 : a.id.compareTo(b.id) < 0;
 }
 
-bool _removes(ChainEntry remove, String actor) =>
-    ChainBody.parse(remove.kind, remove.payload).deviceId == actor;
+/// Whether [e] is a removal of [actor].
+bool _removesActor(ChainEntry e, String actor) =>
+    e.kind == ChainKind.remove &&
+    ChainBody.parse(e.kind, e.payload).deviceId == actor;
 
 /// The state a verified genesis entry starts: its creator is the only member,
 /// admitted at seq 0, and the kit is the one the entry names.
@@ -1001,6 +1111,10 @@ class VersionNode {
   final int seq;
 }
 
+/// A member's ack of the chain: the head in its newest seen entry, and the feed
+/// seq of the segment that carries that entry.
+typedef FeedAck = ({int feedSeq, ChainHead head});
+
 /// What the feeds say, after every check. Record heads are per record id.
 class FeedView {
   FeedView({
@@ -1014,6 +1128,7 @@ class FeedView {
     this.chainAt = const {},
     this.changedSegments = const {},
     this.namedParents = const {},
+    this.acks = const {},
   });
 
   final ChainView chain;
@@ -1053,6 +1168,10 @@ class FeedView {
   /// it must survive in its author's feed while the naming version counts.
   final Map<String, Set<String>> namedParents;
 
+  /// Each member's ack: the newest one among the stored acks and the segments
+  /// this read verified. A member absent here has acked nothing yet.
+  final Map<String, FeedAck> acks;
+
   /// This read with one more refusal, for a check the read does not make itself.
   FeedView withRefusal(FolderRefusal refusal) => FeedView(
     chain: chain,
@@ -1065,6 +1184,7 @@ class FeedView {
     chainAt: chainAt,
     changedSegments: changedSegments,
     namedParents: namedParents,
+    acks: acks,
   );
 
   /// Active members that the folder holds no accepted segment of. Compaction
@@ -1087,7 +1207,8 @@ class FeedView {
 /// [knownMembers] and [knownChain] are the stored chain's devices and entry
 /// hashes. An entry the stored chain holds but the folder does not is read
 /// from the archives of those members, so deleting a device's own files does
-/// not shorten the chain.
+/// not shorten the chain. [acks] and [confirmed] are the stored ones, which
+/// settle forks with the acks the verified segments add (see [evaluateChain]).
 Future<FeedView> readFeeds({
   required String app,
   required String poolId,
@@ -1102,6 +1223,8 @@ Future<FeedView> readFeeds({
   Uint8List? genesis,
   Iterable<String> knownMembers = const [],
   List<Uint8List> knownChain = const [],
+  Map<String, FeedAck> acks = const {},
+  Map<String, int> confirmed = const {},
 }) async {
   final read = _FeedRead(
     app: app,
@@ -1112,22 +1235,88 @@ Future<FeedView> readFeeds({
     recoveryContested: recoveryContested,
     changedSegments: changedSegments,
     refusals: [...listingRefusals],
+    confirmed: confirmed,
+    stored: knownChain,
   )..parse(segments);
   final items = await read.chainItems(loose, genesis, knownMembers, knownChain);
   final excluded = <String, ({String actor, int seq})>{};
+  // The acks a read settles forks with are the stored ones, plus the newer
+  // ones its verified segments carry. A fork that settles on the stored acks
+  // can move the segments' acks, so a fork is evaluated again on the merged
+  // acks, at most [_forkAckRereads] times.
+  var used = acks;
+  var rereads = 0;
   while (true) {
     final live = [
       for (final i in items)
         if (!excluded.containsKey(i.key)) i,
     ];
-    final chain = await read.evaluate(live);
+    final chain = await read.evaluate(live, used);
     final verified = await read.verify(chain);
     final unbacked = await read.unbackedRekeys(live, chain);
-    if (unbacked.isEmpty) {
-      return read.finish(chain, verified, excluded.values);
+    if (unbacked.isNotEmpty) {
+      excluded.addAll(unbacked);
+      continue;
     }
-    excluded.addAll(unbacked);
+    final merged = mergeFeedAcks(acks, _claimedAcks(verified.accepted));
+    if (chain.forks.isEmpty ||
+        rereads == _forkAckRereads ||
+        sameFeedAcks(merged, used)) {
+      return read.finish(chain, verified, excluded.values, merged);
+    }
+    used = merged;
+    rereads++;
   }
+}
+
+const int _forkAckRereads = 2;
+
+/// [held] with each member's ack replaced by its [newer] one where that one
+/// comes from a later feed seq.
+Map<String, FeedAck> mergeFeedAcks(
+  Map<String, FeedAck> held,
+  Map<String, FeedAck> newer,
+) {
+  final out = Map.of(held);
+  for (final e in newer.entries) {
+    final old = out[e.key];
+    if (old == null || e.value.feedSeq > old.feedSeq) out[e.key] = e.value;
+  }
+  return out;
+}
+
+/// Whether [a] and [b] hold the same acks, by member.
+bool sameFeedAcks(Map<String, FeedAck> a, Map<String, FeedAck> b) =>
+    a.length == b.length &&
+    a.entries.every(
+      (e) => b[e.key] != null && _ackKey(b[e.key]!) == _ackKey(e.value),
+    );
+
+String _ackKey(FeedAck a) => '${a.feedSeq} ${a.head.seq} ${b64u(a.head.hash)}';
+
+/// The acks of the accepted feeds: each feed's newest seen entry.
+Map<String, FeedAck> _claimedAcks(Map<String, Map<int, _Checked>> accepted) => {
+  for (final e in _newestSeen(accepted).entries)
+    e.key: (feedSeq: e.value.seq, head: e.value.claim.head),
+};
+
+/// The newest seen entry of each accepted feed, with the seq of its segment.
+Map<String, ({int seq, SeenVector claim})> _newestSeen(
+  Map<String, Map<int, _Checked>> accepted,
+) {
+  final out = <String, ({int seq, SeenVector claim})>{};
+  for (final entry in accepted.entries) {
+    final seqs = entry.value.keys.toList()..sort((a, b) => b.compareTo(a));
+    for (final seq in seqs) {
+      final seen = entry.value[seq]!.segment.entries.where(
+        (e) => e.kind == FeedKind.seen,
+      );
+      if (seen.isEmpty) continue;
+      out[entry.key] = (seq: seq, claim: parseSeenVector(seen.single.bytes));
+      break;
+    }
+  }
+  return out;
 }
 
 /// The checks one feed read makes, and the inputs they share.
@@ -1141,6 +1330,8 @@ class _FeedRead {
     required this.recoveryContested,
     required this.changedSegments,
     required this.refusals,
+    required this.confirmed,
+    required this.stored,
   });
 
   final String app;
@@ -1150,6 +1341,10 @@ class _FeedRead {
   final RecoveryElapsed? recoveryElapsed;
   final RecoveryContested? recoveryContested;
   final Map<String, List<int>> changedSegments;
+
+  /// The stored chain's confirmed seqs and entry hashes (see [evaluateChain]).
+  final Map<String, int> confirmed;
+  final List<Uint8List> stored;
 
   /// Every chain entry signature this read checks, once each per signing key.
   final ChainVerdicts verdicts = ChainVerdicts();
@@ -1238,7 +1433,10 @@ class _FeedRead {
 
   /// The chain the [live] entries make. A folder read asks its store's clock
   /// about each recovery completion as the chain applies it.
-  Future<ChainView> evaluate(List<_ChainItem> live) async => evaluateChain(
+  Future<ChainView> evaluate(
+    List<_ChainItem> live,
+    Map<String, FeedAck> acks,
+  ) async => evaluateChain(
     app: app,
     poolId: poolId,
     raw: [
@@ -1250,15 +1448,25 @@ class _FeedRead {
         if (i.carrier != null) (raw: i.raw, carrier: i.carrier!),
     ],
     recoveryElapsed: recoveryElapsed,
-    recoveryContested: recoveryContested ?? await _segmentContest(live),
+    recoveryContested: recoveryContested ?? await _segmentContest(live, acks),
     verdicts: verdicts,
     signatures: signatures,
+    acks: _heads(acks),
+    confirmed: confirmed,
+    stored: stored,
   );
+
+  static Map<String, ChainHead> _heads(Map<String, FeedAck> acks) => {
+    for (final e in acks.entries) e.key: e.value.head,
+  };
 
   /// The contest of a read with no store clock: a start is contested when the
   /// segments show a member wrote past it (see [_contestedStarts]). The members
   /// pass runs only when the chain holds a recover-start to contest.
-  Future<RecoveryContested?> _segmentContest(List<_ChainItem> live) async {
+  Future<RecoveryContested?> _segmentContest(
+    List<_ChainItem> live,
+    Map<String, FeedAck> acks,
+  ) async {
     final raws = [for (final i in live) i.raw];
     if (!await _holdsStart(raws)) return null;
     final members = await evaluateChain(
@@ -1275,6 +1483,9 @@ class _FeedRead {
       recoveryElapsed: (_) async => true,
       verdicts: verdicts,
       signatures: signatures,
+      acks: _heads(acks),
+      confirmed: confirmed,
+      stored: stored,
     );
     final contested = await _contestedStarts(raws, parsed, members, signatures);
     return (
@@ -1475,6 +1686,7 @@ class _FeedRead {
     ChainView chain,
     _Verified v,
     Iterable<({String actor, int seq})> rekeyRefusals,
+    Map<String, FeedAck> acks,
   ) async {
     final accepted = v.accepted;
     // A cut counts only when the chain says the device was removed and the
@@ -1551,24 +1763,15 @@ class _FeedRead {
     // A vector is the member's own claim. A claim past the newest segment the
     // folder holds names segments that do not exist, so it is ignored; the
     // compactor then waits on that member instead of deleting unread history.
-    final seenBy = <String, Map<String, int>>{};
-    for (final entry in accepted.entries) {
-      final latest = entry.value.keys.toList()..sort((a, b) => b.compareTo(a));
-      for (final seq in latest) {
-        final vector = entry.value[seq]!.segment.entries.where(
-          (e) => e.kind == FeedKind.seen,
-        );
-        if (vector.isEmpty) continue;
-        final claimed = parseSeenVector(vector.single.bytes);
-        seenBy[entry.key] = {
-          for (final c in claimed.entries)
+    final seenBy = <String, Map<String, int>>{
+      for (final entry in _newestSeen(accepted).entries)
+        entry.key: {
+          for (final c in entry.value.claim.seen.entries)
             if (accepted[c.key] != null &&
                 c.value <= accepted[c.key]!.keys.reduce(max))
               c.key: c.value,
-        };
-        break;
-      }
-    }
+        },
+    };
     final chainAt = <int, ({String device, int seq})>{};
     for (final feed in accepted.values) {
       for (final c in feed.values) {
@@ -1607,6 +1810,7 @@ class _FeedRead {
       chainAt: chainAt,
       changedSegments: changedSegments,
       namedParents: namedParents,
+      acks: acks,
     );
   }
 }

@@ -907,23 +907,32 @@ void main() {
           expect(one.head!.seq, two.head!.seq);
         });
 
-        test('two adds by one device at one head stay a fork', () async {
+        test('two adds by one device at one head settle by hash, in either '
+            'order', () async {
           final c = await startChain();
           final seq = c.chain.seq;
           final prev = c.chain.head;
           final first = await addBy(seq, prev, _bob, w.bob, _dave, _key(4));
           final second = await addBy(seq, prev, _bob, w.bob, _erin, _key(5));
-          final view = await readFeeds(
-            signatures: SignatureCache(),
-            app: _app,
-            poolId: _pool,
-            segments: const [],
-            loose: [c.genesis, c.addBob, first, second],
-            archive: MemoryFeedArchive(),
-          );
-          expect(view.chain.forks.single.winner, isNull);
-          expect(view.chain.members.containsKey(_dave), isFalse);
-          expect(view.chain.members.containsKey(_erin), isFalse);
+          final winner = _lessThan(await sha512(first), await sha512(second))
+              ? first
+              : second;
+          for (final order in [
+            [first, second],
+            [second, first],
+          ]) {
+            final view = await readFeeds(
+              signatures: SignatureCache(),
+              app: _app,
+              poolId: _pool,
+              segments: const [],
+              loose: [c.genesis, c.addBob, ...order],
+              archive: MemoryFeedArchive(),
+            );
+            expect(view.chain.forks.single.winner, equals(winner));
+            expect(view.chain.head!.hash, await sha512(winner));
+            expect(view.chain.head!.seq, seq);
+          }
         });
 
         test('an add that races a removal of its actor loses to it', () async {
@@ -1015,7 +1024,9 @@ void main() {
       );
 
       test('two seen vectors in one segment refuse that segment', () async {
-        final vector = encodeSeenVector({_owner: 0});
+        final vector = encodeSeenVector(ChainHead(0, ChainHead.zeroHash), {
+          _owner: 0,
+        });
         await expectRefusedAlone([
           FeedEntry(FeedKind.seen, vector),
           FeedEntry(FeedKind.seen, vector),
@@ -1419,8 +1430,8 @@ void main() {
       expect(b.head!.hash, a.head!.hash);
     });
 
-    test('two entries by one member at one seq have no winner and stall the '
-        'chain', () async {
+    test('two entries by one member at one seq settle by hash, so the chain '
+        'goes on', () async {
       final base = await admitBobAndCarol();
       final removeCarol = await entryAt(
         3,
@@ -1451,13 +1462,55 @@ void main() {
           boxPub: _boxFor(_key(4).publicKey),
         ),
       );
+      final winner = _lessThan(await sha512(bobRotate), await sha512(bobAdd))
+          ? bobRotate
+          : bobAdd;
       final view = await evaluateChain(
         app: _app,
         poolId: _pool,
         raw: [...base.raw, removeCarol, bobRotate, bobAdd],
       );
-      expect(view.forks.single.winner, isNull);
-      expect(view.head!.seq, 3);
+      expect(view.forks.single.winner, equals(winner));
+      expect(view.head!.seq, 4);
+      expect(view.head!.hash, await sha512(winner));
+    });
+
+    test('two removals by one member at one seq settle by hash, in either '
+        'order', () async {
+      final base = await admitBobAndCarol();
+      // Bob removes Carol or the owner: two entries by one actor at one seq.
+      final removeCarol = await entryAt(
+        3,
+        base.head,
+        ChainKind.remove,
+        _bob,
+        w.bob,
+        ChainPayload.remove(deviceId: _carol),
+      );
+      final removeOwner = await entryAt(
+        3,
+        base.head,
+        ChainKind.remove,
+        _bob,
+        w.bob,
+        ChainPayload.remove(deviceId: _owner),
+      );
+      final winner =
+          _lessThan(await sha512(removeCarol), await sha512(removeOwner))
+          ? removeCarol
+          : removeOwner;
+      for (final order in [
+        [removeCarol, removeOwner],
+        [removeOwner, removeCarol],
+      ]) {
+        final view = await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: [...base.raw, ...order],
+        );
+        expect(view.forks.single.winner, equals(winner));
+        expect(view.head!.hash, await sha512(winner));
+      }
     });
 
     test(
@@ -1628,6 +1681,376 @@ void main() {
         expect(view.members['EVEAAAAAAAAAAAAAAAAAAA']!.active, isTrue);
       },
     );
+
+    /// Genesis and Bob's admission only: the owner (seq 0) and Bob (seq 1). The
+    /// next seq is 2.
+    Future<({List<Uint8List> raw, Uint8List head})> admitBob() async {
+      final chain = _Chain();
+      final genesis = await chain.add(
+        kind: ChainKind.genesis,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.genesis(
+          kitPackage: Uint8List(366),
+          deviceId: _owner,
+          signPub: w.owner.publicKey,
+          boxPub: _boxFor(w.owner.publicKey),
+          kitSignPub: Uint8List(kSignPubBytes),
+          kitId: Uint8List(32),
+          kitBoxPub: Uint8List(kKemPubBytes),
+          kitWrapCommit: Uint8List(64),
+        ),
+      );
+      final addBob = await chain.add(
+        kind: ChainKind.add,
+        actor: _owner,
+        signer: w.owner,
+        payload: ChainPayload.add(
+          deviceId: _bob,
+          signPub: w.bob.publicKey,
+          boxPub: _boxFor(w.bob.publicKey),
+        ),
+      );
+      return (raw: [genesis, addBob], head: chain.head);
+    }
+
+    test('three removals in a cycle settle on the most senior member, in '
+        'every read order', () async {
+      final base = await admitBobAndCarol();
+      // Each removal is valid alone, and each one's actor is removed by
+      // another of the three: no entry beats both others.
+      final ownerRemovesBob = await entryAt(
+        3,
+        base.head,
+        ChainKind.remove,
+        _owner,
+        w.owner,
+        ChainPayload.remove(deviceId: _bob),
+      );
+      final bobRemovesCarol = await entryAt(
+        3,
+        base.head,
+        ChainKind.remove,
+        _bob,
+        w.bob,
+        ChainPayload.remove(deviceId: _carol),
+      );
+      final carolRemovesOwner = await entryAt(
+        3,
+        base.head,
+        ChainKind.remove,
+        _carol,
+        w.carol,
+        ChainPayload.remove(deviceId: _owner),
+      );
+      final cycle = [ownerRemovesBob, bobRemovesCarol, carolRemovesOwner];
+      for (final order in _orders(cycle)) {
+        final view = await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: [...base.raw, ...order],
+        );
+        expect(view.forks.single.winner, equals(ownerRemovesBob));
+        expect(view.head!.hash, await sha512(ownerRemovesBob));
+        expect(view.isActive(_bob), isFalse);
+        expect(view.isActive(_carol), isTrue);
+      }
+    });
+
+    test('an entry most voters acknowledged keeps its seq against a more '
+        'senior member\'s later sibling, in either order', () async {
+      final base = await admitBobAndCarol();
+      // Bob's add is the entry the others built on. The owner, the most senior
+      // member, signs a removal of Carol at the same seq afterwards.
+      final bobAdds = await entryAt(
+        3,
+        base.head,
+        ChainKind.add,
+        _bob,
+        w.bob,
+        ChainPayload.add(
+          deviceId: _dave,
+          signPub: _key(4).publicKey,
+          boxPub: _boxFor(_key(4).publicKey),
+        ),
+      );
+      final ownerRemovesCarol = await entryAt(
+        3,
+        base.head,
+        ChainKind.remove,
+        _owner,
+        w.owner,
+        ChainPayload.remove(deviceId: _carol),
+      );
+      final carolAdds = await entryAt(
+        4,
+        await sha512(bobAdds),
+        ChainKind.add,
+        _carol,
+        w.carol,
+        ChainPayload.add(
+          deviceId: _erin,
+          signPub: _key(5).publicKey,
+          boxPub: _boxFor(_key(5).publicKey),
+        ),
+      );
+      final acks = {
+        _owner: ChainHead(2, base.head),
+        _bob: ChainHead(3, await sha512(bobAdds)),
+        _carol: ChainHead(4, await sha512(carolAdds)),
+      };
+      final raw = [...base.raw, bobAdds, ownerRemovesCarol, carolAdds];
+      for (final order in [raw, raw.reversed.toList()]) {
+        final view = await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: order,
+          acks: acks,
+        );
+        expect(view.forks.single.winner, equals(bobAdds));
+        expect(view.head!.hash, await sha512(carolAdds));
+        expect(view.isActive(_dave), isTrue);
+        expect(view.isActive(_carol), isTrue);
+      }
+      // Without the acks the senior member's sibling wins, as before.
+      final unacked = await evaluateChain(app: _app, poolId: _pool, raw: raw);
+      expect(unacked.forks.single.winner, equals(ownerRemovesCarol));
+      expect(unacked.head!.seq, 3);
+    });
+
+    test('a removed member that acknowledged the honest sibling loses with its '
+        'own entry, even as the senior member', () async {
+      final base = await admitBob();
+      // Bob removes the owner at seq 2. The owner, now removed, had verified
+      // that removal, then signs a removal of Bob at the same seq.
+      final bobRemovesOwner = await entryAt(
+        2,
+        base.head,
+        ChainKind.remove,
+        _bob,
+        w.bob,
+        ChainPayload.remove(deviceId: _owner),
+      );
+      final ownerRemovesBob = await entryAt(
+        2,
+        base.head,
+        ChainKind.remove,
+        _owner,
+        w.owner,
+        ChainPayload.remove(deviceId: _bob),
+      );
+      final honest = await sha512(bobRemovesOwner);
+      final raw = [...base.raw, ownerRemovesBob, bobRemovesOwner];
+      for (final order in [raw, raw.reversed.toList()]) {
+        final view = await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: order,
+          acks: {_owner: ChainHead(2, honest)},
+        );
+        expect(view.forks.single.winner, equals(bobRemovesOwner));
+        expect(view.head!.hash, honest);
+        expect(view.isActive(_owner), isFalse);
+        expect(view.isActive(_bob), isTrue);
+      }
+    });
+
+    test('a member that confirmed the stored sibling loses with its own entry, '
+        'without any ack', () async {
+      final base = await admitBob();
+      final bobRemovesOwner = await entryAt(
+        2,
+        base.head,
+        ChainKind.remove,
+        _bob,
+        w.bob,
+        ChainPayload.remove(deviceId: _owner),
+      );
+      final ownerRemovesBob = await entryAt(
+        2,
+        base.head,
+        ChainKind.remove,
+        _owner,
+        w.owner,
+        ChainPayload.remove(deviceId: _bob),
+      );
+      // The stored chain took Bob's removal at seq 2, and the owner's ack named
+      // that stored chain at seq 2.
+      final stored = [
+        await sha512(base.raw[0]),
+        await sha512(base.raw[1]),
+        await sha512(bobRemovesOwner),
+      ];
+      final view = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [...base.raw, ownerRemovesBob, bobRemovesOwner],
+        stored: stored,
+        confirmed: {_owner: 2},
+      );
+      expect(view.forks.single.winner, equals(bobRemovesOwner));
+      expect(view.isActive(_owner), isFalse);
+      // Without the confirmation, the senior member's removal wins as before.
+      final unconfirmed = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [...base.raw, ownerRemovesBob, bobRemovesOwner],
+        stored: stored,
+      );
+      expect(unconfirmed.forks.single.winner, equals(ownerRemovesBob));
+    });
+
+    test('when every contender is withdrawn, the order rules settle the fork '
+        'as if none were', () async {
+      final base = await admitBob();
+      final bobRemovesOwner = await entryAt(
+        2,
+        base.head,
+        ChainKind.remove,
+        _bob,
+        w.bob,
+        ChainPayload.remove(deviceId: _owner),
+      );
+      final ownerRemovesBob = await entryAt(
+        2,
+        base.head,
+        ChainKind.remove,
+        _owner,
+        w.owner,
+        ChainPayload.remove(deviceId: _bob),
+      );
+      // Each member acknowledged the other's entry, so each entry is withdrawn.
+      final view = await evaluateChain(
+        app: _app,
+        poolId: _pool,
+        raw: [...base.raw, bobRemovesOwner, ownerRemovesBob],
+        acks: {
+          _owner: ChainHead(2, await sha512(bobRemovesOwner)),
+          _bob: ChainHead(2, await sha512(ownerRemovesBob)),
+        },
+      );
+      expect(view.forks.single.winner, equals(ownerRemovesBob));
+      expect(view.head!.seq, 2);
+    });
+
+    test('the acks a read verifies settle a fork in that same read', () async {
+      final base = await admitBob();
+      final bobRemovesOwner = await entryAt(
+        2,
+        base.head,
+        ChainKind.remove,
+        _bob,
+        w.bob,
+        ChainPayload.remove(deviceId: _owner),
+      );
+      final ownerRemovesBob = await entryAt(
+        2,
+        base.head,
+        ChainKind.remove,
+        _owner,
+        w.owner,
+        ChainPayload.remove(deviceId: _bob),
+      );
+      final honest = await sha512(bobRemovesOwner);
+      // The owner's own segment carries its removal and its seen entry, which
+      // says it verified Bob's removal of it. No ack is stored yet.
+      final ownerSeg0 = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [_chainEntry(base.raw[0]), _chainEntry(base.raw[1])],
+      );
+      final ownerSeg1 = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 1,
+        prev: await sha512(ownerSeg0),
+        entries: [
+          _chainEntry(ownerRemovesBob),
+          FeedEntry(
+            FeedKind.seen,
+            encodeSeenVector(ChainHead(2, honest), const {}),
+          ),
+        ],
+      );
+      final bobSeg0 = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [_chainEntry(bobRemovesOwner)],
+      );
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [ownerSeg0, ownerSeg1, bobSeg0],
+        archive: MemoryFeedArchive(),
+      );
+      expect(view.chain.forks.single.winner, equals(bobRemovesOwner));
+      expect(view.chain.head!.hash, honest);
+      expect(view.acks[_owner]!.feedSeq, 1);
+      expect(view.acks[_owner]!.head.seq, 2);
+      expect(view.acks[_owner]!.head.hash, honest);
+    });
+
+    test('a stored ack settles a fork whose segment the folder no longer '
+        'shows', () async {
+      final base = await admitBob();
+      final bobRemovesOwner = await entryAt(
+        2,
+        base.head,
+        ChainKind.remove,
+        _bob,
+        w.bob,
+        ChainPayload.remove(deviceId: _owner),
+      );
+      final ownerRemovesBob = await entryAt(
+        2,
+        base.head,
+        ChainKind.remove,
+        _owner,
+        w.owner,
+        ChainPayload.remove(deviceId: _bob),
+      );
+      final ownerSeg0 = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [_chainEntry(base.raw[0]), _chainEntry(base.raw[1])],
+      );
+      final ownerSeg1 = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 1,
+        prev: await sha512(ownerSeg0),
+        entries: [_chainEntry(ownerRemovesBob)],
+      );
+      final bobSeg0 = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [_chainEntry(bobRemovesOwner)],
+      );
+      final view = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [ownerSeg0, ownerSeg1, bobSeg0],
+        archive: MemoryFeedArchive(),
+        acks: {
+          _owner: (
+            feedSeq: 1,
+            head: ChainHead(2, await sha512(bobRemovesOwner)),
+          ),
+        },
+      );
+      expect(view.chain.forks.single.winner, equals(bobRemovesOwner));
+      expect(view.chain.head!.hash, await sha512(bobRemovesOwner));
+    });
   });
 
   group('hostile reads', () {
@@ -2861,4 +3284,17 @@ bool _lessThan(Uint8List a, Uint8List b) {
     if (a[i] != b[i]) return a[i] < b[i];
   }
   return false;
+}
+
+/// Every order of [items].
+List<List<T>> _orders<T>(List<T> items) {
+  if (items.length <= 1) return [items];
+  return [
+    for (var i = 0; i < items.length; i++)
+      for (final rest in _orders([
+        for (var j = 0; j < items.length; j++)
+          if (j != i) items[j],
+      ]))
+        [items[i], ...rest],
+  ];
 }

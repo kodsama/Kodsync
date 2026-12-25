@@ -1431,7 +1431,10 @@ void main() {
     test('a provider clock completion is refused once an active member wrote '
         'past the start', () async {
       final carolSeg = await _segment(_carol, p.carol, 0, ChainHead.zeroHash, [
-        FeedEntry(FeedKind.seen, encodeSeenVector({})),
+        FeedEntry(
+          FeedKind.seen,
+          encodeSeenVector(ChainHead(0, ChainHead.zeroHash), {}),
+        ),
       ]);
       final complete = await completeRaw();
       final view = await read(
@@ -1452,7 +1455,10 @@ void main() {
     test('a provider clock completion stays refused after a member that wrote '
         'past the start leaves', () async {
       final carolSeg0 = await _segment(_carol, p.carol, 0, ChainHead.zeroHash, [
-        FeedEntry(FeedKind.seen, encodeSeenVector({})),
+        FeedEntry(
+          FeedKind.seen,
+          encodeSeenVector(ChainHead(0, ChainHead.zeroHash), {}),
+        ),
       ]);
       final leave = await p.chain.add(
         kind: ChainKind.remove,
@@ -1485,7 +1491,12 @@ void main() {
           p.carol,
           0,
           ChainHead.zeroHash,
-          [FeedEntry(FeedKind.seen, encodeSeenVector({}))],
+          [
+            FeedEntry(
+              FeedKind.seen,
+              encodeSeenVector(ChainHead(0, ChainHead.zeroHash), {}),
+            ),
+          ],
         );
         final complete = await completeRaw(
           attester: _carol,
@@ -1668,7 +1679,10 @@ void main() {
         for (final raw in p.chain.raw) _chainEntry(raw),
       ]);
       final carolSeg = await _segment(_carol, p.carol, 0, ChainHead.zeroHash, [
-        FeedEntry(FeedKind.seen, encodeSeenVector({})),
+        FeedEntry(
+          FeedKind.seen,
+          encodeSeenVector(ChainHead(0, ChainHead.zeroHash), {}),
+        ),
       ]);
       final complete = await p.chain.add(
         kind: ChainKind.recoverComplete,

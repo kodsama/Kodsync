@@ -136,17 +136,27 @@ class RemovalCut {
   Uint8List encode() => cat([lpStr(deviceId), u64(seq)]);
 }
 
-/// The seen vector of a device: the highest seq it holds, per device feed.
-Uint8List encodeSeenVector(Map<String, int> seen) {
+/// What a device had verified when it wrote a seen entry: the chain head it had
+/// adopted, and the highest seq it held per device feed. The head is the
+/// device's ack of the chain (see `FeedAck`).
+typedef SeenVector = ({ChainHead head, Map<String, int> seen});
+
+Uint8List encodeSeenVector(ChainHead head, Map<String, int> seen) {
   final keys = seen.keys.toList()..sort();
   return cat([
+    u64(head.seq),
+    head.hash,
     u32(keys.length),
     for (final k in keys) cat([lpStr(k), u64(seen[k]!)]),
   ]);
 }
 
-Map<String, int> parseSeenVector(Uint8List bytes) {
+SeenVector parseSeenVector(Uint8List bytes) {
   final r = ByteReader(bytes);
+  final head = ChainHead(
+    r.readU64(),
+    Uint8List.fromList(r.take(kChainHashBytes)),
+  );
   final n = r.readU32();
   final seen = <String, int>{};
   for (var i = 0; i < n; i++) {
@@ -159,7 +169,7 @@ Map<String, int> parseSeenVector(Uint8List bytes) {
   if (r.remaining != 0) {
     throw const FormatException('trailing bytes in a seen vector');
   }
-  return seen;
+  return (head: head, seen: seen);
 }
 
 Uint8List encodeGeneration(int generation) => u64(generation);

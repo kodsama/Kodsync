@@ -559,53 +559,32 @@ extension _FolderPools on Kodsync {
     return false;
   }
 
-  /// Stores the verified view of a folder read as the pool's chain, when the view
-  /// extends the stored one: it still holds the stored head at that seq, so the
-  /// stored chain is a prefix of the view. A view that lacks the stored head is
-  /// a rollback or a fork, and the stored chain stays, unless the stored head
-  /// is a rotate that another member's rotate won (see [_rotateLostTo]). Returns
-  /// whether the view was stored.
-  Future<bool> _adoptView(_Pool p, ChainView view) async {
-    final head = view.head;
-    if (head == null) return false;
-    final held = p.chain.head;
-    if (held.seq >= 0 &&
-        (head.seq < held.seq ||
-            (!view.hasEntry(held.seq, held.hash) &&
-                !await _rotateLostTo(view, held)))) {
-      return false;
-    }
+  /// Stores the verified view of a folder read as the pool's chain, unless the
+  /// view drops a stored entry that no fork of the read settled (see
+  /// [ChainState.admits]). A device that stored the loser of a fork follows the
+  /// winner, whichever kind of entry it was. Returns whether the view was
+  /// stored.
+  Future<bool> _adoptView(_Pool p, FeedView view) async {
+    final chain = view.chain;
+    if (chain.head == null || !await p.chain.admits(chain)) return false;
+    final acks = mergeFeedAcks(p.chain.acks, view.acks);
     // The feeds carry no time, so the kit's age counts from the first read
     // that showed this device the kit.
     final sameKit =
-        view.kitId != null && constantTimeEquals(p.chain.kitId, view.kitId!);
+        chain.kitId != null && constantTimeEquals(p.chain.kitId, chain.kitId!);
     p.chain = ChainState.fromVerifiedView(
-      view,
+      chain,
       app: config.appId,
       poolId: p.keys.poolId,
       kitReceivedAt: sameKit ? p.chain.kitReceivedAt : _nowSec,
+      acks: acks,
+      confirmed: ChainState.confirmedAfter(
+        held: p.chain,
+        view: chain,
+        acks: acks,
+      ),
     );
     return true;
-  }
-
-  /// Whether the stored head [held] is a rotate that the view settles at its
-  /// seq for another member's rotate. Two members rotating at one seq fork, and
-  /// the chain's rule picks one. A device that stored the loser must follow the
-  /// winner, or it could never read the epoch the pool moved to. Forks that
-  /// settle a removal or a kit keep the stored chain, as before.
-  Future<bool> _rotateLostTo(ChainView view, ChainHead held) async {
-    for (final fork in view.forks) {
-      final winner = fork.winner;
-      if (fork.seq != held.seq || winner == null) continue;
-      if (ChainEntry.parse(winner).kind != ChainKind.rotate) continue;
-      for (final raw in fork.entries) {
-        if (ChainEntry.parse(raw).kind == ChainKind.rotate &&
-            constantTimeEquals(await sha512(raw), held.hash)) {
-          return true;
-        }
-      }
-    }
-    return false;
   }
 
   /// Every segment in the folder, verified against the pool's chain and the
@@ -652,6 +631,10 @@ extension _FolderPools on Kodsync {
           ? _pool!.chain.devices.keys
           : const [],
       knownChain: _pool?.keys.poolId == poolId ? _pool!.chain.hashes : const [],
+      acks: _pool?.keys.poolId == poolId ? _pool!.chain.acks : const {},
+      confirmed: _pool?.keys.poolId == poolId
+          ? _pool!.chain.confirmed
+          : const {},
       recoveryElapsed: asPeer
           ? null
           : folderRecoveryClock(
@@ -825,13 +808,13 @@ extension _FolderPools on Kodsync {
     final pool = _pool;
     var result = view;
     if (pool != null && pool.keys.poolId == poolId) {
-      final before = pool.chain.head.seq;
-      if (!await _adoptView(pool, view.chain)) {
+      final before = pool.chain;
+      if (!await _adoptView(pool, view)) {
         result = view.withRefusal(
           const FolderRefusal(kind: FolderRefusalKind.staleChain),
         );
       }
-      if (pool.chain.head.seq != before) await _persistPool();
+      if (!pool.chain.sameAs(before)) await _persistPool();
     }
     // A peer exchange sees only the peer's segments, so its refusals and byte
     // count would overwrite the status of the last folder read.
@@ -1483,6 +1466,12 @@ extension _FolderPools on Kodsync {
               view.chain,
               app: config.appId,
               poolId: w.poolId,
+              acks: view.acks,
+              confirmed: ChainState.confirmedAfter(
+                held: null,
+                view: view.chain,
+                acks: view.acks,
+              ),
             ),
           )
           ..routes = incoming.routes
@@ -1937,17 +1926,24 @@ extension _FolderPools on Kodsync {
     if (chunk.isNotEmpty) await writer.append(chunk);
   }
 
-  /// Publishes this device's verified vector when it differs from the last one
-  /// it published, so a compaction elsewhere can read how far it has come.
+  /// Publishes this device's verified vector and the chain head it adopted when
+  /// either differs from the last one it published. A compaction elsewhere reads
+  /// the vector, and the members read the head as this device's ack.
   Future<void> _publishFolderSeen(FeedView view) async {
     final p = _requirePool;
+    // Only called once the view is adopted, so the chain has a head.
+    final head = view.chain.head!;
     final published = view.seenBy[_dev.id] ?? const <String, int>{};
-    for (final e in view.seen.entries) {
-      if (e.key == _dev.id) continue;
-      if (published[e.key] != e.value) {
-        await _folderWriter(p.keys.poolId).publishSeen(view.seen);
-        return;
-      }
+    final ack = view.acks[_dev.id]?.head;
+    final headMoved =
+        ack == null ||
+        ack.seq != head.seq ||
+        !constantTimeEquals(ack.hash, head.hash);
+    final vectorMoved = view.seen.entries.any(
+      (e) => e.key != _dev.id && published[e.key] != e.value,
+    );
+    if (headMoved || vectorMoved) {
+      await _folderWriter(p.keys.poolId).publishSeen(head, view.seen);
     }
   }
 
@@ -3124,6 +3120,12 @@ extension _FolderPools on Kodsync {
               after.chain,
               app: config.appId,
               poolId: poolId,
+              acks: after.acks,
+              confirmed: ChainState.confirmedAfter(
+                held: null,
+                view: after.chain,
+                acks: after.acks,
+              ),
             ),
           )
           ..routes = routes
