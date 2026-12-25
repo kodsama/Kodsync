@@ -171,15 +171,13 @@ pub async fn create_feed_pool(
         .collect::<Result<Vec<_>, _>>()?;
     let mut tx = begin_write(&state, Scope::Server).await?;
     ensure_pool_free(&mut tx, &body.pool_id).await?;
-    // The genesis creator owns the pool, whoever registers it.
     sqlx::query(
-        "INSERT INTO pools (id, app, owner_id, protocol, recovery_sign_pub, recovery_box_pub,
+        "INSERT INTO pools (id, app, protocol, recovery_sign_pub, recovery_box_pub,
                             created_on, last_write_on, last_session_on)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(&body.pool_id)
     .bind(&body.app)
-    .bind(&creator.id)
     .bind(i64::from(protocol))
     .bind(&kit_sign)
     .bind(&kit_box)
@@ -202,7 +200,7 @@ pub async fn create_feed_pool(
     put_device(&mut tx, &body.pool_id, &kit, "active", protocol, now).await?;
     crate::routes::kits::replace(&mut tx, &body.pool_id, &b64u(&kit_id), &kit_package).await?;
     // The entries run through the same rules as a segment's, so only what the
-    // owner's chain admits becomes a member.
+    // chain admits becomes a member.
     let pool = fetch_pool(&mut tx, &body.pool_id).await?;
     for raw in &entries {
         crate::routes::files::apply_entry(

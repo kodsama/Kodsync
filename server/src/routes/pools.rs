@@ -13,7 +13,6 @@ use crate::wire::Device;
 pub struct PoolRow {
     pub id: String,
     pub app: String,
-    pub owner_id: String,
     pub protocol: i64,
     pub recovery_sign_pub: Vec<u8>,
     pub recovery_box_pub: Vec<u8>,
@@ -58,7 +57,7 @@ impl DeviceRow {
 
 pub async fn fetch_pool(conn: &mut AnyConnection, id: &str) -> Result<PoolRow, ApiError> {
     sqlx::query_as(
-        "SELECT id, app, owner_id, protocol, recovery_sign_pub, recovery_box_pub, created_on,
+        "SELECT id, app, protocol, recovery_sign_pub, recovery_box_pub, created_on,
                 last_write_on, last_session_on, bytes
          FROM pools WHERE id = $1",
     )

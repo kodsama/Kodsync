@@ -24,6 +24,7 @@ sits at 0004 on Postgres.
 | 0010_drop_kdf | 0011_drop_kdf | Drops the KDF column |
 | 0011_sweep_indexes | 0012_sweep_indexes | Sweep indexes |
 | 0012_rotation_due_by | 0013_rotation_due_by | Rotation due-by |
+| 0020_drop_owner | 0020_drop_owner | Drops the owner, its seq and the waiting entries |
 
 Compare by name, not by number. Do not renumber a file: sqlx records a checksum
 per version, and a renumbered file fails on every database that already ran it.

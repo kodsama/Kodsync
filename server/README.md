@@ -94,6 +94,10 @@ Upgrade note for migration 0019. Its `pool_keys` backfill holds only the keys de
 when the migration ran. A key a device rekeyed away before that is not recorded, so a new
 device could claim it. Replaying every feed at upgrade to rebuild the set was not worth it.
 
+Upgrade note for migration 0020. It drops the pool's owner column, its owner seq and the table
+of waiting chain entries. The server no longer records an owner: a pool's members keep the
+authority they have, and the owner a pool recorded before is not kept.
+
 Each device may make 2048 file writes a minute, across all its pools. A device past
 it answers `429 rate_limited`. An address may write 40 offer files an hour (one
 pairing writes four) and make 60 relay connects a minute (per /48 for IPv6).
