@@ -465,9 +465,8 @@ time is less than that after the recover-start's.
 
 A pool has no owner. Every active member may remove a device, replace the kit, delete the pool's
 files and approve a join. A completed kit recovery admits the recovered device as a member and
-changes nothing else. Where one device must act for the pool alone, such as a rotation, the
-members that could act each may, and the fork rules in `docs/modes.md` settle two that act at
-once.
+changes nothing else. Two members may start a rotation at once; the fork rules in `docs/modes.md`
+settle it.
 
 ## Member records
 
