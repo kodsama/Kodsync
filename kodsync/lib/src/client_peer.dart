@@ -334,10 +334,10 @@ extension _PeerOffers on Kodsync {
         await sealOfferBlob(keys: keys, endpoints: endpoints, random: _random),
       );
       return true;
-    } on KodsyncException {
-      return false;
-    } on Object {
-      return true;
+    } on Object catch (e) {
+      // An unreachable server is a KodsyncException too, and may answer the
+      // next post; only a refusal ends the reposts.
+      return e is! KodsyncException || isRouteFailure(e);
     }
   }
 

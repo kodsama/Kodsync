@@ -145,6 +145,8 @@ the release pipeline.
   long-running app leaked one per server request. The HTTP client now reads an answer's body
   before it returns, so a body nobody reads holds no connection; an event stream nobody listens
   to is cut off after 10 minutes. (#29)
+- A new device's offer keeps re-posting its rendezvous blob while the server cannot be reached.
+  An unreachable server used to end the reposts as a refusal does.
 - The peer exchange sends and receives at once, so two members with large backlogs no longer stall
   each other. Local-network adverts cannot push a member's presence endpoints out of the dial cap.
   An exchange sends at most 256 wraps; a peer recovery stages at most 64 MiB.

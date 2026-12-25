@@ -144,6 +144,46 @@ void main() {
       });
     });
 
+    test('keeps re-posting while the server cannot be reached', () async {
+      final b = await TestDevice.create(
+        env,
+        'B',
+        deviceFolder: _folder(_store()),
+        peerHosts: ['127.0.0.1'],
+      );
+      var posts = 0;
+      fake.intercept = (r) {
+        if (r.method == 'PUT' && r.url.path.startsWith('/v1/rendezvous/')) {
+          posts++;
+          throw const PeerUnreachableException('no answer from the server');
+        }
+        return null;
+      };
+      await _fastReposts(() async {
+        final qr = Completer<String>();
+        final joiner = b.sync.joinPool(
+          adapter: b.adapter,
+          showQr: (text) => qr.complete(text),
+          confirmDigits: (_) => true,
+        );
+        final text = await qr.future;
+        final until = DateTime.now().add(const Duration(seconds: 20));
+        while (posts < 3) {
+          expect(
+            DateTime.now().isBefore(until),
+            isTrue,
+            reason: 'an unreachable server stopped the reposts',
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        expect(
+          await a.sync.addDevice(text, confirmDigits: (_) => true),
+          isTrue,
+        );
+        expect(await joiner, isNotNull);
+      });
+    });
+
     test('stops re-posting once its invite window has passed', () async {
       final clock = TestClock();
       final b = await TestDevice.create(
