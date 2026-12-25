@@ -43,8 +43,8 @@ the release pipeline.
 - Pools have no owner. Removed: `Kodsync.transferOwnership`, `PoolMembership.isOwner`,
   `MemberView.isOwner`, `PoolStatus.isOwner` and `OwnerTransferFirstException`. Every device of a
   pool must run this version: a 1.4 device refuses the entries the new rules allow. A fork that an
-  owner won against a more senior member now settles the other way; transfer ownership or recover
-  before such a fork. (#37)
+  owner won against a more senior member now settles the other way; only a pool
+  whose ownership moved, by a transfer or a recovery, can hold such a fork. (#37)
 
 ### Added
 
@@ -105,8 +105,8 @@ the release pipeline.
 - Server: per-device byte budget on shared paths (half the pool quota, `507
   device_quota_exceeded`), per-device read budget (`429`), recovery files at most 20 KB, a cap on
   open connections (`KODSYNC_MAX_CONNECTIONS`, default 1024).
-- A device's former keys cannot be reused by a new device. The owner re-seals a record only when
-  its sealed writer is the device whose feed carries it.
+- A device's former keys cannot be reused by a new device. The re-sealing member re-seals a record only
+  when its sealed writer is the device whose feed carries it.
 - Inbound peer connections count per IPv6 /64, and relayed connections share one bucket.
 - On Windows the OpenSSL libraries are never loaded by bare name from the working directory.
 - Releases are signed in a `release` environment, only for tags on main, with the key checked
@@ -116,9 +116,8 @@ the release pipeline.
 - The OpenSSL caches live in the user cache and refuse symbolic links. The sync container has no
   route out. `.env` files are ignored. New fuzz targets cover request bodies, auth headers and
   relay frames.
-- A recovery kit entry no longer outranks a member's entry at the same seq. Such a fork has no
-  winner until the owner writes at that seq, so the recovery words cannot rewrite entries the
-  pool already built on, such as a removal.
+- A recovery kit entry no longer outranks a member's entry at the same seq: the member's entry
+  wins, so the recovery words cannot rewrite entries the pool already built on, such as a removal.
 - A folder read that does not extend the chain this device adopted holds the sync's writes. It
   can no longer drop this device's keys, skip a rotation or keep writing under a removed device's
   epoch.
@@ -185,8 +184,8 @@ the release pipeline.
 - A failed `createPool` leaves no pool behind, so a retry works.
 - `leavePool` and `forgetPool` wipe before they forget; a failed wipe finishes on the next sync.
 - Transport failures in `createPool`, `addRoute` and `recover` are `RouteUnavailableException`.
-- A removed member's record the owner never pulled reaches the owner's app when the owner seals
-  it again after the rotation.
+- A removed member's record the re-sealing member never pulled reaches that member's app when it
+  seals it again after the rotation.
 - Pushes and re-seals larger than one segment are split by size. Compaction skips only a snapshot
   that does not fit, writes no snapshot while a member blocks it, and deletes from the folder
   listing instead of from seq 0.
@@ -221,7 +220,7 @@ the release pipeline.
 - A peers-only `leavePool` and `deletePool` reach the members before the device forgets the pool:
   a member that takes the removal or the tombstone forgets the pool or drops the device. A call that
   reaches no member throws and keeps the pool, and a retry skips the members that took it. A
-  `removeDevice` in a peers-only pool reaches each member at the owner's next exchange with it. A join
+  `removeDevice` in a peers-only pool reaches each member at the remover's next exchange with it. A join
   that replaces a peers-only pool leaves it the same way, so it waits until one of that pool's members
   is reached. (#26)
 
