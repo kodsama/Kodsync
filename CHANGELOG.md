@@ -40,6 +40,11 @@ the release pipeline.
   `SocketException`, `http.ClientException`, `PeerException` or `TlsFailure`.
 - `RecordTooLargeException` is no longer exported; no public call throws it.
 - The chain refuses an add or a recovery whose keys a device it admitted already holds.
+- Pools have no owner. Removed: `Kodsync.transferOwnership`, `PoolMembership.isOwner`,
+  `MemberView.isOwner`, `PoolStatus.isOwner` and `OwnerTransferFirstException`. Every device of a
+  pool must run this version: a 1.4 device refuses the entries the new rules allow. A fork that an
+  owner won against a more senior member now settles the other way; transfer ownership or recover
+  before such a fork. (#37)
 
 ### Added
 
@@ -82,7 +87,7 @@ the release pipeline.
 - The OpenSSL that signs releases runs only in the signing step, built in a job that holds no
   secret; SECURITY.md states what the archive hash does and does not prove.
 - A device that deletes its own feed files can no longer drop a chain entry the pool took, such as
-  the owner's removal of that device: rekey backing counts archived and refused segments, and a
+  a member's removal of that device: rekey backing counts archived and refused segments, and a
   stored entry missing from the folder is read from the archive.
 - An entry carried in its actor's own feed is tried before entries from other carriers, so forged
   entries naming an actor cannot keep that actor's real entry out of the chain.
@@ -93,8 +98,8 @@ the release pipeline.
 - A recovery without a countersign completes only 72 h after its start, on the route's clock; an
   early completion no longer ends the contest window. The server enforces the same wait.
 - The server tracks the kit: one open recovery per pool, a spent kit starts none, a cancel spends it,
-  and a new kit clears both. After a recovery the server makes the recovered device the owner, as
-  the chain does.
+  and a new kit clears both. After a recovery the server admits the recovered device, as the chain
+  does.
 - Server registration proves possession of the device key, sign-ins are bound to the configured
   origin only, and the bundled proxy answers `421` for an unknown Host.
 - Server: per-device byte budget on shared paths (half the pool quota, `507
@@ -232,6 +237,11 @@ the release pipeline.
 - Server: any active member may remove a device, itself included, replace the kit and delete any
   file or feed. A legacy `owner` entry changes nothing, and no entry waits for a device the server
   has not seen. (#37)
+- Any active member may remove a device, make a recovery kit, veto a recovery, replace the kit,
+  rotate a due key, delete the pool and leave. A leave while other devices remain no longer throws:
+  the pool goes on without the leaver. The most senior member removes lapsed invites and re-seals a
+  removed device's records. When two members rotate at once, the more senior rotate settles the
+  epoch and the other device follows it. (#37)
 
 ## 1.4.0 - 2026-12-23
 

@@ -32,7 +32,7 @@ listed below. None of them can forge data, keys or members.
 | Someone who sees the offer QR in its 15 minutes | Read the hello (the new device's name and platform). Race the real member to answer, with a pool of their own | Read the member's pool. The confirmation digits and keywords differ on the two screens (see Controls) |
 | Removed device | Keep every record and key it already had | Sign in again (refused at once), write a segment (the writer check finds no current key), read anything written after the removal's rotation lands |
 | Removed device plus server operator | Keep reading what it already held. Mint a next epoch, or re-admit itself: the chain refuses a rotate or an add by a device that is not active | Read writes sealed after the removal's rotation lands, or any epoch the chain does not carry. If the remover went offline mid-rotation, new writes are held, not sealed under the old key (see Withholding) |
-| Active member | Read every record, and seal a record under the current epoch that names any `writerDeviceId` and any `modifiedMs`. Every member holds the epoch keys, so a record's author and `modifiedMs` are not authenticated among members | Write a segment or chain entry for another device, or change membership without the owner's or the device's own signed entry |
+| Active member | Read every record, and seal a record under the current epoch that names any `writerDeviceId` and any `modifiedMs`. Every member holds the epoch keys, so a record's author and `modifiedMs` are not authenticated among members | Write a segment or chain entry for another device, or change membership without an active member's or the device's own signed entry |
 | Holder of the recovery kit | Sign in as the kit, read the pool, and join it. The kit writes only `recover/` and `clock/` files, so it cannot write a feed | Nothing less: treat the kit like the data itself |
 | Quantum computer, now or later, with recorded traffic and a copy of the database | Learn metadata and sizes. Nothing recorded rests on a scheme it breaks: transport is ML-KEM-1024 (`MLKEM1024`) under AES-256-GCM, and stored wraps and records are AES-256 | Open a stored wrap (each also needs a 512-bit epoch secret or the 256-bit words), read a record (512-bit epoch secrets under AES-256-GCM) |
 | A break of ML-DSA-87 or ML-KEM-1024. There is no classical fallback | ML-DSA-87: forge chain entries, feed segments, sign-ins, entitlement tokens and peer certificates, and add a device that later rotations wrap keys to. ML-KEM-1024: open recorded TLS sessions and the KEM half of a wrap | Open a stored wrap or record, which also needs a 512-bit epoch secret or the 256-bit words. Break the AES-256 seals |
@@ -60,20 +60,18 @@ Write checks the server runs:
 - A segment goes only into the feed of the device that signed it. The signature must match that
   device's current key, and the device must not be removed. Any member may relay a segment. The
   relayer does not need to be the writer.
-- Feed files of another device may be deleted only by the owner. A device may delete its own feed.
+- Feed files of another device may be deleted only by an active member. A device may delete its own feed.
   Any member may delete a file under `wraps/`, `offers/`, `recover/`, `clock/` or `blobs/`, another
   member's included. The kit deletes only `clock/` files.
 - A recovery start or complete must be signed by the kit. The server applies it only after the
   signature checks.
 - A chain entry in a stored segment changes the server's rows only when its actor is a device that
-  is not removed (the kit, for recover-start and recover-complete alone). Only the owner's `owner`,
-  `kit` and `remove` of another device apply. A device may remove itself, any member's `add`
-  applies, and a `rekey` changes the actor's own keys. A refused entry changes nothing, and the
-  segment is still stored: devices judge the chain. An owner entry that names a device the server
-  has not seen waits and applies when that device's add lands. An add or a recovery start for a
+  is not removed (the kit, for recover-start and recover-complete alone). Any active member's `add`,
+  `remove` of a device, `kit`, `rotate`, `delete` and `rekey` apply; a `rekey` changes the actor's own
+  keys. A legacy `owner` entry applies nothing. A refused entry changes nothing, and the
+  segment is still stored: devices judge the chain. An add or a recovery start for a
   device id the pool has held, removed ones included, or for a public key a device of the pool has
-  held, is refused. A recovery complete moves ownership only for a device it admitted, and only
-  when it is newer than the owner entry already applied.
+  held, is refused. A recovery complete admits the device it names and changes nothing else.
 - `POST /v1/feed-pools` applies the `entries` it carries by the same rules. The registering device
   must then be a member with the keys it sent, else `403 device_not_member`. It must also sign
   `create-pool` over a fresh challenge with the key the chain holds for it, else `401
@@ -85,10 +83,10 @@ Write checks the server runs:
 
 Chain entries that the server reads update its device rows. These rows decide who may write.
 They do not decide membership. Devices judge membership from the chain they verify themselves.
-A member cannot, through a server route, make the server accept a new owner, a new kit or the
-removal of another device. Only the owner's signed entry does. A member can add a device, rekey
-itself, remove itself, relay another device's signed segment and write the shared paths. The server
-holds none of these as proof of membership.
+A member cannot, through a server route, make the server accept an entry that its actor's key does not sign,
+or an entry from a device that is not an active member. A member can add a device, rekey itself, remove
+a device, make a kit, relay another device's signed segment and write the shared paths. The server holds
+none of these as proof of membership.
 
 ## Controls
 
@@ -213,7 +211,7 @@ holds none of these as proof of membership.
   hash). It must carry a signature by its actor's key as the chain holds it, and the actor must be
   allowed to make that entry. A route that rolls the chain back, or shows another chain at the held
   head, is refused.
-- Membership, owner, the kit's public keys and the epoch bindings come from that chain. A member
+- Membership, the kit's public keys and the epoch bindings come from that chain. A member
   record keeps only the display name, client and library versions and the protocol range. It
   confirms nothing.
 - A joining device checks its welcome against the chain. The welcome's head hash must be the
@@ -228,7 +226,7 @@ holds none of these as proof of membership.
   recover-complete admits the device. Clients refuse a complete until the wait has passed on the
   route's clock (see Recovery clocks).
 - Members see every open recovery on sync and may veto it. A veto refuses the device. It holds the
-  pool to no new recovery until the owner's kit entry replaces the refused kit.
+  pool to no new recovery until a member's kit entry replaces the refused kit.
 - A completed recovery spends the kit as a veto does: the words that recovered once open no other
   recovery. The recovered device holds new words from the moment it completes, and makes them live
   with `confirmRecoveryKit()`. Until then the pool cannot be recovered at all.
@@ -244,9 +242,10 @@ holds none of these as proof of membership.
      An app should surface an open recovery as soon as it can. A member that stays offline for the
      whole wait gets no warning.
   4. Client minimum. The 72-hour wait holds on every device. No server setting changes it.
-  5. Replacement. A new kit cancels any recovery the old kit left open. Only the owner may replace
-     the kit, spent or not. A member cannot take the kit slot after a veto or a completed recovery.
-     That would let it recover a device of its own and become owner.
+  5. Replacement. A new kit cancels any recovery the old kit left open. Any active member may replace
+     the kit, spent or not. A member that makes a kit holds its words, and a recovery with them still
+     waits the full 72 hours, during which every other member can veto it. Members hold the same
+     epoch keys and can already add devices, so the kit adds no reach a member lacks.
   6. Age. `status()` reports `recoveryKitOld` once the kit is older than a year. The app can then ask
      the person to make a fresh kit and retire the old words.
   Residual: if every member stays offline for the whole wait, the recovery completes silently. A
@@ -260,11 +259,23 @@ holds none of these as proof of membership.
   carry. It can still withhold entries. A device that has not yet synced cannot tell a withheld
   entry from one that never existed. Forks are covered under Fork detection.
 - Forks in the membership chain are settled by who signed. A removal beats the entries of the device
-  it removes. The owner beats other entries. Two members' rotates tie-break by hash, and adds of
-  different devices by different members all apply. Every other fork has no winner: a recovery
-  kit's entry against a member's stalls the chain until the owner writes at that seq. The kit does
-  not outrank a member, so a recovery cannot undo an owner's removal, and a member does not outrank
-  the kit, so a removed device cannot undo a recovery. See the fork rules in [modes.md](modes.md).
+  it removes, unless that device removes the remover too. A member's entry beats the kit's. Between two
+  members the more senior one wins, by the seq that admitted it, so no member outranks another by hash.
+  Two members' rotates go to the more senior one, and adds of different devices by different members
+  all apply. A fork with no winner is only one between two entries of one device. See the fork rules in
+  [modes.md](modes.md).
+- Any active member can remove another. So a stolen member device that is unlocked can remove the
+  others, and take the pool. Remove a device that may be lost or stolen from another member as soon as
+  possible.
+- A removed device can still sign entries at the seqs where it was active. One of them can be a removal
+  of the member whose entry sits at that seq, and that removal wins there. Devices that stored the chain
+  past that seq keep their stored chain, since a view without their stored head is refused. Welcomes and
+  recoveries pin their own entries, so no honest device adopts such a branch. The cost is that membership
+  changes stall, as a planted fork could already cause.
+- A rotate names the epoch key its signer chose, so the signer knows that key. A member that was active at
+  a seq where a rotate was due can win that seq's rotate fork, and then be removed. It keeps the key of the
+  epoch it won. A removal rotates the key for the epochs after it, so the removed member gets no new key
+  from the pool, only the one its own rotate chose.
   A removed device cannot keep an entry by signing many candidates. Every fork is reported with all
   its entries that verified.
 - Deleting a pool needs a fresh signature by the device key, on top of the session token. A leaked
@@ -327,10 +338,10 @@ holds none of these as proof of membership.
 - Offers on the server expire after 15 minutes and work once. The server holds no invite expiry.
 - A folder invite that never writes a segment is lapsed 15 minutes after the segment that carries its
   add entry was received, by the provider's file time. Readers leave a lapsed invite out of the
-  check that a rotation has passed, which drops epoch keys. The owner then writes a signed remove entry for it, which
-  rotates the epoch. A device that has written any segment is never lapsed. The chain alone does not
-  show whether a device has joined. The clock and the proof check are the writer's. A later reader
-  verifies only the owner's signed remove.
+  check that a rotation has passed, which drops epoch keys. The most senior active member then writes a signed
+  remove entry for it, which rotates the epoch. A device that has written any segment is never lapsed. The chain
+  alone does not show whether a device has joined. The clock and the proof check are the writer's. A later reader
+  verifies only the signed remove.
 - Nothing on the new device is wiped until the new pool has accepted it.
 
 ## Recovery clocks
@@ -378,8 +389,8 @@ countersign path needs no outside clock.
 What a removal protects, and from when:
 
 - **Content.** A device re-seals each record it authored under the current epoch, after a rotation.
-  The owner re-seals what a removed device authored, since only the owner still has the keys to read
-  it. Each device then drops the epoch keys below the newest rotation that every active member has
+  The most senior active member re-seals what a removed device authored, since that member is sure to
+  still have the keys to read it. Each device then drops the epoch keys below the newest rotation that every active member has
   seen. A member's seen vector, kept in the feeds, shows that. From that point a device that later
   leaks its keys cannot open a record sealed under an older epoch. A removed device's copy of a record
   it could read is replaced. Writes under the old epoch are not refused by the server.
@@ -420,9 +431,9 @@ rules in [modes.md](modes.md).
 - A fork is reported as a `fork` refusal at its seq, in `SyncReport.refusals` and in
   `PoolStatus.refusals` after each read. `ChainView.forks` holds all its entries.
 - The entries are signed. So the evidence is checkable by a third device with the chain it holds.
-- A kit entry that races a member's entry at one seq has no winner, and the chain stops there until
-  the owner writes at that seq. If the owner's device is lost while that stands, the members keep
-  syncing data but cannot change membership. The way out is a new pool.
+- A kit entry that races a member's entry at one seq loses to it, so the recovery waits and the kit tries
+  again at a later seq. Two entries by one device at one seq stop the chain until another member removes
+  that device.
 - A route can show one branch to one device and the other to another. Each device then reports what it
   sees. A device that has not read the other branch sees nothing to report.
 
@@ -564,16 +575,13 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
 - **Device budget on a server route**: the files any member writes (feed segments, `wraps/`, `clock/`,
   `recover/`, `blobs/`, `offers/`) count against the device that wrote them. A device may hold half the
   pool's byte limit (`KODSYNC_POOL_BYTES`) on those; a write past it answers `507 device_quota_exceeded`.
-  The owner's removal of another device still in the pool is exempt, so the owner can remove a device while
+  A member's removal of another live device is exempt, so a member can remove a device while
   others fill the pool; a device removing itself pays like any write. The budget is per device id, and a pool
   holds at most `KODSYNC_MAX_DEVICES_PER_POOL` devices (32 by default), so a member cannot multiply its budget
   with devices past that cap: the chain's adds past it are not admitted. Writes that apply no chain entry stop
   at three quarters of the limit (`507 quota_exceeded`), so the rest stays free for chain entries; only verified
   entries count as applying one. A member relaying another device's segment does not move its cost.
   Files written before these budgets count against nobody. A recovery file is at most one chain entry, 20 KB.
-- **Waiting chain entries**: an owner entry that names a device the server has not seen waits in the pool's
-  parked table. Junk is never kept. A pool holds at most 64, each dropped with its segment; past that the
-  write answers `507 pending_full`.
 - **Read budget on a server route**: each device may make 20,000 file reads a minute, listing and
   reading alike, and past it answers `429 rate_limited`. Writes have their own budget.
 - **Metadata**: file counts, padded sizes (the bucket: a coarse length class, never the exact length),

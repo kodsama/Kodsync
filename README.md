@@ -166,8 +166,9 @@ its own. The full inventory is in [security.md](docs/security.md#cryptographic-i
 - **Stored data rests on symmetric keys.** Records are sealed under 512-bit epoch secrets, and
   every wrap of an epoch key also needs a secret the recipient already holds, so recorded data
   stays sealed even if a quantum computer breaks every public-key scheme.
-- **Membership is a signed chain.** Every add, removal, rotation, ownership change and recovery is
-  an ML-DSA-87-signed entry that each device verifies. No route can add a device, forge a removal
+- **Membership is a signed chain.** Every add, removal, rotation, kit change and recovery is
+  an ML-DSA-87-signed entry that each device verifies. A pool has no owner: every active member
+  may remove a device, make a kit or delete the pool. No route can add a device, forge a removal
   or roll the chain back unseen.
 - **Adding a device is checked by the person.** The QR carries a 256-bit secret the server never
   sees. Both screens show six digits derived from it, the member's answer and a nonce the new
