@@ -39,9 +39,11 @@ const Duration kHttpStreamIdle = Duration(seconds: 60);
 /// `Connection: close`, so a punch socket is free again once the answer is
 /// read. Only https: plain http is refused, loopback included.
 ///
-/// The body is read as the caller pulls it, so a live event stream delivers
-/// each event as it arrives. A caller must read or cancel the body, or the
-/// connection stays open.
+/// An answer's body is read in full before [send] returns, so its connection
+/// is closed whatever the caller does with the response. A live event stream
+/// is the exception: it is read as the caller pulls it, so each event arrives
+/// when it is sent. A caller must read or cancel it; one that does neither is
+/// cut off after [kHttpStreamMax].
 final class ProfileHttpClient extends http.BaseClient {
   ProfileHttpClient({
     this.anchorsPem,
@@ -102,8 +104,24 @@ final class ProfileHttpClient extends http.BaseClient {
       }
       final chunked = _isChunked(head);
       final length = chunked ? null : _declaredLength(head);
+      final Stream<List<int>> body;
+      if (live) {
+        // Nothing runs until the caller listens, so a stream it never listens
+        // to is cut off by this timer instead.
+        final abandoned = Timer(
+          kHttpStreamMax,
+          () => unawaited(closeQuietly(conn!)),
+        );
+        body = _body(conn, kHttpStreamIdle, length, chunked, abandoned);
+      } else {
+        final all = BytesBuilder(copy: false);
+        await for (final chunk in _body(conn, timeout, length, chunked)) {
+          all.add(chunk);
+        }
+        body = Stream.value(all.takeBytes());
+      }
       return http.StreamedResponse(
-        _body(conn, live ? kHttpStreamIdle : timeout, length, chunked),
+        body,
         head.status,
         contentLength: length,
         headers: head.headers,
@@ -168,14 +186,15 @@ final class ProfileHttpClient extends http.BaseClient {
     return n;
   }
 
-  /// The answer's body, pulled by the caller. Closes the connection when the
-  /// body ends, fails or is cancelled.
+  /// The answer's body, pulled by the reader. Closes the connection when the
+  /// body ends, fails or is cancelled, and stops [abandoned] then.
   Stream<List<int>> _body(
     PeerChannel conn,
     Duration idle,
     int? length,
-    bool chunked,
-  ) async* {
+    bool chunked, [
+    Timer? abandoned,
+  ]) async* {
     try {
       if (chunked) {
         yield* _chunkedBody(conn, idle);
@@ -198,6 +217,7 @@ final class ProfileHttpClient extends http.BaseClient {
         }
       }
     } finally {
+      abandoned?.cancel();
       await closeQuietly(conn);
     }
   }

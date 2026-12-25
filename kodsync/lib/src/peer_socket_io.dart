@@ -138,8 +138,11 @@ StreamPeerChannel socketChannel(Socket socket) => StreamPeerChannel(
     try {
       await socket.close().timeout(kCloseWait);
     } on Object {
-      socket.destroy();
+      // Destroyed below with the rest.
     }
+    // close() ends the write side only. When the peer has closed first, the
+    // descriptor then stays held for good, in state CLOSED.
+    socket.destroy();
   },
 );
 

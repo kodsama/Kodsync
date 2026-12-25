@@ -133,6 +133,11 @@ the release pipeline.
 
 ### Fixed
 
+- Every socket the package opens is released when its connection closes. A close after the peer
+  had closed first kept the file descriptor, in state `CLOSED`, until the process ended, so a
+  long-running app leaked one per server request. The HTTP client now reads an answer's body
+  before it returns, so a body nobody reads holds no connection; an event stream nobody listens
+  to is cut off after 10 minutes. (#29)
 - The peer exchange sends and receives at once, so two members with large backlogs no longer stall
   each other. Local-network adverts cannot push a member's presence endpoints out of the dial cap.
   An exchange sends at most 256 wraps; a peer recovery stages at most 64 MiB.
