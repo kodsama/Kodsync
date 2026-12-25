@@ -103,8 +103,8 @@ bool isValidDeviceId(String id) {
 /// The sealed `_ks.member` record: what members display about a device and the
 /// protocol range it speaks. Who is a member, and with which keys, comes from
 /// the verified chain. The range is here, not in the chain, because a device
-/// states it when it joins and may move with its app; the owner's upgrade
-/// blockers read it from the verified record.
+/// states it when it joins and may move with its app; the upgrade blockers
+/// read it from the verified record.
 class MemberRecord {
   const MemberRecord({
     required this.name,

@@ -98,10 +98,10 @@ void main() {
         g.owner.removeDevice(g.devices[2].device.id),
         throwsStateError,
       );
-      // The member reads the removal, so its adopted chain holds the rotation
-      // that is still due. Its epoch is the one the removed device may hold.
+      // The member reads the removal and holds the kit, so it finishes the due
+      // rotation at this sync. Its epoch is the one the removed device may hold.
       await g.devices[1].sync(g.adapters[1]);
-      expect((await g.devices[1].status()).rotationDue, isTrue);
+      expect((await g.devices[1].status()).rotationDue, isFalse);
 
       // The route now withholds the owner's newest segment, the one with the
       // removal. This member reads from the route alone.

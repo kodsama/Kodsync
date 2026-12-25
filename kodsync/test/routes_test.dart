@@ -416,7 +416,6 @@ void main() {
         httpClient: fake.client,
       );
       await member.open();
-      expect(member.pool!.isOwner, isFalse);
       await member.addRoute(const PoolRoute.server());
       final server = fake.pools[normalizePoolId(g.poolId)]!;
       expect(server.devices[member.device.id]!.status, 'active');

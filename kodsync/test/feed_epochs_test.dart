@@ -766,7 +766,6 @@ void main() {
       expect(view.pendingRecovery, isNull);
       expect(view.isActive(_dave), isTrue);
       expect(view.members[_dave]!.signPub, equals(dave.publicKey));
-      expect(view.owner, _dave);
     });
 
     test('a recovery does not complete without a countersign or an elapsed '
@@ -1305,43 +1304,23 @@ void main() {
       expect(view.head!.seq, 3);
     });
 
-    test('the owner hands over, then leaves; the old owner cannot be removed '
-        'while still owner', () async {
-      final noLeave = await p.chain.make(
-        kind: ChainKind.remove,
-        actor: _owner,
-        signer: p.owner,
-        payload: ChainPayload.remove(deviceId: _owner),
-      );
-      final stillOwner = await p.view([...p.chain.raw, noLeave]);
-      expect(stillOwner.owner, _owner);
-      expect(stillOwner.isActive(_owner), isTrue);
+    test(
+      'the creator leaves while others remain, and the rest stay active',
+      () async {
+        final leave = await p.chain.make(
+          kind: ChainKind.remove,
+          actor: _owner,
+          signer: p.owner,
+          payload: ChainPayload.remove(deviceId: _owner),
+        );
+        final view = await p.view([...p.chain.raw, leave]);
+        expect(view.isActive(_owner), isFalse);
+        expect(view.isActive(_carol), isTrue);
+      },
+    );
 
-      await p.chain.add(
-        kind: ChainKind.owner,
-        actor: _owner,
-        signer: p.owner,
-        payload: ChainPayload.owner(deviceId: _carol),
-      );
-      await p.chain.add(
-        kind: ChainKind.remove,
-        actor: _owner,
-        signer: p.owner,
-        payload: ChainPayload.remove(deviceId: _owner),
-      );
-      final view = await p.view(p.chain.raw);
-      expect(view.owner, _carol);
-      expect(view.isActive(_owner), isFalse);
-    });
-
-    test('the transferred owner rotates the epoch, and the old owner gets no '
-        'wrap', () async {
-      await p.chain.add(
-        kind: ChainKind.owner,
-        actor: _owner,
-        signer: p.owner,
-        payload: ChainPayload.owner(deviceId: _carol),
-      );
+    test('a rotation after the creator left wraps the members left, not the '
+        'creator', () async {
       await p.chain.add(
         kind: ChainKind.remove,
         actor: _owner,
@@ -1564,7 +1543,6 @@ void main() {
         final base = await p.view(p.chain.raw);
         final lying = ChainView(
           members: base.members,
-          owner: base.owner,
           removedBy: base.removedBy,
           head: base.head,
           kitSignPub: base.kitSignPub,

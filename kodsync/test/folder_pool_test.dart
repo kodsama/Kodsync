@@ -78,7 +78,7 @@ void main() {
         expect(view.refused, isEmpty);
         expect(view.rejectedSegments, 0);
         expect(view.chain.head!.seq, 0);
-        expect(view.chain.owner, me);
+        expect(view.chain.senior, me);
         expect(view.chain.isActive(me), isTrue);
         expect(view.chain.epoch, 1);
       },

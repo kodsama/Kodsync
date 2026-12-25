@@ -36,7 +36,6 @@ class PoolMembership {
     required this.protocol,
     required this.currentEpoch,
     required this.routes,
-    this.isOwner = false,
   });
 
   /// 16 Crockford symbols, no dashes.
@@ -57,12 +56,6 @@ class PoolMembership {
 
   /// The epoch whose key seals new records, from 1.
   final int currentEpoch;
-
-  /// True when this device owns the pool, as of the chain it last verified.
-  /// Only the owner makes a new recovery kit, deletes the pool or hands over
-  /// ownership, so an app hides those actions from other members. Read with
-  /// no network call.
-  final bool isOwner;
 }
 
 /// The recovery words of a pool, shown once. This device keeps them only while
@@ -385,7 +378,6 @@ class MemberView {
     required this.joinedLibrary,
     required this.verified,
     required this.isThisDevice,
-    this.isOwner = false,
   });
 
   /// The device id.
@@ -424,9 +416,6 @@ class MemberView {
 
   /// True for the entry that describes this device.
   final bool isThisDevice;
-
-  /// True for the pool's owner, as the verified chain names it.
-  final bool isOwner;
 }
 
 class PoolStatus {
@@ -458,16 +447,16 @@ class PoolStatus {
   /// The epoch whose key seals new records, from 1.
   final int currentEpoch;
 
-  /// True while a key rotation is due. The owner, or the device the chain
-  /// names, does it on its next sync.
+  /// True while a key rotation is due. Any active member that holds the epoch
+  /// key does it on its next sync.
   final bool rotationDue;
 
   /// Refusals from the last feed read this session.
   final List<FolderRefusal> refusals;
 
   /// Active members with no accepted segment in the last feed read this
-  /// session. Compaction skips them, so the owner may remove
-  /// a device that will never write.
+  /// session. Compaction skips them, so a member may remove a device that will
+  /// never write.
   final List<String> silentMembers;
 
   /// The number of records in the pool. Counted from the last feed read.
@@ -480,9 +469,6 @@ class PoolStatus {
   /// Every device the chain names: active ones, and removed ones with
   /// [MemberView.status] `removed`.
   final List<MemberView> members;
-
-  /// True when this device owns the pool, as the verified chain names it.
-  bool get isOwner => members.any((m) => m.isThisDevice && m.isOwner);
 
   /// The open recovery, or null. A member never starts one itself, so an
   /// attempt seen here is a use of the kit that this device did not start:

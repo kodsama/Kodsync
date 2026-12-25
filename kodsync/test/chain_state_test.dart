@@ -169,9 +169,8 @@ void main() {
   });
 
   group('extending the verified head', () {
-    test('a fresh replay of the chain reads the owner and the kit', () async {
+    test('a fresh replay of the chain reads the members and the kit', () async {
       final state = await chain.replay();
-      expect(state.owner, alice.id);
       expect(state.kitSignPub, kit.signPub);
       expect(state.kitBoxPub, kit.boxPub);
       expect(state.isActive(alice.id), isTrue);
@@ -289,65 +288,66 @@ void main() {
       await _expectRefused(() => state.extend(stranger));
     });
 
-    test('only the owner removes another device', () async {
-      await chain.add(
-        ChainKind.add,
-        alice.id,
-        ChainPayload.add(
-          deviceId: bob.id,
-          signPub: bob.signPub,
-          boxPub: bob.boxPub,
-        ),
-        alice.sign,
-      );
-      final state = await chain.replay();
-      final byBob = await chain.build(
-        ChainKind.remove,
-        bob.id,
-        ChainPayload.remove(deviceId: alice.id),
-        bob.sign,
-      );
-      await _expectRefused(() => state.extend(byBob));
-      final byOwner = await chain.build(
-        ChainKind.remove,
-        alice.id,
-        ChainPayload.remove(deviceId: bob.id),
-        alice.sign,
-      );
-      final after = await state.extend(byOwner);
-      expect(after.isActive(bob.id), isFalse);
-    });
-
-    test('an owner transfer makes another active member the owner', () async {
-      await chain.add(
-        ChainKind.add,
-        alice.id,
-        ChainPayload.add(
-          deviceId: bob.id,
-          signPub: bob.signPub,
-          boxPub: bob.boxPub,
-        ),
-        alice.sign,
-      );
-      final state = await chain.replay();
-      final byBob = await chain.build(
-        ChainKind.owner,
-        bob.id,
-        ChainPayload.owner(deviceId: bob.id),
-        bob.sign,
-      );
-      await _expectRefused(() => state.extend(byBob));
-      final after = await state.extend(
-        await chain.build(
-          ChainKind.owner,
+    test(
+      'any active member removes another device, the creator included',
+      () async {
+        await chain.add(
+          ChainKind.add,
           alice.id,
-          ChainPayload.owner(deviceId: bob.id),
+          ChainPayload.add(
+            deviceId: bob.id,
+            signPub: bob.signPub,
+            boxPub: bob.boxPub,
+          ),
           alice.sign,
-        ),
-      );
-      expect(after.owner, bob.id);
-      expect(state.owner, alice.id);
-    });
+        );
+        final state = await chain.replay();
+        final byBob = await chain.build(
+          ChainKind.remove,
+          bob.id,
+          ChainPayload.remove(deviceId: alice.id),
+          bob.sign,
+        );
+        final after = await state.extend(byBob);
+        expect(after.isActive(alice.id), isFalse);
+        expect(after.isActive(bob.id), isTrue);
+      },
+    );
+
+    test(
+      'a legacy owner entry is accepted and changes no membership',
+      () async {
+        await chain.add(
+          ChainKind.add,
+          alice.id,
+          ChainPayload.add(
+            deviceId: bob.id,
+            signPub: bob.signPub,
+            boxPub: bob.boxPub,
+          ),
+          alice.sign,
+        );
+        final state = await chain.replay();
+        final naming = await chain.build(
+          ChainKind.owner,
+          bob.id,
+          ChainPayload.owner(deviceId: bob.id),
+          bob.sign,
+        );
+        await _expectRefused(() => state.extend(naming));
+        final after = await state.extend(
+          await chain.build(
+            ChainKind.owner,
+            bob.id,
+            ChainPayload.owner(deviceId: alice.id),
+            bob.sign,
+          ),
+        );
+        expect(after.head.seq, state.head.seq + 1);
+        expect(after.isActive(alice.id), isTrue);
+        expect(after.isActive(bob.id), isTrue);
+      },
+    );
 
     test('a device may leave on its own', () async {
       await chain.add(
@@ -370,41 +370,44 @@ void main() {
       expect((await state.extend(leave)).isActive(bob.id), isFalse);
     });
 
-    test(
-      'a device that is not the owner cannot remove another device',
-      () async {
-        await chain.add(
-          ChainKind.add,
-          alice.id,
-          ChainPayload.add(
-            deviceId: bob.id,
-            signPub: bob.signPub,
-            boxPub: bob.boxPub,
-          ),
-          alice.sign,
-        );
-        await chain.add(
-          ChainKind.add,
-          alice.id,
-          ChainPayload.add(
-            deviceId: carol.id,
-            signPub: carol.signPub,
-            boxPub: carol.boxPub,
-          ),
-          alice.sign,
-        );
-        final state = await chain.replay();
-        final byBob = await chain.build(
-          ChainKind.remove,
-          bob.id,
-          ChainPayload.remove(deviceId: carol.id),
-          bob.sign,
-        );
-        await _expectRefused(() => state.extend(byBob));
-      },
-    );
+    test('a removed device cannot remove another device', () async {
+      await chain.add(
+        ChainKind.add,
+        alice.id,
+        ChainPayload.add(
+          deviceId: bob.id,
+          signPub: bob.signPub,
+          boxPub: bob.boxPub,
+        ),
+        alice.sign,
+      );
+      await chain.add(
+        ChainKind.add,
+        alice.id,
+        ChainPayload.add(
+          deviceId: carol.id,
+          signPub: carol.signPub,
+          boxPub: carol.boxPub,
+        ),
+        alice.sign,
+      );
+      await chain.add(
+        ChainKind.remove,
+        alice.id,
+        ChainPayload.remove(deviceId: carol.id),
+        alice.sign,
+      );
+      final state = await chain.replay();
+      final byCarol = await chain.build(
+        ChainKind.remove,
+        carol.id,
+        ChainPayload.remove(deviceId: bob.id),
+        carol.sign,
+      );
+      await _expectRefused(() => state.extend(byCarol));
+    });
 
-    test('the owner cannot leave while other devices remain', () async {
+    test('a member may leave while other devices remain', () async {
       await chain.add(
         ChainKind.add,
         alice.id,
@@ -422,10 +425,10 @@ void main() {
         ChainPayload.remove(deviceId: alice.id),
         alice.sign,
       );
-      await _expectRefused(() => state.extend(leave));
+      expect((await state.extend(leave)).isActive(alice.id), isFalse);
     });
 
-    test('the owner may leave once it is the last device', () async {
+    test('the last active device may leave', () async {
       final state = await chain.replay();
       final leave = await chain.build(
         ChainKind.remove,
@@ -476,49 +479,59 @@ void main() {
       await _expectRefused(() => state.extend(rotate));
     });
 
-    test('only the owner replaces the kit', () async {
-      await chain.add(
-        ChainKind.add,
-        alice.id,
-        ChainPayload.add(
-          deviceId: bob.id,
-          signPub: bob.signPub,
-          boxPub: bob.boxPub,
-        ),
-        alice.sign,
-      );
-      final state = await chain.replay();
-      final newKit = await _Person.make('recovery');
-      final byBob = await chain.build(
-        ChainKind.kit,
-        bob.id,
-        ChainPayload.kit(
-          kitPackage: Uint8List(366),
-          signPub: newKit.signPub,
-          kitId: Uint8List(32),
-          boxPub: newKit.boxPub,
-          wrapCommit: Uint8List(kChainHashBytes),
-        ),
-        bob.sign,
-      );
-      await _expectRefused(() => state.extend(byBob));
-      final byOwner = await chain.build(
-        ChainKind.kit,
-        alice.id,
-        ChainPayload.kit(
-          kitPackage: Uint8List(366),
-          signPub: newKit.signPub,
-          kitId: Uint8List(32),
-          boxPub: newKit.boxPub,
-          wrapCommit: Uint8List(kChainHashBytes),
-        ),
-        alice.sign,
-      );
-      final after = await state.extend(byOwner);
-      expect(after.kitSignPub, newKit.signPub);
-    });
+    test(
+      'any active member replaces the kit, and a removed one cannot',
+      () async {
+        await chain.add(
+          ChainKind.add,
+          alice.id,
+          ChainPayload.add(
+            deviceId: bob.id,
+            signPub: bob.signPub,
+            boxPub: bob.boxPub,
+          ),
+          alice.sign,
+        );
+        final state = await chain.replay();
+        final newKit = await _Person.make('recovery');
+        final byBob = await chain.build(
+          ChainKind.kit,
+          bob.id,
+          ChainPayload.kit(
+            kitPackage: Uint8List(366),
+            signPub: newKit.signPub,
+            kitId: Uint8List(32),
+            boxPub: newKit.boxPub,
+            wrapCommit: Uint8List(kChainHashBytes),
+          ),
+          bob.sign,
+        );
+        final after = await state.extend(byBob);
+        expect(after.kitSignPub, newKit.signPub);
+        await chain.add(
+          ChainKind.remove,
+          alice.id,
+          ChainPayload.remove(deviceId: bob.id),
+          alice.sign,
+        );
+        final removed = await chain.replay();
+        final byRemovedBob = await chain.build(
+          ChainKind.kit,
+          bob.id,
+          ChainPayload.kit(
+            kitPackage: Uint8List(366),
+            signPub: newKit.signPub,
+            kitId: Uint8List(32),
+            boxPub: newKit.boxPub,
+            wrapCommit: Uint8List(kChainHashBytes),
+          ),
+          bob.sign,
+        );
+        await _expectRefused(() => removed.extend(byRemovedBob));
+      },
+    );
 
-    test('ownership moves only to an active device', () async {
+    test('a legacy owner entry names only an active device', () async {
       await chain.add(
         ChainKind.add,
         alice.id,
@@ -548,7 +561,7 @@ void main() {
 
   group('upgrades', () {
     // No protocol above this build's exists, so an upgrade entry, even the
-    // owner's, is refused: a device cannot follow a protocol it does not speak.
+    // member's, is refused: a device cannot follow a protocol it does not speak.
     test('an upgrade entry is refused for every signer and protocol', () async {
       await chain.add(
         ChainKind.add,
@@ -811,7 +824,6 @@ void main() {
         kit.sign,
       );
       expect(state.isActive(bob.id), isTrue);
-      expect(state.owner, bob.id);
       expect(state.pending, isNull);
     });
 
@@ -990,15 +1002,15 @@ void main() {
       await refuse(ChainKind.recoverCancel, carol.id, veto(bob), carol.sign);
     });
 
-    test('while a veto stands no recovery starts, and only the owner may '
-        'replace the kit', () async {
+    test('while a veto stands no recovery starts, and any member may replace '
+        'the kit', () async {
       await addMember(carol);
       await accept(ChainKind.recoverStart, kKitActor, start(bob), kit.sign);
       await accept(ChainKind.recoverCancel, alice.id, veto(bob), alice.sign);
       await refuse(ChainKind.recoverStart, kKitActor, start(bob), kit.sign);
 
       final newKit = await _Person.make('recovery');
-      await refuse(
+      final state = await accept(
         ChainKind.kit,
         carol.id,
         ChainPayload.kit(
@@ -1009,18 +1021,6 @@ void main() {
           wrapCommit: Uint8List(kChainHashBytes),
         ),
         carol.sign,
-      );
-      final state = await accept(
-        ChainKind.kit,
-        alice.id,
-        ChainPayload.kit(
-          kitPackage: Uint8List(366),
-          signPub: newKit.signPub,
-          kitId: Uint8List(32),
-          boxPub: newKit.boxPub,
-          wrapCommit: Uint8List(kChainHashBytes),
-        ),
-        alice.sign,
       );
       expect(state.kitSpent, isFalse);
       expect(state.kitSignPub, newKit.signPub);
@@ -1033,10 +1033,10 @@ void main() {
       expect(reopened.pending?.deviceId, bob.id);
     });
 
-    test('without a veto a member cannot replace the kit', () async {
+    test('without a veto any member may replace the kit', () async {
       await addMember(carol);
       final newKit = await _Person.make('recovery');
-      await refuse(
+      final state = await accept(
         ChainKind.kit,
         carol.id,
         ChainPayload.kit(
@@ -1048,6 +1048,7 @@ void main() {
         ),
         carol.sign,
       );
+      expect(state.kitSignPub, newKit.signPub);
     });
 
     test('an open recovery and a veto survive a save and reload', () async {
@@ -1090,7 +1091,6 @@ void main() {
       );
       expect(reloaded.head.seq, saved.head.seq);
       expect(reloaded.head.hash, saved.head.hash);
-      expect(reloaded.owner, alice.id);
       expect(reloaded.isActive(bob.id), isTrue);
       expect(reloaded.currentEpoch, 1);
     });

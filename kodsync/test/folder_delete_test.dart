@@ -38,16 +38,31 @@ void main() {
       },
     );
 
+    test('a member that did not create the pool deletes it for everyone', () async {
+      final g = await folderGroup(2);
+      // The creator reads the admission first: a device whose chain stops short
+      // of the entry that admitted the deleter cannot place its delete.
+      await g.syncAll();
+      await g.devices[1].deletePool();
+      expect(g.devices[1].pool, isNull);
+      await expectLater(
+        g.owner.sync(g.ownerAdapter),
+        throwsA(isA<DeviceRemovedException>()),
+      );
+      expect(g.owner.pool, isNull);
+    });
+
     test(
-      'a member cannot delete, and the refused call writes nothing',
+      'a removed device cannot delete, and the refused call writes nothing',
       () async {
-        final g = await folderGroup(2);
+        final g = await folderGroup(3);
+        await g.owner.removeDevice(g.devices[2].device.id);
         final before = Map.of(g.folder.files);
         await expectLater(
-          g.devices[1].deletePool(),
+          g.devices[2].deletePool(),
           throwsA(isA<KodsyncException>()),
         );
-        expect(g.devices[1].pool, isNotNull);
+        expect(g.devices[2].pool, isNotNull);
         expect(g.folder.files, before);
       },
     );

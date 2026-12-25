@@ -41,6 +41,7 @@ class FeedMember implements ChainMemberRecord {
     required this.boxPub,
     this.addSeq,
     this.addedBy,
+    this.admittedSeq,
   });
 
   final String id;
@@ -59,6 +60,11 @@ class FeedMember implements ChainMemberRecord {
   /// first member record. Null for a device that came in on its own: the
   /// genesis device and a recovered one.
   final String? addedBy;
+
+  /// The chain seq at which this device was admitted: 0 for the genesis device,
+  /// the add's seq, or the recover-complete's seq. Null while a recovery of the
+  /// device is open. It ranks members when their entries fork (see [_beats]).
+  final int? admittedSeq;
 
   /// The first feed seq the current [signPub] signs. Segments below it are
   /// not its to sign.
@@ -87,6 +93,7 @@ class FeedMember implements ChainMemberRecord {
           boxPub: boxPub,
           addSeq: addSeq,
           addedBy: addedBy,
+          admittedSeq: admittedSeq,
         )
         ..active = active
         ..signFromSeq = signFromSeq
@@ -112,7 +119,6 @@ class KeyEra {
 class ChainView {
   ChainView({
     required this.members,
-    required this.owner,
     required this.removedBy,
     required this.head,
     required this.kitSignPub,
@@ -125,7 +131,6 @@ class ChainView {
     required this.epoch,
     required this.rotations,
     required this.rotationDue,
-    this.rotationDueBy,
     required this.pendingRecovery,
     required this.pendingRecoveryStart,
     required this.entryHashes,
@@ -145,9 +150,8 @@ class ChainView {
   final bool deleted;
 
   /// True from a recover-cancel or recover-complete until a kit entry
-  /// replaces the kit. Only the owner replaces it, so the stored chain keeps it.
+  /// replaces the kit. A spent kit recovers nothing more.
   final bool kitSpent;
-  final String? owner;
 
   /// The actor of the remove entry for each removed device.
   final Map<String, String> removedBy;
@@ -182,9 +186,6 @@ class ChainView {
   /// writes until the rotate entry lands.
   final bool rotationDue;
 
-  /// The device, other than the owner, that may rotate while one is due.
-  final String? rotationDueBy;
-
   /// A device the kit started to recover, waiting for a member's veto or the
   /// kit's completion. Null when no recovery is open.
   final FeedMember? pendingRecovery;
@@ -205,12 +206,22 @@ class ChainView {
 
   bool isActive(String deviceId) => members[deviceId]?.active ?? false;
 
+  /// The active member admitted first (see [FeedMember.admittedSeq]). Work that
+  /// must not race, such as re-sealing a removed device's records, is done by
+  /// this member alone. Null when no member is active.
+  String? get senior {
+    FeedMember? first;
+    for (final m in members.values) {
+      if (m.active && (first == null || _admittedBefore(m, first))) first = m;
+    }
+    return first?.id;
+  }
+
   /// The view of a read that verified no genesis. It is empty, but it still
   /// lists the forks and refusals the read found: two genesis entries compete
   /// with no winner, and the folder must show that.
   ChainView.none({required this.forks, required this.refusedEntries})
     : members = const {},
-      owner = null,
       removedBy = const {},
       head = null,
       kitSignPub = null,
@@ -221,7 +232,6 @@ class ChainView {
       epoch = 1,
       rotations = const {},
       rotationDue = false,
-      rotationDueBy = null,
       pendingRecovery = null,
       pendingRecoveryStart = null,
       entryHashes = const {},
@@ -252,7 +262,6 @@ class ChainFork {
 class _ChainState with ChainMembership implements ChainFacts {
   _ChainState({
     required this.members,
-    required this.owner,
     required this.removedBy,
     required this.kitSignPub,
     required this.kitId,
@@ -262,8 +271,6 @@ class _ChainState with ChainMembership implements ChainFacts {
   });
 
   final Map<String, FeedMember> members;
-  @override
-  String owner;
   final Map<String, String> removedBy;
   @override
   Uint8List? kitSignPub;
@@ -284,9 +291,6 @@ class _ChainState with ChainMembership implements ChainFacts {
   bool rotationDue = false;
 
   @override
-  String? rotationDueBy;
-
-  @override
   int get currentEpoch => epoch;
 
   @override
@@ -303,21 +307,16 @@ class _ChainState with ChainMembership implements ChainFacts {
 
   /// Applies [rotationDueAfter] for entry [e].
   void rotationAfter(ChainEntry e, {required bool othersActive}) {
-    final after = rotationDueAfter(
+    rotationDue = rotationDueAfter(
       due: rotationDue,
-      dueBy: rotationDueBy,
       kind: e.kind,
-      actor: e.actor,
       othersActive: othersActive,
     );
-    rotationDue = after.due;
-    rotationDueBy = after.dueBy;
   }
 
   _ChainState copy() =>
       _ChainState(
           members: {for (final e in members.entries) e.key: e.value.copy()},
-          owner: owner,
           removedBy: Map.of(removedBy),
           kitSignPub: kitSignPub,
           kitId: kitId,
@@ -331,7 +330,6 @@ class _ChainState with ChainMembership implements ChainFacts {
         ..pendingStart = pendingStart
         ..kitSpent = kitSpent
         ..rotationDue = rotationDue
-        ..rotationDueBy = rotationDueBy
         ..protocol = protocol
         ..deleted = deleted;
 }
@@ -453,9 +451,9 @@ class _OwnCarriers {
 ///
 /// Where two valid entries extend the same head, [_beats] decides from the
 /// entries' actors and kinds, never from their hashes, because a removed
-/// device can sign many entries and keep the one whose hash it likes. Only
-/// rotates by ordinary members tie-break by hash. When no entry wins, the
-/// chain stops at that head and the fork is recorded in [ChainView.forks].
+/// device can sign many entries and keep the one whose hash it likes. Only two
+/// rotates by one member tie-break by hash. When no entry wins, the chain stops
+/// at that head and the fork is recorded in [ChainView.forks].
 ///
 /// A read holds at most [kChainCandidatesPerSeq] candidates per seq from other
 /// carriers, and tries at most [kChainAttemptsPerActor] verified and as many
@@ -534,7 +532,6 @@ Future<ChainView> evaluateChain({
   }
   return ChainView(
     members: s.members,
-    owner: s.owner,
     removedBy: s.removedBy,
     head: ChainHead(headSeq, headHash),
     kitSignPub: s.kitSignPub,
@@ -547,7 +544,6 @@ Future<ChainView> evaluateChain({
     epoch: s.epoch,
     rotations: Map.unmodifiable(s.rotations),
     rotationDue: s.rotationDue,
-    rotationDueBy: s.rotationDueBy,
     pendingRecovery: s.pending,
     pendingRecoveryStart: s.pendingStart,
     entryHashes: Map.unmodifiable(hashes),
@@ -702,12 +698,11 @@ Future<Map<int, List<_Candidate>>> _candidatesBySeq(
 }
 
 /// The head that adds by different members at one seq lead to, with every add
-/// applied, or null when they do not commute. Adds commute when each is an
-/// ordinary member's add, by a distinct actor, for a distinct device: each
-/// then still needs its actor active and the device new, checked on the state
-/// the others left. The lower hash is the head, so every device reads the same
-/// head from the same files. An add that fails in that order stalls the fork
-/// as before.
+/// applied, or null when they do not commute. Adds commute when each is a
+/// member's add, by a distinct actor, for a distinct device: each then still
+/// needs its actor active and the device new, checked on the state the others
+/// left. The lower hash is the head, so every device reads the same head from
+/// the same files. An add that fails in that order stalls the fork as before.
 Future<_Contender?> _commutedAdds(
   List<_Contender> contenders,
   _ChainState? s,
@@ -718,9 +713,7 @@ Future<_Contender?> _commutedAdds(
   final subjects = <String>{};
   for (final c in contenders) {
     final e = c.candidate.entry;
-    if (e.kind != ChainKind.add || e.actor == s.owner || e.actor == kKitActor) {
-      return null;
-    }
+    if (e.kind != ChainKind.add || e.actor == kKitActor) return null;
     if (!actors.add(e.actor)) return null;
     final subject = ChainBody.parse(e.kind, e.payload).deviceId!;
     if (!subjects.add(subject)) return null;
@@ -737,8 +730,7 @@ Future<_Contender?> _commutedAdds(
 }
 
 /// The contender every other one loses to, or null when no such contender
-/// exists. Before genesis there is no owner to rank against, so no fork
-/// there has a winner.
+/// exists. Before genesis no member is admitted, so no fork there has a winner.
 _Contender? _forkWinner(List<_Contender> contenders, _ChainState? s) {
   if (s == null) return null;
   for (final a in contenders) {
@@ -750,41 +742,62 @@ _Contender? _forkWinner(List<_Contender> contenders, _ChainState? s) {
   return null;
 }
 
-/// Whether [a] wins over [b], in this order: an entry that removes the actor
-/// of the other wins; then the owner's entry; then, for two ordinary members'
-/// rotates, the smaller hash. Every other pair has no winner. A kit entry is
-/// not ranked against a member's: a recovery start that won would orphan every
-/// entry built on the member's, including a removal, and a member's entry that
-/// won would let a removed device undo a recovery. Such a fork stops the chain
-/// until the owner writes at that seq.
+/// Whether [a] wins over [b] at one seq, or null when neither does. In order:
+///
+/// 1. An entry that removes the actor of the other wins, unless the other
+///    removes the first one's actor too. A mutual removal falls through.
+/// 2. A member's entry beats the recovery kit's. A removed device may still
+///    sign kit entries, and a kit entry that won would orphan the members'
+///    branch. A member's entry only delays a recovery: the kit retries at a
+///    later seq.
+/// 3. Entries by two members: the more senior member wins. See
+///    [FeedMember.admittedSeq]; equal seqs order by device id.
+/// 4. Two rotates by one member: the smaller hash wins. Any other pair by one
+///    actor has no winner, so the chain stops until a removal of that actor
+///    wins the seq by rule 1.
+///
+/// Each rule is antisymmetric, so for any pair at most one side wins and the
+/// order the contenders were read in does not matter.
 bool? _beats(_Candidate a, _Candidate b, _ChainState s) {
   final ea = a.entry;
   final eb = b.entry;
-  if (ea.kind == ChainKind.remove && _removes(ea, eb.actor)) return true;
-  if (eb.kind == ChainKind.remove && _removes(eb, ea.actor)) return false;
-  final aOwner = ea.actor == s.owner;
-  final bOwner = eb.actor == s.owner;
-  if (aOwner != bOwner) return aOwner;
-  if (aOwner) return null;
-  // Two members' rotates: the hash decides, so the chain never stalls. Only
-  // ordinary members rotate, so a kit entry is never one of the two.
-  final bothRotate = ea.kind == ChainKind.rotate && eb.kind == ChainKind.rotate;
-  if (!bothRotate) return null;
-  return _compare(a.hash, b.hash) < 0;
+  final aRemovesB = ea.kind == ChainKind.remove && _removes(ea, eb.actor);
+  final bRemovesA = eb.kind == ChainKind.remove && _removes(eb, ea.actor);
+  if (aRemovesB != bRemovesA) return aRemovesB;
+  if (ea.actor == eb.actor) {
+    final bothRotate =
+        ea.kind == ChainKind.rotate && eb.kind == ChainKind.rotate;
+    return bothRotate ? _compare(a.hash, b.hash) < 0 : null;
+  }
+  final aKit = ea.actor == kKitActor;
+  if (aKit != (eb.actor == kKitActor)) return !aKit;
+  return _admittedBefore(s.members[ea.actor]!, s.members[eb.actor]!);
+}
+
+/// Whether [a] was admitted before [b]: at an earlier seq, or at the same seq
+/// with the lower device id. Only active members of a verified chain have
+/// an admission seq.
+bool _admittedBefore(FeedMember a, FeedMember b) {
+  final bySeq = a.admittedSeq!.compareTo(b.admittedSeq!);
+  return bySeq != 0 ? bySeq < 0 : a.id.compareTo(b.id) < 0;
 }
 
 bool _removes(ChainEntry remove, String actor) =>
     ChainBody.parse(remove.kind, remove.payload).deviceId == actor;
 
-/// The state a verified genesis entry starts: its creator is the only member
-/// and the owner, and the kit is the one the entry names.
+/// The state a verified genesis entry starts: its creator is the only member,
+/// admitted at seq 0, and the kit is the one the entry names.
 _ChainState _genesisState(ChainBody body) {
   final id = body.deviceId!;
   return _ChainState(
     members: {
-      id: FeedMember(id: id, signPub: body.signPub!, boxPub: body.boxPub!),
+      id: FeedMember(
+        id: id,
+        signPub: body.signPub!,
+        boxPub: body.boxPub!,
+        admittedSeq: 0,
+      ),
     },
-    owner: id,
     removedBy: {},
     kitSignPub: body.kitSignPub,
     kitId: body.kitId,
@@ -854,6 +867,7 @@ Future<_ChainState?> _apply(
         boxPub: body.boxPub!,
         addSeq: e.seq,
         addedBy: e.actor,
+        admittedSeq: e.seq,
       );
     case ChainKind.remove:
       final id = body.deviceId!;
@@ -861,7 +875,8 @@ Future<_ChainState?> _apply(
       next.removedBy[id] = e.actor;
       next.rotationAfter(e, othersActive: next.activeDeviceIds.isNotEmpty);
     case ChainKind.owner:
-      next.owner = body.deviceId!;
+      // Legacy: changes nothing. The entry still verifies, so the chain keeps it.
+      break;
     case ChainKind.delete:
       next.deleted = true;
     case ChainKind.kit:
@@ -906,9 +921,12 @@ Future<_ChainState?> _apply(
       if (!await _recoveryWaited(s, reader, pending, start, c, body)) {
         return null;
       }
-      next.members[pending.id] = pending;
-      // The kit is the proof, and the lost device may have been the owner.
-      next.owner = pending.id;
+      next.members[pending.id] = FeedMember(
+        id: pending.id,
+        signPub: pending.signPub,
+        boxPub: pending.boxPub,
+        admittedSeq: c.entry.seq,
+      );
       next.pending = null;
       next.pendingStart = null;
       // The words that recovered once must not recover again.
@@ -1053,7 +1071,7 @@ class FeedView {
   );
 
   /// Active members that the folder holds no accepted segment of. Compaction
-  /// does not wait for them, so the owner should remove one that never writes.
+  /// does not wait for them, so a member should remove one that never writes.
   List<String> get silentMembers => [
     for (final id in chain.members.keys)
       if (chain.isActive(id) && !seen.containsKey(id)) id,

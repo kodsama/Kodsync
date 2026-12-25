@@ -33,13 +33,6 @@ class DeviceRemovedException extends KodsyncException {
     : super('This device was removed from the pool.');
 }
 
-/// The owner tried to leave while other devices remain. The owner transfers
-/// ownership first; the last device may leave alone.
-class OwnerTransferFirstException extends KodsyncException {
-  const OwnerTransferFirstException()
-    : super('Transfer ownership before leaving: other devices remain.');
-}
-
 /// No address of the new device answers a member, or a new device whose offer
 /// uses no server has no address to listen on: the two are not on one
 /// network, or the new device offered none.

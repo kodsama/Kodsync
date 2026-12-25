@@ -73,15 +73,14 @@ class PendingRecovery {
 
 /// The membership chain as this client has verified it, stored between reads:
 /// [evaluateChain] is the one place chain rules are applied, and this keeps
-/// what its view made of the entries. Membership, owner, kit keys and epoch
-/// bindings are read from here. Immutable.
+/// what its view made of the entries. Membership, kit keys and epoch bindings
+/// are read from here. Immutable.
 class ChainState with ChainMembership implements ChainFacts {
   ChainState._({
     required this.app,
     required this.poolId,
     required this.hashes,
     required Map<String, ChainDevice> devices,
-    required this.owner,
     required this.protocol,
     required this.kitSignPub,
     required this.kitId,
@@ -90,7 +89,6 @@ class ChainState with ChainMembership implements ChainFacts {
     required this.kitWrapCommit,
     required this.currentEpoch,
     required this.rotationDue,
-    this.rotationDueBy,
     required Map<int, EpochBinding> epochs,
     this.kitReceivedAt,
     this.pending,
@@ -107,7 +105,6 @@ class ChainState with ChainMembership implements ChainFacts {
         poolId: poolId,
         hashes: const [],
         devices: const {},
-        owner: '',
         protocol: 0,
         kitSignPub: Uint8List(0),
         kitId: Uint8List(0),
@@ -116,7 +113,6 @@ class ChainState with ChainMembership implements ChainFacts {
         kitWrapCommit: Uint8List(0),
         currentEpoch: 0,
         rotationDue: false,
-        rotationDueBy: null,
         epochs: const {},
       );
 
@@ -149,7 +145,6 @@ class ChainState with ChainMembership implements ChainFacts {
             pastBoxPubs: m.formerBoxPubs,
           ),
       },
-      owner: view.owner ?? '',
       protocol: view.protocol,
       kitSignPub: view.kitSignPub ?? Uint8List(0),
       kitId: view.kitId ?? Uint8List(0),
@@ -158,7 +153,6 @@ class ChainState with ChainMembership implements ChainFacts {
       kitWrapCommit: view.kitWrapCommit ?? Uint8List(0),
       currentEpoch: view.epoch,
       rotationDue: view.rotationDue,
-      rotationDueBy: view.rotationDueBy,
       epochs: view.rotations,
       pending: open == null || start == null
           ? null
@@ -190,8 +184,6 @@ class ChainState with ChainMembership implements ChainFacts {
   @override
   final Map<String, ChainDevice> devices;
   @override
-  final String owner;
-  @override
   final Uint8List kitSignPub;
 
   /// The id the kit's package is stored under: the words' `kitId`.
@@ -211,18 +203,13 @@ class ChainState with ChainMembership implements ChainFacts {
   @override
   final bool rotationDue;
 
-  /// The device, other than the owner, that may rotate while one is due. Set
-  /// by the rekey that made the rotation due; a remove leaves it to the owner.
-  @override
-  final String? rotationDueBy;
-
   /// Server receipt time, Unix seconds, of the entry that set the current kit
   /// (genesis or a kit entry). Null when the entry carried no receipt time.
   final int? kitReceivedAt;
 
   /// The protocol the verified chain moved the pool to. Set by genesis and
-  /// raised only by owner-signed upgrade entries, so a server's word alone
-  /// never moves a pool.
+  /// raised only by upgrade entries that a member signed, so a server's word
+  /// alone never moves a pool.
   @override
   final int protocol;
 
@@ -234,8 +221,7 @@ class ChainState with ChainMembership implements ChainFacts {
   final PendingRecovery? pending;
 
   /// True from a recover-cancel or recover-complete until a kit entry
-  /// replaces the kit. While it stands only the owner may replace the kit, and
-  /// no recovery starts.
+  /// replaces the kit. While it stands no recovery starts.
   @override
   final bool kitSpent;
 
@@ -253,7 +239,6 @@ class ChainState with ChainMembership implements ChainFacts {
   /// beside it: the entries it summarizes are signed, the store is not.
   Map<String, Object?> toJson() => {
     'hashes': [for (final h in hashes) b64u(h)],
-    'owner': owner,
     'protocol': protocol,
     'kitSignPub': b64u(kitSignPub),
     'kitId': b64u(kitId),
@@ -262,7 +247,6 @@ class ChainState with ChainMembership implements ChainFacts {
     'kitWrapCommit': b64u(kitWrapCommit),
     'currentEpoch': currentEpoch,
     'rotationDue': rotationDue,
-    'rotationDueBy': rotationDueBy,
     'kitReceivedAt': kitReceivedAt,
     'devices': {
       for (final e in devices.entries)
@@ -348,7 +332,6 @@ class ChainState with ChainMembership implements ChainFacts {
       deleted: json['deleted'] == true,
       hashes: [for (final h in json['hashes']! as List) bytes(h)],
       devices: devices,
-      owner: json['owner']! as String,
       protocol: json['protocol']! as int,
       kitSignPub: bytes(json['kitSignPub']),
       kitId: bytes(json['kitId']),
@@ -359,7 +342,6 @@ class ChainState with ChainMembership implements ChainFacts {
       currentEpoch: json['currentEpoch']! as int,
       // Absent in states stored before the chain tracked rotation.
       rotationDue: json['rotationDue'] as bool? ?? false,
-      rotationDueBy: json['rotationDueBy'] as String?,
       epochs: epochs,
     );
   }

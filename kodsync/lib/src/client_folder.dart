@@ -555,7 +555,7 @@ extension _FolderPools on Kodsync {
               continue;
             }
             final head = p.chain.head;
-            // Only the owner's delete on this chain's head is the tombstone.
+            // Only a member's delete on this chain's head is the tombstone.
             if (entry.seq == head.nextSeq &&
                 constantTimeEquals(entry.prev, head.nextPrev) &&
                 await refuseChainEntry(
@@ -578,14 +578,17 @@ extension _FolderPools on Kodsync {
   /// Stores the verified view of a folder read as the pool's chain, when the view
   /// extends the stored one: it still holds the stored head at that seq, so the
   /// stored chain is a prefix of the view. A view that lacks the stored head is
-  /// a rollback or a fork, and the stored chain stays. Returns whether the view
-  /// was stored.
-  bool _adoptView(_Pool p, ChainView view) {
+  /// a rollback or a fork, and the stored chain stays, unless the stored head
+  /// is a rotate that another member's rotate won (see [_rotateLostTo]). Returns
+  /// whether the view was stored.
+  Future<bool> _adoptView(_Pool p, ChainView view) async {
     final head = view.head;
     if (head == null) return false;
     final held = p.chain.head;
     if (held.seq >= 0 &&
-        (head.seq < held.seq || !view.hasEntry(held.seq, held.hash))) {
+        (head.seq < held.seq ||
+            (!view.hasEntry(held.seq, held.hash) &&
+                !await _rotateLostTo(view, held)))) {
       return false;
     }
     // The feeds carry no time, so the kit's age counts from the first read
@@ -599,6 +602,26 @@ extension _FolderPools on Kodsync {
       kitReceivedAt: sameKit ? p.chain.kitReceivedAt : _nowSec,
     );
     return true;
+  }
+
+  /// Whether the stored head [held] is a rotate that the view settles at its
+  /// seq for another member's rotate. Two members rotating at one seq fork, and
+  /// the chain's rule picks one. A device that stored the loser must follow the
+  /// winner, or it could never read the epoch the pool moved to. Forks that
+  /// settle a removal or a kit keep the stored chain, as before.
+  Future<bool> _rotateLostTo(ChainView view, ChainHead held) async {
+    for (final fork in view.forks) {
+      final winner = fork.winner;
+      if (fork.seq != held.seq || winner == null) continue;
+      if (ChainEntry.parse(winner).kind != ChainKind.rotate) continue;
+      for (final raw in fork.entries) {
+        if (ChainEntry.parse(raw).kind == ChainKind.rotate &&
+            constantTimeEquals(await sha512(raw), held.hash)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /// Every segment in the folder, verified against the pool's chain and the
@@ -819,7 +842,7 @@ extension _FolderPools on Kodsync {
     var result = view;
     if (pool != null && pool.keys.poolId == poolId) {
       final before = pool.chain.head.seq;
-      if (!_adoptView(pool, view.chain)) {
+      if (!await _adoptView(pool, view.chain)) {
         result = view.withRefusal(
           const FolderRefusal(kind: FolderRefusalKind.staleChain),
         );
@@ -900,7 +923,7 @@ extension _FolderPools on Kodsync {
       bytes: p.folderBytes,
       members: [
         for (final id in chain.members.keys.toList()..sort())
-          _folderMember(id, chain.members[id]!, owner: chain.owner),
+          _folderMember(id, chain.members[id]!),
       ],
       recoveryAttempt: recoveryAttempt,
       singleActiveDevice:
@@ -916,7 +939,7 @@ extension _FolderPools on Kodsync {
 
   /// A member the chain admitted. Only the chain's keys verify a member, so a
   /// removed device is never shown as verified.
-  MemberView _folderMember(String id, FeedMember m, {String? owner}) {
+  MemberView _folderMember(String id, FeedMember m) {
     final record = _members[id];
     return MemberView(
       id: id,
@@ -931,7 +954,6 @@ extension _FolderPools on Kodsync {
       joinedLibrary: null,
       verified: m.active,
       isThisDevice: id == _dev.id,
-      isOwner: id == owner,
     );
   }
 
@@ -1699,10 +1721,10 @@ extension _FolderPools on Kodsync {
       view.refusals.any((r) => r.kind == FolderRefusalKind.staleChain);
 
   /// The chain entries this device owes before it reads the records: the
-  /// owner's removal of lapsed invites, then the rotation the adopted chain
-  /// makes due. A read the chain refused owes none, since it is not the chain
-  /// those entries would extend. Returns the view after the writes, whether a
-  /// rotation ran, and the lapsed invites.
+  /// most senior member's removal of lapsed invites, then the rotation the
+  /// adopted chain makes due. A read the chain refused owes none, since it is
+  /// not the chain those entries would extend. Returns the view after the
+  /// writes, whether a rotation ran, and the lapsed invites.
   Future<({FeedView view, bool rotated, Set<String> lapsed})>
   _writeFolderChainEntries(FolderMode folder, FeedView view) async {
     final p = _requirePool;
@@ -1710,20 +1732,22 @@ extension _FolderPools on Kodsync {
     final lapsed = _staleRead(view)
         ? const <String>{}
         : await _lapsedFolderInvites(folder, view);
-    // The owner removes a lapsed invite. The removal rotates the epoch itself.
-    if (!_staleRead(view) && p.chain.owner == _dev.id && lapsed.isNotEmpty) {
+    // The removal of a lapsed invite rotates the epoch itself.
+    if (!_staleRead(view) &&
+        view.chain.senior == _dev.id &&
+        lapsed.isNotEmpty) {
       for (final id in lapsed) {
         await _removeFolderDevice(id);
       }
       rotated = true;
       view = await _readFolderView(folder, p.keys.poolId);
     }
-    // The owner rotates a due pool, and so does the device whose rekey made it
-    // due, since no removal waits on the owner. Two rotators could fork the
-    // chain, so no other device does; the chain rules refuse one that tries.
+    // Any active member rotates a due pool that it holds the epoch key of.
+    // Two members that rotate at once fork, and the chain settles it for the
+    // more senior one; the other adopts that rotation's key in _rotateFolder.
     if (!_staleRead(view) &&
         p.chain.rotationDue &&
-        (p.chain.owner == _dev.id || p.chain.rotationDueBy == _dev.id) &&
+        p.chain.isActive(_dev.id) &&
         (_recoveryKit != null || p.chain.kitSpent) &&
         p.keys.currentEpoch == p.chain.currentEpoch) {
       await _rotateFolder(view);
@@ -1743,7 +1767,7 @@ extension _FolderPools on Kodsync {
       final recordId = await p.keys.recordId(kMemberCollection, id);
       // Only the device itself, or the member that admitted it, describes it:
       // another member could otherwise rename it or change the protocol range
-      // the owner's upgrade reads.
+      // the upgrade reads.
       final heads = [
         for (final h in view.heads[recordId] ?? const <VersionNode>[])
           if (h.deviceId == id || h.deviceId == member.addedBy) h,
@@ -1827,12 +1851,13 @@ extension _FolderPools on Kodsync {
 
   /// Seals again each record whose heads all sit under an epoch older than the
   /// current one, as one new version in this device's feed that names every
-  /// head. A device re-seals what it authored, and the owner re-seals what a
-  /// removed device authored, since only the owner still has the keys to read
-  /// it. A library record with several heads (a member record the owner and
-  /// the member both wrote at the join) is folded by the owner alone, to the
-  /// head that sorts first. Any other conflict is left for a local edit. A record is re-sealed
-  /// only where its writer is the device whose feed carries it.
+  /// head. A device re-seals what it authored, and the most senior active member
+  /// re-seals what a removed device authored, since only that member is sure to
+  /// still have the keys to read it. A library record with several heads (a
+  /// member record the senior member and the member both wrote at the join) is
+  /// folded by the senior member alone, to the head that sorts first. Any other
+  /// conflict is left for a local edit. A record is re-sealed only where its
+  /// writer is the device whose feed carries it.
   ///
   /// Returns the re-sealed records another device authored whose heads the app
   /// has not applied yet, with those heads and the new version's id: the
@@ -1844,7 +1869,7 @@ extension _FolderPools on Kodsync {
   ) async {
     final p = _requirePool;
     final current = p.keys.currentEpoch;
-    final isOwner = view.chain.owner == _dev.id;
+    final isSenior = view.chain.senior == _dev.id;
     final entries = <FeedEntry>[];
     final unapplied = <String, ({Set<String> heads, String sealed})>{};
     for (final e in view.heads.entries) {
@@ -1880,11 +1905,11 @@ extension _FolderPools on Kodsync {
       if (heads.length == 1) {
         final mine = first.writerDeviceId == _dev.id;
         final removedAuthor =
-            isOwner && !view.chain.isActive(first.writerDeviceId);
+            isSenior && !view.chain.isActive(first.writerDeviceId);
         if (!mine && !removedAuthor) continue;
         o = first;
       } else {
-        if (!isOwner || !isReservedCollection(first.collection)) continue;
+        if (!isSenior || !isReservedCollection(first.collection)) continue;
         o = first;
       }
       final version = await _folderVersion(
@@ -2330,20 +2355,41 @@ extension _FolderPools on Kodsync {
   /// naming key. A rotation this device was not left out of reaches it here.
   Future<void> _openFolderEpochs(FeedView view, {FolderReader? store}) async {
     final p = _requirePool;
-    if (view.chain.epoch <= p.keys.currentEpoch) return;
     final before = p.keys.currentEpoch;
-    await openEpochs(
-      app: config.appId,
-      poolId: p.keys.poolId,
-      chain: view.chain,
-      store: store ?? _requireFolder.store,
-      recipient: _dev.id,
-      box: _dev.box,
-      held: p.keys.epochs,
-      naming: p.keys.naming,
-      auths: p.keys.auths,
-    );
-    if (p.keys.currentEpoch != before) await _persistPool();
+    final dropped = await _dropLosingEpoch(view);
+    if (view.chain.epoch > p.keys.currentEpoch) {
+      await openEpochs(
+        app: config.appId,
+        poolId: p.keys.poolId,
+        chain: view.chain,
+        store: store ?? _requireFolder.store,
+        recipient: _dev.id,
+        box: _dev.box,
+        held: p.keys.epochs,
+        naming: p.keys.naming,
+        auths: p.keys.auths,
+      );
+    }
+    if (dropped || p.keys.currentEpoch != before) await _persistPool();
+  }
+
+  /// Drops the key this device holds for the current epoch when the chain names
+  /// another auth for that epoch. Two members can rotate at one seq, and the
+  /// chain settles it for the more senior one. A fork can settle after this
+  /// device already kept its own key, so each read checks it. Returns whether a
+  /// key was dropped; the winner's wrap is then opened in the same call.
+  Future<bool> _dropLosingEpoch(FeedView view) async {
+    final p = _requirePool;
+    final epoch = p.keys.currentEpoch;
+    final binding = view.chain.rotations[epoch];
+    final key = p.keys.epochs[epoch];
+    final auth = p.keys.auths[epoch];
+    if (binding == null || key == null || auth == null) return false;
+    final own = await epochCommitment(epoch: epoch, key: key, auth: auth);
+    if (constantTimeEquals(own, binding.authHash)) return false;
+    p.keys.epochs.remove(epoch);
+    p.keys.auths.remove(epoch);
+    return true;
   }
 
   /// The active devices whose invite has lapsed: admitted by an add entry that
@@ -2377,9 +2423,9 @@ extension _FolderPools on Kodsync {
     return lapsed;
   }
 
-  /// Owner only: removes [deviceId] and tombstones its member record. The
-  /// removal and its cut share one segment; the rotation follows in the next,
-  /// so the removed device has no wrap for the epoch that comes after it.
+  /// Removes [deviceId] and tombstones its member record. The removal and its
+  /// cut share one segment; the rotation follows in the next, so the removed
+  /// device has no wrap for the epoch that comes after it.
   Future<void> _removeFolderDevice(String deviceId) async {
     final p = _requirePool;
     final folder = _requireFolder;
@@ -2389,12 +2435,7 @@ extension _FolderPools on Kodsync {
     if (head == null) {
       throw const IntegrityException('the pool has no genesis entry');
     }
-    if (view.chain.owner != _dev.id) {
-      throw const KodsyncException(
-        'only the owner removes a device from the pool',
-        code: 'not_permitted',
-      );
-    }
+    _requireMember(view.chain);
     if (!view.chain.isActive(deviceId)) {
       throw KodsyncException('device $deviceId is not in the pool');
     }
@@ -2439,8 +2480,8 @@ extension _FolderPools on Kodsync {
   }
 
   /// Takes the kit record from the verified heads when it names the chain's
-  /// live kit, so an owner that did not make the kit, after a transfer or a
-  /// member's replacement, can still wrap for it. A record that does not open
+  /// live kit, so a member that did not make the kit, after another member's
+  /// replacement, can still wrap for it. A record that does not open
   /// or does not match the chain leaves the held kit as it is.
   Future<void> _adoptFolderKit(FeedView view) async {
     final p = _requirePool;
@@ -2537,6 +2578,10 @@ extension _FolderPools on Kodsync {
     p.keys.epochs[rotation.epoch] = rotation.key;
     p.keys.auths[rotation.epoch] = rotation.auth;
     await _persistPool();
+    // Another member's rotate may have taken this seq. Then the chain names its
+    // key for the epoch, and this device drops its own (see _dropLosingEpoch).
+    final after = await _readFolderView(_requireFolder, p.keys.poolId);
+    if (!_staleRead(after)) await _openFolderEpochs(after);
   }
 
   /// The recovery entries the folder holds that the chain verifies alone: the
@@ -2750,8 +2795,8 @@ extension _FolderPools on Kodsync {
     await _readFolderView(_requireFolder, p.keys.poolId);
   }
 
-  /// The folder as read now, once it is known that this device is the owner,
-  /// the only device that may make a kit.
+  /// The folder as read now, once it is known that this device is an active
+  /// member, which may make a kit.
   Future<FeedView> _folderKitView(_Pool p) async {
     // A segment a crash left in the archive alone is written first, so the
     // read does not take this device's own feed for a rollback.
@@ -2760,13 +2805,20 @@ extension _FolderPools on Kodsync {
     if (view.chain.head == null) {
       throw const IntegrityException('the pool has no genesis entry');
     }
-    if (view.chain.owner != _dev.id) {
+    _requireMember(view.chain);
+    return view;
+  }
+
+  /// Throws unless this device is an active member. Only members write chain
+  /// entries, and a removed device's entry would be refused after this device
+  /// had already acted on it.
+  void _requireMember(ChainView chain) {
+    if (!chain.isActive(_dev.id)) {
       throw const KodsyncException(
-        'only the owner makes a recovery kit',
+        'only an active member of the pool may do this',
         code: 'not_permitted',
       );
     }
-    return view;
   }
 
   /// Whether the wrap at [path] is one this device wrote for [kit] before a
@@ -2800,7 +2852,7 @@ extension _FolderPools on Kodsync {
     }
   }
 
-  /// Owner: makes the pending kit live. Its wraps for every epoch the pool
+  /// Makes the pending kit live. Its wraps for every epoch the pool
   /// still holds sit under the kit's own tagged name, the kit entry follows in
   /// the feed, and the kit record replaces the old one.
   Future<void> _confirmFolderRecoveryKit(_PendingKit pending) async {
@@ -3107,13 +3159,13 @@ extension _FolderPools on Kodsync {
     }
     await _finishWipe(adapter);
     await _writeOwnFolderMember();
-    return _requirePool.membershipOf(_dev.id);
+    return _requirePool.membershipOf();
   }
 
-  /// Removes this device from the pool. The owner must transfer ownership
-  /// first while other devices are active. The last device deletes the pool
-  /// instead when [deleteIfLast] is set. A server refuses a device once its
-  /// removal is stored there, which means the leave is done.
+  /// Removes this device from the pool. While other devices are active, the
+  /// removal goes in and the pool goes on without it. The last active device
+  /// deletes the pool instead when [deleteIfLast] is set. A server refuses a
+  /// device once its removal is stored there, which means the leave is done.
   Future<void> _leaveFolderPool({bool deleteIfLast = false}) async {
     try {
       await _leaveFolderPoolNow(deleteIfLast);
@@ -3134,11 +3186,7 @@ extension _FolderPools on Kodsync {
       final others = view.chain.members.entries.any(
         (e) => e.key != _dev.id && e.value.active,
       );
-      // The owner is always active, so the last active device is the owner.
       if (deleteIfLast && !others) return _deleteFolderPool();
-      if (view.chain.owner == _dev.id && others) {
-        throw const OwnerTransferFirstException();
-      }
       await _writeFolderRemoval(p, view, head);
     }
     // The removal must reach a route before this device forgets the pool, or
@@ -3264,7 +3312,7 @@ extension _FolderPools on Kodsync {
     );
     // Without a cut, readers drop every record this device wrote once it is
     // removed, its own tombstone included. The cut names this segment, so the
-    // records it carries stay counted, as they do after the owner's removal.
+    // records it carries stay counted, as they do after another member's removal.
     final next = await nextPosition(_requireFolder.archive, _dev.id);
     await _folderWriter(p.keys.poolId).append([
       FeedEntry(FeedKind.record, tombstone.encode()),
@@ -3276,10 +3324,10 @@ extension _FolderPools on Kodsync {
     ]);
   }
 
-  /// Deletes the pool. The owner's delete entry goes in one segment,
-  /// which stays as the tombstone: a device that reads it wipes. Every other
-  /// file of the folder is removed, so a folder with the tombstone alone still
-  /// reads as deleted, and a fully emptied folder is refused as such.
+  /// Deletes the pool. The delete entry goes in one segment, which stays as the
+  /// tombstone: a device that reads it wipes. Every other file of the folder is
+  /// removed, so a folder with the tombstone alone still reads as deleted, and a
+  /// fully emptied folder is refused as such.
   Future<void> _deleteFolderPool() async {
     final p = _requirePool;
     final folder = _requireFolder;
@@ -3289,12 +3337,7 @@ extension _FolderPools on Kodsync {
     if (head == null) {
       throw const IntegrityException('the pool has no genesis entry');
     }
-    if (view.chain.owner != _dev.id) {
-      throw const KodsyncException(
-        'only the owner deletes the pool',
-        code: 'not_permitted',
-      );
-    }
+    _requireMember(view.chain);
     final store = folder.store as PoolStore;
     // A delete tried again after a member was missed already wrote its
     // tombstone, so it only delivers it on.
@@ -3337,41 +3380,6 @@ extension _FolderPools on Kodsync {
     for (final dir in const ['wraps', 'recover', 'blobs', 'offers', 'clock']) {
       await store.delete(dir);
     }
-  }
-
-  /// Hands the owner role to another active member through an owner chain
-  /// entry in this device's feed. The chain rules are the shared ones in chain_rules.dart; the
-  /// checks here only give the caller the reason before anything is written.
-  Future<void> _transferFolderOwner(String deviceId) async {
-    final p = _requirePool;
-    final poolId = p.keys.poolId;
-    final view = await _readFolderView(_requireFolder, poolId);
-    final head = view.chain.head;
-    if (head == null) {
-      throw const IntegrityException('the pool has no genesis entry');
-    }
-    if (view.chain.owner != _dev.id) {
-      throw const KodsyncException(
-        'only the owner transfers ownership of the pool',
-        code: 'not_permitted',
-      );
-    }
-    if (!view.chain.isActive(deviceId)) {
-      throw KodsyncException('device $deviceId is not an active member');
-    }
-    await _folderWriter(poolId).append([
-      FeedEntry(
-        FeedKind.chain,
-        await _entryAfter(
-          head,
-          poolId,
-          ChainKind.owner,
-          ChainPayload.owner(deviceId: deviceId),
-        ),
-      ),
-    ]);
-    // Read back, so this device's own view of the owner moves now.
-    await _readFolderView(_requireFolder, poolId);
   }
 
   // ---- blobs -------------------------------------------------------------

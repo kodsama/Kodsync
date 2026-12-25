@@ -226,12 +226,11 @@ class _Pool {
   /// the segments written since.
   int folderSnapshotSeq = 0;
 
-  PoolMembership membershipOf(String deviceId) => PoolMembership(
+  PoolMembership membershipOf() => PoolMembership(
     poolId: keys.poolId,
     keyword: keyword,
     protocol: protocol,
     currentEpoch: keys.currentEpoch,
-    isOwner: chain.owner.isNotEmpty && chain.owner == deviceId,
     routes: List.unmodifiable(routes),
   );
 }
@@ -623,7 +622,7 @@ class Kodsync {
   /// [StateError] before [open].
   PoolMembership? get pool {
     _requireOpen();
-    return _pool?.membershipOf(_dev.id);
+    return _pool?.membershipOf();
   }
 
   /// What the Kodsync server at [server] says about itself, read over this
@@ -1470,9 +1469,6 @@ class Kodsync {
     kemSeed: drawKemSeed(_random),
   );
 
-  /// Refuses unless this device is the owner: only the owner makes a kit.
-  Future<void> _checkKitOwner(_Pool p) => _folderKitView(p);
-
   /// Makes the words of a replacement kit. Nothing is sent to the server: the new kit's
   /// package goes into the chain when [confirmRecoveryKit] makes it live, and
   /// until then the current kit keeps recovering. The words are stored with
@@ -1481,7 +1477,7 @@ class Kodsync {
   /// this one is dropped here.
   Future<RecoveryKit> newRecoveryKit() => _exclusive(() async {
     final p = _requirePool;
-    await _checkKitOwner(p);
+    await _folderKitView(p);
     _dropPendingEntropy();
     _pendingKit = _drawKit();
     await _persistPool();
@@ -1621,7 +1617,7 @@ class Kodsync {
 
   /// Vetoes the open recovery of [deviceId]. The device is refused, and the
   /// pool's kit is due for replacement: until [confirmRecoveryKit] lands, no
-  /// recovery starts, and only the owner may replace the kit.
+  /// recovery starts, and any active member may replace the kit.
   Future<void> vetoRecovery(String deviceId) => _exclusive(() {
     return _vetoFolderRecovery(deviceId);
   });
@@ -1631,8 +1627,9 @@ class Kodsync {
   /// once they are stored.
   Future<RecoveryKit> vetoRecoveryAndReplaceKit(String deviceId) =>
       _exclusive(() async {
-        // Checked before the veto: a member's veto would land and then fail.
-        await _checkKitOwner(_requirePool);
+        // Checked before the veto: a veto that landed would leave the kit to
+        // be replaced, and this device could then fail to make one.
+        await _folderKitView(_requirePool);
         await vetoRecovery(deviceId);
         return newRecoveryKit();
       });
@@ -2517,15 +2514,6 @@ class Kodsync {
     );
   }
 
-  /// Hands the owner role to another active device. Only the owner may call
-  /// it; anyone else is refused with `not_permitted`.
-  Future<void> transferOwnership(String deviceId) => _exclusive(() async {
-    if (deviceId == _dev.id) {
-      throw ArgumentError.value(deviceId, 'deviceId', 'already the owner');
-    }
-    return _transferFolderOwner(deviceId);
-  });
-
   /// Removes another device and tombstones its member record. The key rotates
   /// before this returns when this device can rotate it; otherwise the next
   /// member that syncs does. With peers alone the removal is in this device's
@@ -2538,8 +2526,9 @@ class Kodsync {
     return _removeFolderDevice(deviceId);
   });
 
-  /// Leaves the pool. When this is the last device and [deletePoolIfLast] is
-  /// set, the pool is deleted on every route instead, as by [deletePool].
+  /// Leaves the pool. Any device may, whatever the others do. When no other
+  /// device is active and [deletePoolIfLast] is set, the pool is deleted on
+  /// every route instead, as by [deletePool].
   /// Throws, keeping the pool, when the removal reaches no route. With peers
   /// alone, the removal reaches the pool when one member takes this device's
   /// feed through it; until one does, this throws and a later call tries
@@ -2619,7 +2608,7 @@ class Kodsync {
   });
 
   /// Deletes the pool's files on every route, for every device, and forgets
-  /// it here. Only the owner may. Throws, keeping the pool, while any route
+  /// it here. Any active member may. Throws, keeping the pool, while any route
   /// cannot be reached; a route that is down is found before anything is
   /// written. With peers alone, every other active member must take the
   /// tombstone before this device forgets the pool, and a member that takes it

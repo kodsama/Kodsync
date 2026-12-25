@@ -67,12 +67,8 @@ void main() {
   });
 
   group('hosted pool guards', () {
-    test('an owner cannot transfer to or remove itself', () async {
+    test('a device cannot remove itself through removeDevice', () async {
       final d = await _hostedDevice();
-      await expectLater(
-        d.sync.transferOwnership(d.sync.device.id),
-        throwsArgumentError,
-      );
       await expectLater(
         d.sync.removeDevice(d.sync.device.id),
         throwsArgumentError,
@@ -111,12 +107,8 @@ void main() {
   });
 
   group('folder pool guards', () {
-    test('a folder owner cannot transfer to or remove itself', () async {
+    test('a folder device cannot remove itself through removeDevice', () async {
       final g = await folderGroup(1);
-      await expectLater(
-        g.owner.transferOwnership(g.owner.device.id),
-        throwsArgumentError,
-      );
       await expectLater(
         g.owner.removeDevice(g.owner.device.id),
         throwsArgumentError,

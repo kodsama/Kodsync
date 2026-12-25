@@ -221,7 +221,10 @@ void main() {
         route: PoolRoute.folder(_folderOf(g)),
       );
       expect(r.pool, isNotNull);
-      expect((await r.status()).isOwner, isTrue);
+      expect(
+        (await r.status()).members.singleWhere((m) => m.isThisDevice).status,
+        'active',
+      );
       expect((await r.sync(MemoryAdapter())).unreadable, 0);
     });
 
@@ -494,7 +497,7 @@ void main() {
         route: PoolRoute.folder(_folderOf(g)),
       );
 
-      // Only the owner deletes a folder pool, so the completed device must be it.
+      // Any member deletes a folder pool, so the completed device may.
       await r.deletePool();
       expect(r.pool, isNull);
     });
@@ -533,7 +536,8 @@ void main() {
   });
 
   group('the recovery kit of a folder pool', () {
-    test('after a veto only the owner replaces the kit', () async {
+    test('after a veto any member replaces the kit, and the chain is no longer '
+        'spent', () async {
       final clock = TestClock();
       final g = await folderGroup(
         2,
@@ -546,10 +550,6 @@ void main() {
         poolId: g.poolId,
         words: g.wordsText,
         route: PoolRoute.folder(_folderOf(g)),
-      );
-      await expectLater(
-        g.devices[1].newRecoveryKit(),
-        throwsA(isA<KodsyncException>()),
       );
 
       await g.devices[1].vetoRecovery(r.device.id);
@@ -559,15 +559,10 @@ void main() {
         containsPair('kitSpent', true),
       );
 
-      await expectLater(
-        g.devices[1].newRecoveryKit(),
-        throwsA(isA<KodsyncException>()),
-      );
-      await g.owner.sync(g.adapters[0]);
-      final fresh = await g.owner.newRecoveryKit();
-      await g.owner.confirmRecoveryKit();
-      await g.owner.sync(g.adapters[0]);
+      final fresh = await g.devices[1].newRecoveryKit();
+      await g.devices[1].confirmRecoveryKit();
       await g.devices[1].sync(g.adapters[1]);
+      await g.owner.sync(g.adapters[0]);
       expect(await g.owner.checkRecoveryWords(fresh.wordsText), isTrue);
       expect(
         (await storedPoolJson(g.secrets[1]))['chain']! as Map<String, Object?>,
@@ -575,47 +570,38 @@ void main() {
       );
     });
 
-    test(
-      'a new kit replaces the old words, and only the owner makes one',
-      () async {
-        final clock = TestClock();
-        final g = await folderGroup(
-          2,
-          folder: ClockFolderStore(clock),
-          clock: clock.call,
-        );
-        await expectLater(
-          g.devices[1].newRecoveryKit(),
-          throwsA(isA<KodsyncException>()),
-        );
+    test('a new kit made by any member replaces the old words', () async {
+      final clock = TestClock();
+      final g = await folderGroup(
+        2,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+      final fresh = await g.devices[1].newRecoveryKit();
+      await g.devices[1].confirmRecoveryKit();
+      expect(await g.devices[1].checkRecoveryWords(g.wordsText), isFalse);
+      expect(await g.devices[1].checkRecoveryWords(fresh.wordsText), isTrue);
 
-        final fresh = await g.owner.newRecoveryKit();
-        await g.owner.confirmRecoveryKit();
-        expect(await g.owner.checkRecoveryWords(g.wordsText), isFalse);
-        expect(await g.owner.checkRecoveryWords(fresh.wordsText), isTrue);
-
-        final r = folderDevice('recovering', 9, clock: clock.call);
-        await r.open();
-        await r.recover(
-          poolId: g.poolId,
-          words: fresh.wordsText,
-          route: PoolRoute.folder(_folderOf(g)),
-        );
-        await _memberCountersigns(g, clock);
-        await r.completeRecovery(
-          poolId: g.poolId,
-          words: fresh.wordsText,
-          adapter: MemoryAdapter(),
-          route: PoolRoute.folder(_folderOf(g)),
-        );
-        expect(r.pool, isNotNull);
-      },
-    );
+      final r = folderDevice('recovering', 9, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: fresh.wordsText,
+        route: PoolRoute.folder(_folderOf(g)),
+      );
+      await _memberCountersigns(g, clock);
+      await r.completeRecovery(
+        poolId: g.poolId,
+        words: fresh.wordsText,
+        adapter: MemoryAdapter(),
+        route: PoolRoute.folder(_folderOf(g)),
+      );
+      expect(r.pool, isNotNull);
+    });
   });
 
   group('a veto that replaces the kit', () {
-    test('stops the recovery and holds new words that only the owner may '
-        'make', () async {
+    test('stops the recovery and holds new words that a member made', () async {
       final clock = TestClock();
       final g = await folderGroup(
         2,
@@ -630,17 +616,11 @@ void main() {
         route: PoolRoute.folder(_folderOf(g)),
       );
       await g.devices[1].sync(g.adapters[1]);
-      await expectLater(
-        g.devices[1].vetoRecoveryAndReplaceKit(r.device.id),
-        throwsA(isA<KodsyncException>()),
-      );
-
-      await g.owner.sync(g.adapters[0]);
-      final fresh = await g.owner.vetoRecoveryAndReplaceKit(r.device.id);
-      await g.owner.confirmRecoveryKit();
+      final fresh = await g.devices[1].vetoRecoveryAndReplaceKit(r.device.id);
+      await g.devices[1].confirmRecoveryKit();
       expect(fresh.wordsText, isNot(g.wordsText));
-      expect(await g.owner.checkRecoveryWords(fresh.wordsText), isTrue);
-      expect(await g.owner.checkRecoveryWords(g.wordsText), isFalse);
+      expect(await g.devices[1].checkRecoveryWords(fresh.wordsText), isTrue);
+      expect(await g.devices[1].checkRecoveryWords(g.wordsText), isFalse);
     });
   });
 

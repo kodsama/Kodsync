@@ -37,6 +37,21 @@ void main() {
     expect((await again.status()).members, hasLength(1));
   });
 
+  test('a stored chain that still names a pool owner and a rotation holder '
+      'opens, and its members are read as before', () async {
+    final (g, record) = await oneDevice();
+    final chain = record['chain']! as Map<String, Object?>;
+    chain
+      ..['owner'] = g.owner.device.id
+      ..['rotationDueBy'] = null;
+    await writeStoredPoolJson(g.secrets[0], record);
+
+    final again = reopen(g);
+    await again.open();
+    expect((await again.status()).members, hasLength(1));
+    expect(await storedHeadSeq(g.secrets[0]), greaterThanOrEqualTo(0));
+  });
+
   test('a 1.1 folder record without its folder is refused', () async {
     final (g, record) = await oneDevice();
     record

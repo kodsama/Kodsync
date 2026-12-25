@@ -109,17 +109,11 @@ void main() {
           owner.removeDevice(g.devices[2].device.id),
           throwsA(isA<StateError>()),
         );
+        // The removal is in the folder and the rotation is due, so the member,
+        // which holds the kit, finishes it at its sync. Its edit goes out only
+        // under the new epoch.
         folder.crash = false;
-        final before = lastRecordEpochs(folder, member.device.id);
-
         g.adapters[1].put('notes', 'm1', 'under the old epoch', modifiedMs: 2);
-        final held = await member.sync(g.adapters[1]);
-        expect(held.writesHeld, isTrue);
-        expect(lastRecordEpochs(folder, member.device.id), before);
-
-        // The owner's next sync finishes the rotation, and the held edit then
-        // goes out under the new epoch.
-        await owner.sync(g.ownerAdapter);
         final released = await member.sync(g.adapters[1]);
         expect(released.writesHeld, isFalse);
         expect(lastRecordEpochs(folder, member.device.id), everyElement(2));
@@ -128,13 +122,15 @@ void main() {
       },
     );
 
-    test('only the owner removes a device', () async {
+    test('a member removes another member, and a removed one cannot', () async {
       final g = await folderGroup(3);
+      await g.devices[1].removeDevice(g.devices[2].device.id);
+      await g.devices[1].sync(g.adapters[1]);
+      expect((await g.devices[1].status()).members, hasLength(3));
       await expectLater(
-        g.devices[1].removeDevice(g.devices[2].device.id),
+        g.devices[2].removeDevice(g.devices[1].device.id),
         throwsA(isA<KodsyncException>()),
       );
-      await g.syncAll();
       expect(g.devices[2].pool, isNotNull);
     });
 

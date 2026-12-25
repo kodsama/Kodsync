@@ -32,12 +32,11 @@ typedef FakeFile = ({Uint8List bytes, int writtenMs});
 
 /// A feed pool the fake stores files for.
 class FakePool {
-  FakePool(this.id, this.app, this.protocol, this.owner);
+  FakePool(this.id, this.app, this.protocol);
 
   final String id;
   final String app;
   final int protocol;
-  String owner;
 
   /// Every device the chain in the feeds has named, by id. The pool's kit
   /// signs in as [kKitDevice].
@@ -323,12 +322,9 @@ class FakeServer {
         pool.files[filePath] = (bytes: r.bodyBytes, writtenMs: _nowMs());
         return http.Response('', 201);
       case 'DELETE':
-        final parts = filePath.split('/');
-        if ((root == 'feeds' &&
-                parts.length > 1 &&
-                parts[1] != device.id &&
-                pool.owner != device.id) ||
-            (device.id == kKitDevice && root != 'clock')) {
+        // Any live member may delete another device's feed, since a pool delete
+        // by any member needs it. Only the recovery kit is kept out.
+        if (device.id == kKitDevice && root != 'clock') {
           return _err(403, 'not_permitted');
         }
         pool.files.removeWhere(
@@ -468,7 +464,7 @@ class FakeServer {
       return _err(400, 'invalid_entry');
     }
     final device = body['device']! as J;
-    final pool = FakePool(poolId, app, body['protocol']! as int, g.deviceId!)
+    final pool = FakePool(poolId, app, body['protocol']! as int)
       ..kits[b64u(g.kitId!)] = g.kitPackage!;
     pool.devices[g.deviceId!] = FakeDevice(
       g.deviceId!,
@@ -559,18 +555,22 @@ class FakeServer {
         !(actor.status == 'active' || actor.status == 'invited')) {
       return;
     }
-    // The chain's authority rules: the kit only recovers, and only the owner
-    // transfers, replaces the kit or removes another device.
+    // The chain's authority rules: the kit only starts and completes recoveries.
+    // Every other entry is any active member's. A removal names a live device,
+    // and the kit's own row is never removed.
     final kit = entry.actor == kKitActor;
     final recovering =
         entry.kind == ChainKind.recoverStart ||
         entry.kind == ChainKind.recoverComplete;
     if (kit && !recovering) return;
-    final ownerOnly =
-        entry.kind == ChainKind.owner ||
-        entry.kind == ChainKind.kit ||
-        (entry.kind == ChainKind.remove && body.deviceId != entry.actor);
-    if (ownerOnly && entry.actor != pool.owner) return;
+    if (entry.kind == ChainKind.remove) {
+      final target = pool.devices[body.deviceId!];
+      if (target == null ||
+          target.status == 'removed' ||
+          body.deviceId == kKitDevice) {
+        return;
+      }
+    }
     if (!await entry.verify(
       app: pool.app,
       poolId: pool.id,
@@ -603,8 +603,6 @@ class FakeServer {
         actor
           ..signPub = body.signPub!
           ..boxPub = body.boxPub!;
-      case ChainKind.owner:
-        pool.owner = body.deviceId!;
       case ChainKind.kit:
         pool.kits[b64u(body.kitId!)] = body.kitPackage!;
         pool.devices[kKitDevice]

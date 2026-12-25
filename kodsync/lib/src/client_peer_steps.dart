@@ -222,10 +222,10 @@ extension KodsyncPeerSteps on Kodsync {
       const {},
       folderRead: false,
     );
-    // An exchange that brings this device's removal, or a delete this device did
-    // not write, ends the pool here, as a folder read does.
+    // An exchange that brings this device's removal, or a delete by any member,
+    // ends the pool here, as a folder read does.
     if ((before.isActive(_dev.id) && !p.chain.isActive(_dev.id)) ||
-        (!before.deleted && p.chain.deleted && p.chain.owner != _dev.id)) {
+        (!before.deleted && p.chain.deleted)) {
       await _forget();
       throw const DeviceRemovedException();
     }
@@ -402,7 +402,7 @@ extension KodsyncPeerSteps on Kodsync {
       cap: cap,
     )) {
       // An exchange may have forgotten the pool: a member adopted this device's
-      // removal, or the owner's delete. Nothing is left to dial for.
+      // removal, or a member's delete. Nothing is left to dial for.
       if (_pool == null) break;
       outcomes.add(
         await _dialPeer(

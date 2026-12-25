@@ -11,9 +11,6 @@ import 'members.dart' show isValidDeviceId;
 /// reader's working state, or the pool's stored chain when a single entry is
 /// checked against it.
 abstract interface class ChainFacts {
-  /// The owner. Readers with no owner yet pass no facts at all.
-  String get owner;
-
   /// The kit's signing key. The kit signs the recovery entries.
   Uint8List? get kitSignPub;
 
@@ -21,14 +18,11 @@ abstract interface class ChainFacts {
   int get currentEpoch;
 
   /// True from a remove or rekey that leaves another member active, until a
-  /// rotate entry lands. Only a due pool takes a rotation.
+  /// rotate entry lands. Only a due pool takes a rotation, and any active
+  /// member may take it.
   bool get rotationDue;
 
-  /// The device, other than the owner, that may rotate while a rotation is due:
-  /// the device whose rekey made it due. Null when the owner alone may rotate.
-  String? get rotationDueBy;
-
-  /// The protocol the chain moved the pool to. Only an owner upgrade raises it.
+  /// The protocol the chain moved the pool to. Only a member's upgrade raises it.
   int get protocol;
 
   /// True from a delete entry on. Nothing after it extends the chain.
@@ -217,6 +211,10 @@ Future<String?> _refuseRule({
 }) async {
   switch (entry.kind) {
     case ChainKind.genesis:
+    case ChainKind.kit:
+    case ChainKind.delete:
+      // The actor is an active member already (see [refuseChainEntry]), and
+      // every member may make a kit or delete the pool.
       return null;
     case ChainKind.add:
       final id = body.deviceId!;
@@ -234,44 +232,29 @@ Future<String?> _refuseRule({
       }
       return null;
     case ChainKind.remove:
-      return _refuseRemove(entry, body.deviceId!, facts);
+      if (!facts.isActive(body.deviceId!)) {
+        return 'the device is not an active member';
+      }
+      return null;
     case ChainKind.rotate:
       if (body.epoch! != facts.currentEpoch + 1) {
         return 'the rotation is not for the next epoch';
       }
       if (!facts.rotationDue) return 'no rotation is due';
-      if (entry.actor != facts.owner && entry.actor != facts.rotationDueBy) {
-        return 'only the owner or the device that made the rotation due rotates';
-      }
-      return null;
-    case ChainKind.kit:
-      // Only the owner makes a kit, spent or not: a member who could replace a
-      // spent kit could take ownership through a recovery of its own device.
-      if (entry.actor != facts.owner) {
-        return 'only the owner makes a recovery kit';
-      }
       return null;
     case ChainKind.owner:
+      // Legacy: nothing writes one any more, and it changes nothing. Chains
+      // written before the owner was dropped still hold them, so they still
+      // verify.
       final id = body.deviceId!;
-      if (entry.actor != facts.owner) {
-        return 'only the owner transfers ownership';
-      }
-      if (id == facts.owner || !facts.isActive(id)) {
-        return 'the new owner must be another active member';
+      if (id == entry.actor || !facts.isActive(id)) {
+        return 'the named device must be another active member';
       }
       return null;
     case ChainKind.upgrade:
-      if (entry.actor != facts.owner) {
-        return 'only the owner upgrades the pool';
-      }
       final next = body.protocol!;
       if (next <= facts.protocol || next > kProtocolMax) {
         return 'the upgrade is not to a newer protocol this client speaks';
-      }
-      return null;
-    case ChainKind.delete:
-      if (entry.actor != facts.owner) {
-        return 'only the owner deletes the pool';
       }
       return null;
     case ChainKind.rekey:
@@ -300,22 +283,6 @@ Future<String?> _refuseRule({
       }
       return null;
   }
-}
-
-/// Why removing [id] by [entry] is refused, or null. The owner removes anyone;
-/// any other device removes only itself.
-String? _refuseRemove(ChainEntry entry, String id, ChainFacts facts) {
-  if (!facts.isActive(id)) return 'the device is not an active member';
-  if (entry.actor != facts.owner && entry.actor != id) {
-    return 'only the owner removes a device';
-  }
-  // The owner's own leave would strand the pool: nobody left could delete
-  // it, replace the kit or remove a device.
-  final others = facts.activeDeviceIds.any((d) => d != id);
-  if (id == facts.owner && others) {
-    return 'the owner must transfer ownership before leaving';
-  }
-  return null;
 }
 
 /// Why rekey [entry] is refused, or null. The device names itself: the entry's
@@ -351,30 +318,27 @@ String? _refuseNewDevice(String id) {
   return null;
 }
 
-/// The rotation state after an entry of [kind] by [actor]. A remove or rekey
-/// that leaves another active member makes the next rotation due, since the
-/// device it removed may still hold the current epoch's keys. A rekey makes
-/// its own device the one that may rotate; a remove leaves it to the owner.
-/// A rotate clears both. [othersActive] is whether any active member other
-/// than the one the entry removes or rekeys is still active.
-({bool due, String? dueBy}) rotationDueAfter({
+/// Whether a rotation is due after an entry of [kind]. A remove or rekey that
+/// leaves another active member makes the next rotation due, since the device
+/// it removed or rekeyed may still hold the current epoch's keys. A rotate
+/// clears it. [othersActive] is whether any active member other than the one
+/// the entry removes or rekeys is still active.
+bool rotationDueAfter({
   required bool due,
-  required String? dueBy,
   required ChainKind kind,
-  required String actor,
   required bool othersActive,
 }) => switch (kind) {
-  ChainKind.remove when othersActive => (due: true, dueBy: null),
-  ChainKind.rekey when othersActive => (due: true, dueBy: actor),
-  ChainKind.rotate => (due: false, dueBy: null),
-  _ => (due: due, dueBy: dueBy),
+  ChainKind.remove || ChainKind.rekey when othersActive => true,
+  ChainKind.rotate => false,
+  _ => due,
 };
 
 /// Whether an invite has lapsed: its add entry was received at [addedAtMs],
 /// the device has not proven it holds its keys, and [nowMs] is past [window].
 /// A proven device never lapses, whenever its proof is read. Readers exclude a
-/// lapsed invite from the acks a key drop waits for. The owner writes the
-/// remove entry, so a lapsed invite waits for an owner that is online.
+/// lapsed invite from the acks a key drop waits for. The most senior active
+/// member writes the remove entry, so a lapsed invite waits for that member to
+/// be online.
 bool inviteLapsed({
   required bool proven,
   required int? addedAtMs,

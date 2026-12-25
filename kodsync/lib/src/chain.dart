@@ -262,13 +262,14 @@ abstract final class ChainPayload {
       ? lpStr(deviceId)
       : cat([lpStr(deviceId), lpStr(attester), lp(attestSig ?? Uint8List(0))]);
 
-  /// The protocol the pool moves to. Only the owner signs it.
+  /// The protocol the pool moves to. Any member may sign it.
   static Uint8List upgrade({required int protocol}) => u32(protocol);
 
   /// Deletes the pool. The payload is empty: the entry itself is the order.
   static Uint8List delete() => Uint8List(0);
 
-  /// The device that becomes owner.
+  /// The device a legacy owner entry names. Nothing writes one any more; chains
+  /// that hold one still verify.
   static Uint8List owner({required String deviceId}) => lpStr(deviceId);
 
   /// A recover-cancel names the device whose open recovery is vetoed.

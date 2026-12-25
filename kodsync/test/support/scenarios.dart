@@ -412,18 +412,17 @@ void defineScenarios(Future<Env> Function() makeEnv) {
     await a.sync.rotateDeviceKeys();
     expect(a.sync.device.signPub, isNot(before));
 
-    // The rekeying device rotates the pool at its next sync, so the old key
-    // reads nothing written after the switch. B did not rekey: it rotates
-    // nothing.
+    // The rekey leaves the pool due, and the first active member to sync with
+    // the kit rotates it, so the old key reads nothing written after the switch.
     final rb = await b.sync.sync(b.adapter);
-    expect(
-      rb.rotated,
-      isFalse,
-      reason: 'only the owner or the rekeying device rotates',
-    );
     final ra = await a.sync.sync(a.adapter);
-    expect(ra.rotated, isTrue, reason: 'the rekeying device rotates');
+    expect(
+      rb.rotated || ra.rotated,
+      isTrue,
+      reason: 'one member rotates the due pool',
+    );
     expect(a.sync.pool!.currentEpoch, 2);
+    expect(b.sync.pool!.currentEpoch, 2);
     await b.sync.sync(b.adapter);
     expect((await b.sync.status()).members.every((m) => m.verified), isTrue);
 
@@ -433,15 +432,18 @@ void defineScenarios(Future<Env> Function() makeEnv) {
     expect(b.adapter.text('notes', 'k'), 'after the switch');
   });
 
-  test('a member cannot make a new recovery kit live', () async {
+  test('a member makes a new recovery kit live, and the old words stop '
+      'working', () async {
     final a = await TestDevice.create(env, 'A');
     await a.sync.createPool();
     final b = await TestDevice.create(env, 'B');
     await b.joinThrough(a);
-    await expectLater(
-      b.sync.newRecoveryKit(),
-      throwsA(isA<KodsyncException>()),
-    );
+    final old = (await a.sync.newRecoveryKit()).wordsText;
+    await a.sync.confirmRecoveryKit();
+    final fresh = await b.sync.newRecoveryKit();
+    await b.sync.confirmRecoveryKit();
+    expect(await b.sync.checkRecoveryWords(fresh.wordsText), isTrue);
+    expect(await b.sync.checkRecoveryWords(old), isFalse);
   });
 
   test(
@@ -760,62 +762,42 @@ void defineScenarios(Future<Env> Function() makeEnv) {
     expect(b.adapter.live, hasLength(450));
   });
 
-  test('the owner hands the pool over and keeps no owner powers', () async {
-    final a = await TestDevice.create(env, 'A');
-    await a.sync.createPool();
-    final b = await TestDevice.create(env, 'B');
-    await b.joinThrough(a);
-    await a.sync.transferOwnership(b.sync.device.id);
-
-    await expectLater(
-      a.sync.newRecoveryKit(),
-      throwsA(
-        isA<KodsyncException>().having(
-          (e) => e.message,
-          'message',
-          'only the owner makes a recovery kit',
-        ),
-      ),
-    );
-    await expectLater(
-      a.sync.deletePool(),
-      throwsA(
-        isA<KodsyncException>().having((e) => e.code, 'code', 'not_permitted'),
-      ),
-    );
-    expect(a.sync.pool, isNotNull);
-
-    await b.sync.newRecoveryKit();
-    await b.sync.confirmRecoveryKit();
-    await b.sync.deletePool();
-    expect(b.sync.pool, isNull);
-  });
-
   test(
-    'the owner leaves only after transferring, or as the last device',
+    'a member that did not create the pool makes a kit and deletes it',
     () async {
       final a = await TestDevice.create(env, 'A');
       await a.sync.createPool();
       final b = await TestDevice.create(env, 'B');
       await b.joinThrough(a);
 
-      await expectLater(
-        a.sync.leavePool(adapter: a.adapter),
-        throwsA(isA<OwnerTransferFirstException>()),
-      );
-      expect(a.sync.pool, isNotNull);
-      expect((await a.sync.status()).members, hasLength(2));
-
-      await a.sync.transferOwnership(b.sync.device.id);
-      await a.sync.leavePool(adapter: a.adapter);
-      expect(a.sync.pool, isNull);
-
-      final c = await TestDevice.create(env, 'C');
-      await c.sync.createPool();
-      await c.sync.leavePool(adapter: c.adapter);
-      expect(c.sync.pool, isNull);
+      await b.sync.newRecoveryKit();
+      await b.sync.confirmRecoveryKit();
+      await b.sync.deletePool();
+      expect(b.sync.pool, isNull);
     },
   );
+
+  test('the creator leaves while others remain, and the last device may leave '
+      'alone', () async {
+    final a = await TestDevice.create(env, 'A');
+    await a.sync.createPool();
+    final b = await TestDevice.create(env, 'B');
+    await b.joinThrough(a);
+
+    final aId = a.sync.device.id;
+    await a.sync.leavePool(adapter: a.adapter);
+    expect(a.sync.pool, isNull);
+    await b.sync.sync(b.adapter);
+    final left = (await b.sync.status()).members.singleWhere(
+      (m) => m.id == aId,
+    );
+    expect(left.status, 'removed');
+
+    final c = await TestDevice.create(env, 'C');
+    await c.sync.createPool();
+    await c.sync.leavePool(adapter: c.adapter);
+    expect(c.sync.pool, isNull);
+  });
 
   // Every device verifies every entry it reads, and each post-quantum signature
   // takes tens of milliseconds to check, so this runs longer than the default.
@@ -829,15 +811,17 @@ void defineScenarios(Future<Env> Function() makeEnv) {
       await b.joinThrough(a);
       final c = await TestDevice.create(env, 'C');
       await c.joinThrough(a);
-      // Genesis, two adds and 50 transfers: 53 entries, more than one page holds.
-      var owner = a;
+      // Genesis, two adds and 50 kit replacements: 53 entries, more than one page
+      // holds. The devices take turns, so no single one makes them all.
+      var maker = a;
       var other = b;
       for (var i = 0; i < 50; i++) {
-        await owner.sync.transferOwnership(other.sync.device.id);
-        (owner, other) = (other, owner);
+        await maker.sync.newRecoveryKit();
+        await maker.sync.confirmRecoveryKit();
+        (maker, other) = (other, maker);
       }
-      await owner.sync.removeDevice(c.sync.device.id);
-      final members = (await owner.sync.status()).members;
+      await other.sync.removeDevice(c.sync.device.id);
+      final members = (await other.sync.status()).members;
       expect(
         members.singleWhere((m) => m.id == c.sync.device.id).status,
         'removed',

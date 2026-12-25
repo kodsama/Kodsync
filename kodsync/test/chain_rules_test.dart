@@ -86,13 +86,9 @@ class _NoRecoveryFacts implements ChainFacts {
   @override
   final Uint8List kitSignPub;
   @override
-  String get owner => 'owner-id';
-  @override
   int get currentEpoch => 0;
   @override
   bool get rotationDue => false;
-  @override
-  String? get rotationDueBy => null;
   @override
   int get protocol => 1;
   @override
@@ -307,29 +303,60 @@ void main() {
       );
     });
 
-    test('a remove by a member that is neither owner nor target', () async {
-      await _expectRefused(
-        log,
+    test('a member removes another active member', () async {
+      final view = await log.folder(
         await log.entry(
           ChainKind.remove,
           bob.id,
           ChainPayload.remove(deviceId: dave.id),
           bob.sign,
         ),
-        'remove by a bystander',
       );
+      expect(view.head!.seq, log.raws.length);
+      expect(view.isActive(dave.id), isFalse);
     });
 
-    test('an owner leave while other devices are active', () async {
-      await _expectRefused(
-        log,
+    test(
+      'a member removes the creator, which leaves no owner to ask',
+      () async {
+        final view = await log.folder(
+          await log.entry(
+            ChainKind.remove,
+            bob.id,
+            ChainPayload.remove(deviceId: alice.id),
+            bob.sign,
+          ),
+        );
+        expect(view.head!.seq, log.raws.length);
+        expect(view.isActive(alice.id), isFalse);
+        expect(view.isActive(bob.id), isTrue);
+      },
+    );
+
+    test('a member leaves while other devices remain', () async {
+      final view = await log.folder(
         await log.entry(
           ChainKind.remove,
           alice.id,
           ChainPayload.remove(deviceId: alice.id),
           alice.sign,
         ),
-        'owner leaves without transferring',
+      );
+      expect(view.head!.seq, log.raws.length);
+      expect(view.isActive(alice.id), isFalse);
+      expect(view.isActive(bob.id), isTrue);
+    });
+
+    test('a removal of a device that is no longer a member', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.remove,
+          bob.id,
+          ChainPayload.remove(deviceId: carol.id),
+          bob.sign,
+        ),
+        'remove of a removed device',
       );
     });
 
@@ -367,20 +394,24 @@ void main() {
       );
     });
 
-    test('an ownership transfer by a non-owner', () async {
-      await _expectRefused(
-        log,
+    test('a legacy owner entry by a member changes nothing', () async {
+      final view = await log.folder(
         await log.entry(
           ChainKind.owner,
           bob.id,
           ChainPayload.owner(deviceId: dave.id),
           bob.sign,
         ),
-        'transfer by a non-owner',
       );
+      expect(view.head!.seq, log.raws.length);
+      expect([
+        for (final m in view.members.values)
+          if (m.active) m.id,
+      ], unorderedEquals([alice.id, bob.id, dave.id]));
     });
 
-    test('an ownership transfer to the owner or a removed device', () async {
+    test('a legacy owner entry naming its own actor or a removed device is '
+        'refused', () async {
       await _expectRefused(
         log,
         await log.entry(
@@ -389,7 +420,7 @@ void main() {
           ChainPayload.owner(deviceId: alice.id),
           alice.sign,
         ),
-        'transfer to self',
+        'legacy owner entry naming its actor',
       );
       await _expectRefused(
         log,
@@ -399,34 +430,33 @@ void main() {
           ChainPayload.owner(deviceId: carol.id),
           alice.sign,
         ),
-        'transfer to a removed device',
+        'legacy owner entry naming a removed device',
       );
     });
 
-    test('a delete by a member is refused and the owner may delete', () async {
+    test('a delete by any active member ends the pool', () async {
+      final ok = await log.entry(
+        ChainKind.delete,
+        bob.id,
+        ChainPayload.delete(),
+        bob.sign,
+      );
+      expect((await log.folder(ok)).deleted, isTrue);
       await _expectRefused(
         log,
         await log.entry(
           ChainKind.delete,
-          bob.id,
+          carol.id,
           ChainPayload.delete(),
-          bob.sign,
+          carol.sign,
         ),
-        'delete by a member',
+        'delete by a removed member',
       );
-      final ok = await log.entry(
-        ChainKind.delete,
-        alice.id,
-        ChainPayload.delete(),
-        alice.sign,
-      );
-      expect((await log.folder(ok)).deleted, isTrue);
     });
 
-    test('a kit replacement by a member while no veto stands', () async {
+    test('a kit replacement by any active member', () async {
       final newKit = SignKey.fromSeed(_bytes(32));
-      await _expectRefused(
-        log,
+      final view = await log.folder(
         await log.entry(
           ChainKind.kit,
           bob.id,
@@ -439,7 +469,28 @@ void main() {
           ),
           bob.sign,
         ),
-        'kit replaced by a member',
+      );
+      expect(view.head!.seq, log.raws.length);
+      expect(view.kitSignPub, equals(newKit.publicKey));
+    });
+
+    test('a kit replacement by a removed member', () async {
+      final newKit = SignKey.fromSeed(_bytes(32));
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.kit,
+          carol.id,
+          ChainPayload.kit(
+            kitPackage: Uint8List(366),
+            wrapCommit: Uint8List(64),
+            signPub: newKit.publicKey,
+            kitId: Uint8List(32),
+            boxPub: (KemKey.fromSeed(_bytes(64))).publicKey,
+          ),
+          carol.sign,
+        ),
+        'kit replaced by a removed member',
       );
     });
 
@@ -476,16 +527,29 @@ void main() {
       );
     });
 
-    test('a member rotates a pool that is due for the owner', () async {
-      await _expectRefused(
-        log,
+    test('any active member rotates a due pool', () async {
+      final view = await log.folder(
         await log.entry(
           ChainKind.rotate,
           bob.id,
           ChainPayload.rotate(epoch: 2, authHash: _bytes(64)),
           bob.sign,
         ),
-        'a member rotates a due pool it did not make due',
+      );
+      expect(view.head!.seq, log.raws.length);
+      expect(view.epoch, 2);
+    });
+
+    test('a removed member rotates nothing', () async {
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.rotate,
+          carol.id,
+          ChainPayload.rotate(epoch: 2, authHash: _bytes(64)),
+          carol.sign,
+        ),
+        'a removed member rotates a due pool',
       );
     });
 
@@ -552,7 +616,8 @@ void main() {
       },
     );
 
-    test('an owner removal hands the due rotation back to the owner', () async {
+    test('a removal leaves the due rotation to any active member, and the '
+        'removed one is out of it', () async {
       final newSign = SignKey.fromSeed(_bytes(32));
       final h = await log.head();
       final payload = await ChainPayload.rekey(
@@ -578,12 +643,22 @@ void main() {
         log,
         await log.entry(
           ChainKind.rotate,
-          bob.id,
+          dave.id,
           ChainPayload.rotate(epoch: 2, authHash: _bytes(64)),
-          newSign,
+          dave.sign,
         ),
-        'rekeyer rotates after the owner removed a device',
+        'a device removed since the rekey rotates',
       );
+      final view = await log.folder(
+        await log.entry(
+          ChainKind.rotate,
+          alice.id,
+          ChainPayload.rotate(epoch: 2, authHash: _bytes(64)),
+          alice.sign,
+        ),
+      );
+      expect(view.epoch, 2);
+      expect(view.rotationDue, isFalse);
     });
 
     test('a rekey whose new key does not sign it', () async {
@@ -716,8 +791,8 @@ void main() {
         );
       },
     );
-    test('two member kit entries at one seq are both refused, so no fork '
-        'forms', () async {
+    test('two members\' kit entries at one seq: the more senior one stands, '
+        'and the fork is listed', () async {
       final erin = await _Person.make('erin');
       await log.add(
         ChainKind.recoverStart,
@@ -735,7 +810,6 @@ void main() {
         ChainPayload.recoverCancel(deviceId: erin.id),
         alice.sign,
       );
-      final head = (await log.head()).nextSeq - 1;
       Future<Uint8List> kitBy(_Person m) async {
         final fresh = await _Person.make('kit-${m.id}');
         return log.entry(
@@ -757,14 +831,11 @@ void main() {
       final both = await evaluateChain(
         app: _app,
         poolId: _pool,
-        raw: [...log.raws, bobKit, daveKit],
+        raw: [...log.raws, daveKit, bobKit],
       );
-      expect(both.forks, isEmpty);
-      expect(
-        both.refusedEntries.map((r) => r.actor),
-        containsAll([bob.id, dave.id]),
-      );
-      expect(both.head!.seq, head);
+      expect(both.forks.single.winner, equals(bobKit));
+      expect(both.head!.hash, await sha512(bobKit));
+      expect(both.refusedEntries, isEmpty);
     });
   });
 
@@ -788,9 +859,8 @@ void main() {
       random: _rand,
     );
 
-    test('a late recover-start at a seq a member wrote orphans nothing: the '
-        'fork has no winner, and a shorter read cannot replace the chain that '
-        'holds the write and the removal', () async {
+    test('a member write beats a late recover-start at its seq, and the '
+        'removal after it still applies', () async {
       final frank = await _Person.make('frank');
       final h = await log.head();
       final memberWrite = await at(
@@ -831,21 +901,14 @@ void main() {
         raw: [...log.raws, memberWrite, removal, lateStart],
       );
       expect(forked.forks.single.seq, h.nextSeq);
-      expect(forked.forks.single.winner, isNull);
-      expect(forked.head!.seq, h.nextSeq - 1);
-
-      final held = await evaluateChain(
-        app: _app,
-        poolId: _pool,
-        raw: [...log.raws, memberWrite, removal],
-      );
-      expect(held.head!.seq, h.nextSeq + 1);
-      expect(held.isActive(dave.id), isFalse);
-      expect(held.head!.seq, greaterThan(forked.head!.seq));
+      expect(forked.forks.single.winner, equals(memberWrite));
+      expect(forked.head!.seq, h.nextSeq + 1);
+      expect(forked.isActive(dave.id), isFalse);
+      expect(forked.pendingRecovery, isNull);
     });
 
-    test('a recover-start and a member write at the head have no winner, and '
-        'the owner\'s entry at that seq decides', () async {
+    test('a member write beats a recover-start at its seq, so the kit only '
+        'delays the recovery', () async {
       final frank = await _Person.make('frank');
       final h = await log.head();
       final memberWrite = await at(
@@ -877,30 +940,10 @@ void main() {
         poolId: _pool,
         raw: [...log.raws, memberWrite, kitStart],
       );
-      expect(stalled.forks.single.winner, isNull);
-      expect(stalled.head!.seq, h.nextSeq - 1);
-
-      final ownerWrite = await at(
-        h.nextSeq,
-        h.nextPrev,
-        ChainKind.add,
-        alice.id,
-        ChainPayload.add(
-          deviceId: frank.id,
-          signPub: frank.signPub,
-          boxPub: frank.boxPub,
-        ),
-        alice.sign,
-      );
-      final decided = await evaluateChain(
-        app: _app,
-        poolId: _pool,
-        raw: [...log.raws, memberWrite, kitStart, ownerWrite],
-      );
-      expect(decided.forks.single.winner, equals(ownerWrite));
-      expect(decided.head!.hash, await sha512(ownerWrite));
-      expect(decided.isActive(erin.id), isFalse);
-      expect(decided.isActive(frank.id), isTrue);
+      expect(stalled.forks.single.winner, equals(memberWrite));
+      expect(stalled.head!.hash, await sha512(memberWrite));
+      expect(stalled.isActive(erin.id), isTrue);
+      expect(stalled.pendingRecovery, isNull);
     });
   });
 

@@ -411,4 +411,56 @@ void main() {
       expect(g.adapters[1].text('notes', 'n0'), 'v0');
     });
   });
+
+  group('two members rotating one due pool at once', () {
+    // A device leaves, which leaves the pool due. The creator is the most senior
+    // member, so its rotate wins a fork at the seq both rotates name.
+    Future<FolderGroup> dueAfterLeave(_RacingFolder folder) async {
+      final g = await folderGroup(3, folder: folder);
+      await g.syncAll();
+      await g.devices[2].leavePool(adapter: g.adapters[2]);
+      return g;
+    }
+
+    Future<void> expectSameKey(FolderGroup g) async {
+      final epoch = (await g.devices[0].status()).currentEpoch;
+      expect((await g.devices[1].status()).currentEpoch, epoch);
+      g.adapters[0].put('notes', 'from0', 'senior writes', modifiedMs: 20);
+      await g.devices[0].sync(g.adapters[0]);
+      await g.devices[1].sync(g.adapters[1]);
+      expect(g.adapters[1].text('notes', 'from0'), 'senior writes');
+      g.adapters[1].put('notes', 'from1', 'junior writes', modifiedMs: 21);
+      await g.devices[1].sync(g.adapters[1]);
+      await g.devices[0].sync(g.adapters[0]);
+      expect(g.adapters[0].text('notes', 'from1'), 'junior writes');
+    }
+
+    test('the junior that rotates first adopts the senior rotate that takes '
+        'the seq', () async {
+      final folder = _RacingFolder();
+      final g = await dueAfterLeave(folder);
+      final junior = g.devices[1].device.id;
+      // The senior's sync runs just before the junior's rotate lands, so the
+      // senior's rotate takes the seq first and the junior's loses the fork.
+      folder.prefix = 'feeds/$junior/';
+      folder.beforeWrite = () => g.devices[0].sync(g.adapters[0]);
+      await g.devices[1].sync(g.adapters[1]);
+      await expectSameKey(g);
+    });
+
+    test('the junior whose rotate lands first and reads back alone still '
+        'adopts the senior rotate that lands later', () async {
+      final folder = _RacingFolder();
+      final g = await dueAfterLeave(folder);
+      final senior = g.devices[0].device.id;
+      // The junior rotates while the senior's rotate is still unwritten, so the
+      // junior's read back shows only its own rotate and it keeps its key. The
+      // senior's rotate then lands at the same seq and wins the fork.
+      folder.prefix = 'feeds/$senior/';
+      folder.beforeWrite = () => g.devices[1].sync(g.adapters[1]);
+      await g.devices[0].sync(g.adapters[0]);
+      await g.devices[1].sync(g.adapters[1]);
+      await expectSameKey(g);
+    });
+  });
 }
