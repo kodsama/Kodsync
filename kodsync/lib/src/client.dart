@@ -672,7 +672,7 @@ class Kodsync {
 
   SyncApi _apiFor(Uri server) => _apis.putIfAbsent(originOf(server), () {
     final base = Uri.parse(originOf(server) + server.path);
-    return SyncApi(base, client: _http);
+    return SyncApi(base, client: _http, requestTimeout: config.requestTimeout);
   });
 
   DeviceDescriptor get _descriptor => DeviceDescriptor(

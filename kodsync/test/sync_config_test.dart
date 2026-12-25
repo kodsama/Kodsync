@@ -15,11 +15,29 @@ SyncConfig _config({
   deviceName: deviceName,
 );
 
+SyncConfig _configWaiting(Duration requestTimeout) => SyncConfig(
+  appId: 'notes',
+  server: Uri.parse('https://sync.test'),
+  client: 'notes/1.0',
+  platform: 'android',
+  deviceName: 'Pixel',
+  requestTimeout: requestTimeout,
+);
+
 void main() {
   test('a valid config constructs', () {
     expect(_config, returnsNormally);
     expect(_config(platform: 'a' * 32, client: 'c' * 64), isA<SyncConfig>());
     expect(_config(deviceName: 'd' * 64), isA<SyncConfig>());
+  });
+
+  test('a call waits 15 seconds for the server unless the app says '
+      'otherwise', () {
+    expect(_config().requestTimeout, const Duration(seconds: 15));
+    expect(
+      _configWaiting(const Duration(seconds: 5)).requestTimeout,
+      const Duration(seconds: 5),
+    );
   });
 
   void refuses(String field, SyncConfig Function() make) {
@@ -42,5 +60,10 @@ void main() {
     refuses('deviceName', () => _config(deviceName: ''));
     refuses('deviceName', () => _config(deviceName: '   '));
     refuses('deviceName', () => _config(deviceName: 'd' * 65));
+    refuses('requestTimeout', () => _configWaiting(Duration.zero));
+    refuses(
+      'requestTimeout',
+      () => _configWaiting(const Duration(seconds: -1)),
+    );
   });
 }

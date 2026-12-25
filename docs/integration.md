@@ -35,7 +35,7 @@ final sync = Kodsync(
 await sync.open();
 ```
 
-`SyncConfig` throws `ArgumentError` naming the field when `appId`, `server`, `client`, `platform` or `deviceName` is one the server would refuse: `client` is 1 to 64 printable ASCII characters. `server` is required and must be `https` with no path. An app that never uses a server route still passes a valid URL, for example `https://localhost`. A folder pool contacts it only through a server route. A peers pool asks it for the rendezvous and the relay, and syncs without it when it does not answer.
+`SyncConfig` throws `ArgumentError` naming the field when `appId`, `server`, `client`, `platform` or `deviceName` is one the server would refuse, or when `requestTimeout` is not above zero: `client` is 1 to 64 printable ASCII characters. `server` is required and must be `https` with no path. An app that never uses a server route still passes a valid URL, for example `https://localhost`. A folder pool contacts it only through a server route. A peers pool asks it for the rendezvous and the relay, and syncs without it when it does not answer.
 
 Call `open()` once at start up, before any sync screen, and `close()` when the app is done with the instance: it stops the peer server and its relay listen, the offers this device listens on with their reposts, and each `changes()` stream, which ends at its next poll. It closes the HTTP client only when the instance made it. On the first run it makes the device identity and stores it under `kodsync.<app>.device`. Keep one `Kodsync` for the life of the app. Every other call before `open()` throws `StateError`, so a missed `open()` is not mistaken for "not in a pool".
 
@@ -87,6 +87,12 @@ On Windows, a bare DLL name resolves in the working directory, so the library do
 On this machine, with Homebrew: `export KODSYNC_OPENSSL_DIR=$(brew --prefix openssl@4)/lib`. `tool/check.sh` and `tool/coverage.sh` set it to that Homebrew path when it is unset.
 
 A copy that lives elsewhere, or under another name, goes in `openSslLibssl` and `openSslLibcrypto`. Both paths are used together; set both or neither. A process loads one explicit pair: a second `Kodsync` given different explicit paths throws `StateError`. A pair loaded from the default names is replaced by the first explicit pair. Plain `http` is refused, loopback included: a server URL, a server route and a WebDAV base are https only.
+
+### Timeouts
+
+Every call to a Kodsync server stops waiting after `SyncConfig.requestTimeout`, 15 seconds unless the app sets another, whichever HTTP client carries it: the package's own or one passed as `httpClient`. A server that takes the connection and says nothing costs a call at most that long. The call then fails as a `RouteUnavailableException`, as it does for a server that is down, and in a `sync` the route's `RouteOutcome.error` holds it. Reading or writing a pool file carries up to 8 MiB, so it waits up to 5 minutes instead. The package's own client also drops a connection that sends nothing for 20 seconds, whatever `requestTimeout` says. The setting does not apply to shared folders or to peers.
+
+Pool calls run one after another, so a server that does not answer delays each call queued behind it by up to `requestTimeout`. There is no way to cancel a call, and a call that needs no server still waits its turn in that queue.
 
 ### SecretStore over flutter_secure_storage
 
@@ -375,7 +381,7 @@ A start is contested only when another device's write lands on the route between
 | `SyncReport.oversized` not empty | A record is too big to sync (a sealed record is at most 256 KiB). Each entry names the collection and id. The record stays dirty and the rest of the batch syncs. Log which collection; the app should keep records under 256 KiB sealed. |
 | `SyncApiException` `server_busy` (503) | "The sync server is busy. Trying again shortly." Retry after `details['retryAfter']`. From `sync`, read it on the route's `error.cause`. |
 | `ImpostorOfferException` (an `InvalidCodeException`) from `approveOffer` | "This QR belongs to a device pretending to be one of yours. Do not add it." |
-| `RouteOutcome.error` is a `RouteUnavailableException` without a `code` | The route could not be reached: no DNS answer, a refused connection, a timeout or a TLS handshake that broke off. A sync does not throw for it; other routes still sync. A TLS pin or certificate that does not match, or a peer that breaks the protocol, is not a route failure and is never reported as one: the error goes to the caller. "Could not reach the sync server." Retry later; never wipe on a network error. |
+| `RouteOutcome.error` is a `RouteUnavailableException` without a `code` | The route could not be reached: no DNS answer, a refused connection, a server that does not answer within `SyncConfig.requestTimeout`, or a TLS handshake that broke off. A sync does not throw for it; other routes still sync. A TLS pin or certificate that does not match, or a peer that breaks the protocol, is not a route failure and is never reported as one: the error goes to the caller. "Could not reach the sync server." Retry later; never wipe on a network error. |
 | other `SyncApiException`, and socket or timeout errors from a call outside sync | "Could not reach the sync server." Retry later; never wipe on a network error. |
 
 `KodsyncException.code` is a short string, or null when none is set; branch on it, never on `message`. `SyncApiException` carries `status`, `code`, `message` and `details`; branch on `code`, show your own translated text, never the English `message`.

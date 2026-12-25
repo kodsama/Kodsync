@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:kodsync/kodsync.dart';
+import 'package:kodsync/src/config.dart' show kRequestTimeout;
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
@@ -130,6 +131,7 @@ class TestDevice {
     List<Map<String, Object?>> joinFolders = const [],
     List<String> peerHosts = const [],
     LocalDiscovery? localDiscovery,
+    Duration requestTimeout = kRequestTimeout,
   }) async {
     final store = secrets ?? MemorySecretStore();
     // Every pool keeps a replica on the device.
@@ -146,6 +148,7 @@ class TestDevice {
         openSslLibssl: openSslLibPath('ssl'),
         openSslLibcrypto: openSslLibPath('crypto'),
         trustAnchorsPem: env.anchors,
+        requestTimeout: requestTimeout,
       ),
       secrets: store,
       httpClient: env.client,

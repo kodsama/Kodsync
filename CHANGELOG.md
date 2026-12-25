@@ -39,6 +39,10 @@ the release pipeline.
 
 ### Added
 
+- `SyncConfig.requestTimeout`, 15 seconds by default, bounds every call to a server, including
+  one carried by an `httpClient` the app passes in. A silent server fails the call as a
+  `RouteUnavailableException` instead of holding it, and the calls queued behind it, until the
+  operating system gives up. A pool file read or write waits up to 5 minutes. (#25)
 - `BackupKey.dispose()` wipes the backup key.
 - `Welcome` is exported: it is the type of `IncomingWelcome.welcome`.
 - `MalformedListingException`: a store raises it for a listing it cannot read as names. At a

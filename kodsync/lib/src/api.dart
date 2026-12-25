@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -251,18 +252,26 @@ class RecoveryAttempt {
 /// answer, and for an answer too large or of the wrong shape. A path segment
 /// that is empty, `.` or `..` throws [KodsyncException] before any request.
 /// A failure to reach the server throws the transport's own error (a socket,
-/// HTTP client, TLS or peer-session failure); the stores turn it into a
+/// HTTP client, TLS or peer-session failure), or a [TimeoutException] when the
+/// answer takes longer than [requestTimeout]; the stores turn each into a
 /// [RouteUnavailableException].
 class SyncApi {
-  SyncApi(this.server, {http.Client? client})
-    : _http = client ?? ProfileHttpClient(),
-      _ownsClient = client == null {
+  SyncApi(
+    this.server, {
+    http.Client? client,
+    this.requestTimeout = kRequestTimeout,
+  }) : _http = client ?? ProfileHttpClient(),
+       _ownsClient = client == null {
     checkServer(server);
   }
 
   final Uri server;
   final http.Client _http;
   final bool _ownsClient;
+
+  /// The longest any call but a file transfer waits for its answer, however
+  /// the client carries it. A transfer waits [kHttpExchangeMax].
+  final Duration requestTimeout;
 
   void close() {
     if (_ownsClient) _http.close();
@@ -289,6 +298,7 @@ class SyncApi {
     Uint8List? raw,
     Map<String, String>? query,
     int maxBytes = kMaxAnswerBytes,
+    bool transfer = false,
   }) async {
     // A redirect would carry the bearer token to wherever it points.
     final request = http.Request(method, _uri(path, query))
@@ -303,7 +313,17 @@ class SyncApi {
       request.headers['Content-Type'] = 'application/octet-stream';
       request.bodyBytes = raw;
     }
-    return _readBounded(await _http.send(request), maxBytes);
+    Future<http.Response> answered() async =>
+        _readBounded(await _http.send(request), maxBytes);
+    final limit = transfer ? kHttpExchangeMax : requestTimeout;
+    // The bound covers the whole exchange, so it holds for any client the app
+    // passes in. A client that goes on after it is let go: the client's own
+    // bounds end it.
+    return answered().timeout(
+      limit,
+      onTimeout: () =>
+          throw TimeoutException('the server did not answer in time', limit),
+    );
   }
 
   /// Returns [response] when it is 2xx; otherwise throws its API error.
@@ -547,6 +567,7 @@ class SyncApi {
       '/v1/pools/${_segment(poolId)}/files/${_filePath(path)}',
       token: token,
       maxBytes: kMaxFileBytes,
+      transfer: true,
     );
     if (response.statusCode == 404) return null;
     _check(response);
@@ -577,6 +598,7 @@ class SyncApi {
       '/v1/pools/${_segment(poolId)}/files/${_filePath(path)}',
       token: token,
       raw: bytes,
+      transfer: true,
     );
     if (response.statusCode == 409) return false;
     _check(response);

@@ -11,11 +11,16 @@ const String kLibraryVersion = '1.4.0';
 const int kProtocolMin = kProtocolVersion;
 const int kProtocolMax = kProtocolVersion;
 
+/// How long a call to a Kodsync server waits for its answer unless the app
+/// sets [SyncConfig.requestTimeout]. A silent server holds the call, and so
+/// the calls queued behind it, for about this long.
+const Duration kRequestTimeout = Duration(seconds: 15);
+
 /// What the app tells Kodsync about itself and this device.
 ///
 /// The constructor throws [ArgumentError] naming the field when a value is
 /// one the server or the pool format would refuse later: [appId], [server],
-/// [client], [platform] or [deviceName].
+/// [client], [platform], [deviceName] or [requestTimeout].
 class SyncConfig {
   SyncConfig({
     required this.appId,
@@ -26,11 +31,19 @@ class SyncConfig {
     this.openSslLibssl,
     this.openSslLibcrypto,
     this.trustAnchorsPem,
+    this.requestTimeout = kRequestTimeout,
   }) {
     if (!isValidApp(appId)) {
       throw ArgumentError.value(appId, 'appId', 'invalid app id');
     }
     checkServer(server);
+    if (requestTimeout <= Duration.zero) {
+      throw ArgumentError.value(
+        requestTimeout,
+        'requestTimeout',
+        'must be longer than zero',
+      );
+    }
     if (!_platformPattern.hasMatch(platform)) {
       throw ArgumentError.value(
         platform,
@@ -85,6 +98,14 @@ class SyncConfig {
   /// PEM certificates that anchor the server's and relay's certificate chains,
   /// for a private CA. Null uses OpenSSL's default verify paths.
   final List<String>? trustAnchorsPem;
+
+  /// The longest a call to a Kodsync server waits for its answer, whichever
+  /// HTTP client carries it, including one the app passes in. A server that
+  /// accepts the connection and says nothing fails the call after this long as
+  /// a [RouteUnavailableException], and the calls queued behind it go on.
+  /// Reading or writing a pool file, which carries up to 8 MiB, waits up to 5
+  /// minutes instead. Defaults to [kRequestTimeout], 15 seconds.
+  final Duration requestTimeout;
 }
 
 /// Holds the device keys, the pool and its recovery kit.
