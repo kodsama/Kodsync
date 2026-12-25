@@ -117,10 +117,13 @@ may do everything a member can:
 | Make or replace the recovery kit | `newRecoveryKit`, then `confirmRecoveryKit` | New words; the old words stop working once the new kit is confirmed |
 | Veto a recovery | `vetoRecoveryAndReplaceKit(id)` | Cancels a recovery in progress and replaces the spent kit |
 
-Two members can change the membership at the same moment. Every device then settles the race the
-same way from the signed entries alone: a removal of the other entry's signer wins, a member wins
-over the recovery kit, and otherwise the member that joined the pool first wins. The other device
-sees its change did not land and can make it again.
+Two members can change the membership at the same moment. Every device settles the race the same
+way, from the signed entries and each member's signed acknowledgements: a change most members
+already built on stays, a device that acknowledged the other change gives its own up, then a
+removal of the other signer wins, a member wins over the recovery kit, and otherwise the member that
+joined the pool first wins. The losing device follows the winner and writes its change again on
+top, so no change is lost and no device is left behind. A leave or delete whose device is already
+gone is applied by the longest-standing member.
 
 Recovery is for a person who lost their devices. The recovery kit is a set of printed words. A
 device that has them starts a recovery, which completes after 72 hours on a route's clock, or
@@ -249,7 +252,9 @@ its own. The full inventory is in [security.md](docs/security.md#cryptographic-i
   can veto it. With no member left, the route's clock decides a contested start.
 - **Every member is trusted equally.** Any member can remove the others, so a stolen device that is
   still unlocked can take over the pool. Remove a lost device from another member as soon as
-  possible; the removal rotates the keys.
+  possible; the removal rotates the keys. A removed device cannot rewrite history it had already
+  acknowledged, and an entry most members acknowledged stays. In a pool of two, a race neither
+  device saw still goes by the order rules.
 - **Limits and hardening on the server:** per-address and per-site rate limits, body and request
   budgets, header and request timeouts, an optional entitlement gate on pool creation, and graceful
   shutdown.
@@ -263,7 +268,7 @@ The threat model, what each actor can and cannot do, and the known limits are in
 | | |
 | --- | --- |
 | [docs/quickstart.md](docs/quickstart.md) | One server, one package, two devices |
-| [docs/integration.md](docs/integration.md) | Wiring an app: adapter, storage, screens, errors, backups, migration from 1.1 |
+| [docs/integration.md](docs/integration.md) | Wiring an app: adapter, storage, screens, errors, backups, upgrading |
 | [docs/modes.md](docs/modes.md) | Routes: replica, server, folder and peers, pairing and recovery over each |
 | [docs/security.md](docs/security.md) | Threat model, controls, cryptographic inventory |
 | [docs/protocol.md](docs/protocol.md) | Every byte and route, versioning rules |

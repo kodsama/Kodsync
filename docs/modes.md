@@ -44,7 +44,7 @@ Entry kinds (frozen for protocol 2):
 | Record version | 1 | `lp(recordId) \|\| u16(n) \|\| n x parent(64) \|\| u32(len) \|\| envelope` |
 | Chain entry | 2 | the entry's bytes exactly as [chain.dart](../kodsync/lib/src/chain.dart) builds them |
 | Removal cut | 3 | `lp(deviceId) \|\| u64(cut)` |
-| Seen vector | 4 | `u32(n) \|\| n x (lp(deviceId) \|\| u64(seq))`, sorted by device id |
+| Seen | 4 | `u64(headSeq) \|\| headHash (64) \|\| u32(n) \|\| n x (lp(deviceId) \|\| u64(seq))`: the chain head the writer adopted, then its vector sorted by device id |
 | Generation | 5 | `u64(generation)`, in a snapshot segment only |
 
 - A record version's `envelope` is the record envelope, sealed under the pool's epoch.
@@ -79,45 +79,47 @@ A reader builds the chain from the entries it can verify, whichever segment carr
 - Each entry must verify under its actor's key and follow the rules for its type (below). An entry
   is self-authenticating, so a chain entry is trusted by its signature, not by the segment that
   carried it.
-- Entries extend the chain from genesis by `seq` and `prev`. When two valid entries extend the same
-  head (a fork), the winner is picked from their actors and kinds, never from their hashes. In order:
-  1. An entry that removes the actor of the other entry wins, unless the other entry removes the
-     first one's actor too. A mutual removal falls to the next rules.
-  2. A member's entry beats a recovery entry of the kit (recover-start or recover-complete). A
-     removed device may still hold the kit and sign such entries, and a kit entry that won would
-     orphan the members' branch. A member's entry only delays a recovery: the kit tries again at a
-     later seq.
-  3. Entries by two different members: the more senior member wins. A member's seniority is the
-     seq that admitted it: 0 for the creator, the add's seq for an added device, and the
-     recover-complete's seq for a recovered one. Members admitted at one seq, by adds that
-     commuted, are ordered by device id, ascending.
-  4. Two rotates by one member: the smaller SHA-512 wins. Any other pair by one member has no winner.
-  5. Adds by different members, each for a different new device, commute. Every one is applied, in
+- Entries extend the chain from genesis by `seq` and `prev`. When two or more valid entries extend
+  the same head (a fork), one of them wins. Every device picks the same one from the same entries and
+  acks, whatever order it read them in:
+  1. Adds by different members, each for a different new device, commute. Every one is applied, in
      ascending SHA-512 order, each on the state the others left: its actor must still be active and
-     its device still new. The smallest hash is the head that the next entry names. Each device reads
-     the same head from the same entries, so the order is not a choice anyone makes. An add that
-     fails in that order is not admitted, and the fork stops as in the rule below.
+     its device still new. The smallest hash is the head that the next entry names.
+  2. Acknowledged. A member's ack is the head named in the newest seen entry of its feed. Each
+     member active before the fork votes for the entry on the path from its ack back down to the
+     fork's seq. An entry that more than half of those members voted for wins. A member with no
+     ack past the fork counts against every entry. So an entry the pool has built on keeps its seq
+     against a sibling that arrives later.
+  3. Withdrawn. An entry loses when its own signer acknowledged a sibling: its ack votes for
+     another entry at that seq, or this device's stored chain holds the sibling there and the
+     signer's ack has named that stored entry or a later one. A signer that took a sibling has
+     given its own entry up, or signed it after the fact. If every entry is withdrawn, none is.
+  4. Order. The rest settle by a total order, first rule that differs:
+     - An entry that removes the signer of another, while that one does not remove its signer
+       back, wins over it. A mutual removal, or a cycle of removals, leaves the next rules to decide.
+     - A member's entry beats an entry of the recovery kit. A removed device may still hold the kit,
+       and a kit entry that won would orphan the members' branch. The kit only retries at a later seq.
+     - Between two members, the more senior one wins. A member's seniority is the seq that admitted
+       it: 0 for the creator, the add's seq for an added device, and the recover-complete's seq for a
+       recovered one. Members admitted at one seq order by device id, ascending.
+     - Two entries of one signer: the smaller SHA-512 wins.
 
-  Rules 1 to 3 settle every fork between two different actors, the kit included, so such a fork
-  always has a winner, whatever order the entries are read in. Only a fork between two entries of one
-  actor can have none: two adds by one member at one seq stay a fork, so a member cannot admit two
-  devices under one head. The chain stops there until another member's removal of that actor wins the
-  seq by rule 1.
+  Every fork after genesis has a winner. Only a fork among the genesis entries of a read that pins no
+  genesis has none, and it reads as an empty view.
 
-  Rule 4 is the only place a hash decides a fork, and it is grindable: the member picks its new key,
-  so it can retry until its entry hashes smaller. The tie-break therefore chooses which of one
-  member's rotates the pool follows. It cannot change membership.
+  The hash decides only between entries of one signer, and that signer can grind it by retrying.
+  So the hash only picks which of one member's own entries stands. It never ranks one member over
+  another.
 
-  A device that stored a rotate which lost its seq to another member's rotate follows the winner.
-  Two members rotate at once when a due pool is read by both, and the other rotate must not stay the
-  pool's head on that device, or it could never read the epoch the pool moved to. No other stored
-  head is replaced: a view that lacks the stored head is refused, as a rollback or a fork is.
+  Acks are stored with the chain on each device, and a device keeps the newest ack it verified of
+  each member, so a route that withholds or compacts segments cannot make it forget one. A read
+  merges the acks of the segments it verifies and settles its forks again with them.
 
-  The loser is ignored. When no entry wins, the chain stops at that head until a removal of one
-  entry's actor wins that seq.
-  Every fork is listed in `ChainView.forks` with all the competing entries and the winner, or none.
-  A commuting pair is listed too, with the head as its winner. An app must show them. A fork among
-  the genesis entries of an unpinned read is listed the same way, with an empty view.
+  A device follows the chain the rules pick. When its stored head lost a fork, it stores the winner
+  and writes on from there. A read that would drop a stored entry that no fork in that read settled
+  is refused: that is a route withholding entries, not a fork. Every fork is listed in
+  `ChainView.forks` with all the competing entries and the winner. A commuting fork is listed with
+  the head as its winner. An app must show them.
 
   A read is bounded. It holds at most 32 candidates for a seq from carriers other than the actor's
   own segment. An entry in its actor's own segment is held without that cap, since a folder can
@@ -129,15 +131,25 @@ A reader builds the chain from the entries it can verify, whichever segment carr
   separately. A failed signature is charged only when it fails, and a verified entry is never charged
   against the failed budget. An entry whose actor holds no key is refused without a check. Signature
   checks run once per entry and signing key. Entries past those budgets are neither verified nor
-  listed, so a folder that plants entries can stall the chain but cannot make the read check without
+  listed, so a folder that plants entries can delay the chain but cannot make the read check without
   bound or pick an entry that does not verify. An honest entry that only other members' feeds carry
   can still be passed over by 4 failed signatures naming its actor at its seq. An entry in its
   actor's own feed cannot be.
 
-  Hash order is not a defence against grinding, only a tie-break for rule 3. A removed device can
-  sign any number of entries at the removal's seq, and none of them beats the removal, since rule 1
-  applies whatever their hashes are. Its only remaining choice is a rotate that lands before its
-  removal, which the rule above allows.
+  A removed device keeps its key and can sign entries at the seqs where it was active. Such an entry
+  loses when more than half of the members active there acknowledged the honest entry, when the
+  removed device itself had acknowledged it, or when this device stored the honest entry and the
+  removed device's ack named it. It can win only where none of that holds: a race that no other
+  member saw, which in a pool of two is a race between the two devices.
+- A write that loses its seq is written again on the new head, up to 3 times, until its effect is in
+  the chain: a removal until the device is gone, a leave until this device is gone, a kit until the
+  chain names it, a veto until no recovery is open, a delete until the pool is deleted. After the
+  third loss the call throws `KodsyncException('the chain entry did not land')` and nothing is
+  forgotten. A removal rotates the epoch only when the chain it lands in makes a rotation due.
+- A device that left or deleted forgets the pool, so it cannot write again when its entry loses a
+  fork later. The most senior active member applies it instead: it removes a device whose own
+  removal lost while it stays active, and deletes the pool for a delete that lost while its signer
+  stays active.
 
 Rules applied to each type in a feed pool:
 
@@ -146,7 +158,6 @@ Rules applied to each type in a feed pool:
 | genesis | seq 0, signed by the creator's own key; the creator is the first member, admitted at seq 0 |
 | add | actor is an active member; the new device id is unused, including ids of removed devices, and is not the device of an open recovery; neither of its keys belongs to a device the chain ever admitted, including the keys that device held before a rekey |
 | remove | actor is an active member; the device is an active member, the actor itself or another. Any member may remove any member, the creator included, and the last active member may leave |
-| owner | legacy: no device writes one any more, and it changes nothing. Actor is an active member; the named device is another active member |
 | kit | actor is an active member, whether or not a veto stands |
 | rotate | a rotation is due (a remove or rekey left another active member); actor is any active member; epoch is the next one; the wraps sit at the path its commitment `SHA-512(u32(epoch) \|\| key \|\| auth)` names, and `auth` binds the head the entry follows |
 | delete | actor is an active member; the pool is gone after it |
@@ -252,8 +263,6 @@ constructor as `deviceFolder`. Every pool needs it. Without it, `open` throws
 - A pool's replica lives under `pools/<pool id>/`. The archive is kept per pool too, so a device
   that leaves one pool and joins another does not read the old pool's record of its own feed as a
   rollback of the new one (`pool_scope.dart`).
-- A pool made by a 1.0 device keeps its files unscoped, where they already sit. That is the only
-  exception. A 1.1 folder pool keeps the archive it had.
 - The replica holds the pool's feeds, wraps and recovery files. A segment reaches the replica only
   after the archive has verified it. A route can withhold a segment from a device, or plant junk at
   its path. Junk fails the archive's check and never reaches the replica.
@@ -312,7 +321,7 @@ later sync.
 - The next sync tries the route again. Catch-up then fills what it lacks.
 - Outside a sync, a write or delete that no route took throws. Admit, leave and blob calls can be retried.
 - A store that refuses one file (a `KodsyncException` other than `RouteUnavailableException`)
-  refuses that feed only, as a folder read did in 1.1. The server route does this for the statuses
+  refuses that feed only. The server route does this for the statuses
   400, 403, 409 and 413. Any other error, `507 quota_exceeded` for one, makes the route
   unavailable for the rest of that sync.
 - An app-written `FolderStore` throws `RouteUnavailableException` when the whole store is
@@ -331,7 +340,6 @@ The pool's routes are part of the pool. Each member can read them and change the
   before it reads the feeds.
 - `addRoute(route)`, `removeRoute(route)` and `moveRoute(from, to)` change the list. Every member
   learns the change at its next sync through a route it reaches. A pool keeps at least one route.
-- A 1.1 pool has no route records yet. It keeps the route list it has.
 - An app cannot write records into a `_ks.*` collection. The package refuses them with
   `ArgumentError`, on every pool.
 
@@ -671,7 +679,7 @@ at the next seq, that carries what still matters:
   removal) it would leave the record with no head at all,
 - every chain and cut entry in its own segments, whoever signed them,
 - a generation entry (kind 5), one more than the newest snapshot's before it,
-- its seen vector (kind 4): the highest seq it has verified for each device feed.
+- its seen entry (kind 4): its chain head and the highest seq it has verified for each device feed.
 
 A snapshot holds at most 1024 entries. A device whose live state needs more refuses to compact and keeps
 its feed; splitting one snapshot over several is not built.
@@ -710,6 +718,14 @@ A removal triggers rotation: the remover writes the removal, then the rotation, 
 wrap for the new epoch. The removed device still holds the old keys, so it reads what it wrote before the
 rotation and nothing after. The route provider can still delete files, and the app still advises changing the
 storage password after a removal.
+
+Two members can rotate at one seq, and a device can adopt one rotate before the fork settles for another. A
+key whose epoch the adopted chain binds to another commitment, or does not reach, becomes an orphan: the
+device keeps it, persisted with its keys, and opens the chain's wraps for that epoch. Each device then seals
+again, under the current epoch, every head it wrote that opens only under an orphan, as a new version that
+names that head as its parent. The others read the new version, and the head they cannot open is no longer
+a head. An orphan is dropped once no head of this device still needs it. So records written under a key that
+lost its fork reach every member.
 
 ## Recovery clocks
 
@@ -802,17 +818,18 @@ On a server route, a removed device's session is refused with the signed removal
 
 ## Deleting a pool
 
-A member's delete entry (chain kind 12) goes in one segment, which stays in the routes as the tombstone. Every
-other file is removed. A device that reads the tombstone forgets the pool and throws `DeviceRemovedException`;
+A member's delete goes in the tombstone: a copy of every entry of the deleter's chain, genesis first, then the
+delete entry (chain kind 12), split over several segments when the chain needs more than one. The tombstone stays in
+the routes. Every other file is removed. A device that reads the tombstone forgets the pool and throws `DeviceRemovedException`;
 the app decides whether to wipe, as after a removal. A route with the tombstone plus some files reads as deleted.
 A route with no feed left, while a device's archive holds one, is refused as `emptied`: nothing is wiped, and it
 is not a rollback. The tombstone is what lets deletion stand without emptying the route. `deletePool` first
 checks that every route is reachable and fails, writing nothing, when one is not: a route without the
 tombstone would keep the pool for the members that read it alone. With peers alone there is no route to check. The deleting
 member writes the tombstone, then sends it to every other active member; a member that takes it forgets the pool. A member
-missed keeps the pool until a retry reaches it, and a retry skips the members that took it. A device reads the tombstone
-only when its stored chain reaches the entry before it, so a device that has not yet read the admission of the deleting
-member cannot place the delete once the other feeds are gone. Such a device keeps the pool until it reads the admission.
+missed keeps the pool until a retry reaches it, and a retry skips the members that took it. A device settles the
+tombstone's chain with its stored chain, so it applies the delete even when it never read the deleting member's
+admission. The deleter writes the delete again on the new head when it loses its seq, before any file is removed.
 
 ## Leaving a pool
 
@@ -840,10 +857,8 @@ Large files: a file becomes sealed 4 MiB chunks plus a reference record, on ever
 - The 72-hour wait is enforced by members' signing policy. Without a member, the outside clock each reader
   supplies also applies: the route's time (see Recovery clocks). The chain holds no time. A pool with the peers
   route and no store route has no clock, so its recovery needs a member.
-- Concurrent entries by one member at one seq, other than two rotates, stop the chain at that seq. Any other
-  concurrent entries settle by the fork rules above: two members' rotates go to the more senior member, and adds of
-  different devices by different members are all applied. A stall of the first kind ends when another member removes
-  that member. Nothing else stalls a fork.
+- A race that no other member saw settles by the order rules alone. In a pool of two devices no entry can hold a
+  majority, so a race between the two goes to the removal of the other signer, then to the more senior device.
 - Rollback is detected only against a device's own archive. A device that joins after a rollback sees the route's
   version, and so cannot tell a rollback from a quiet route.
 - A device that joins after compaction starts each feed at its first segment present. It cannot tell a compacted

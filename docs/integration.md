@@ -313,7 +313,7 @@ The keyword is the person's check that the right device joined the right pool. I
 
 ### 8. Devices (Settings)
 
-`status()` returns the pool with its members. Per member show `name` (null means unverified), `platform` (empty for a device whose library predates 1.3.0), `client`, `library`, a badge for `isThisDevice`. Removed members have `status` `removed`: list them as removed, not active. `verified == false` means the verified chain does not list this device as active with these keys: show it as "unknown device", and offer Remove, never trust it. Removing calls `removeDevice(id)`; tell the person that the key changes at the next sync.
+`status()` returns the pool with its members. Per member show `name` (null means unverified), `platform` (empty while the device has written no member record), `client`, `library`, a badge for `isThisDevice`. Removed members have `status` `removed`: list them as removed, not active. `verified == false` means the verified chain does not list this device as active with these keys: show it as "unknown device", and offer Remove, never trust it. Removing calls `removeDevice(id)`; tell the person that the key changes at the next sync.
 
 Also show `recordCount` and `bytes`, and `serverWarnings` when it is not empty.
 
@@ -362,6 +362,7 @@ A start is contested only when another device's write lands on the route between
 | `KodsyncException` with `code == 'no_member_answers'` (peers route) | "No other device of this pool could be reached. Open the app on another device and try again." Not an error in the pool. |
 | `FolderRequiredException` (`code == 'folder_required'`) | From `open()`: a bug in the app. The constructor lacks a `deviceFolder` (every pool) or an `openFolder` (a pool with a folder route). Pass it; do not show the first-launch prompt. From a create, join or recovery: "This version of the app cannot use that route." |
 | `UnreadableStateException` from `open()` (`code == 'unreadable_state'`) | The stored device key or pool is in a form this release cannot read, such as one an earlier build wrote or a damaged store. "Sync was reset on this device. Add it to your devices again." Call `resetDevice()`, then `open()`: the device gets a new identity and joins by offer. Local app data stays. |
+| `KodsyncException` `the chain entry did not land` | A removal, leave, kit, veto or delete lost its seq to other members' changes three times in a row. Nothing was forgotten. "The pool is busy. Try again." |
 | `StateError` before `open()` | A bug in the app: call `open()` first. |
 | `OfferExpiredException` | "That QR expired. Make a new one on the other device." |
 | `OfferTakenException` | "Another device already answered this QR. If that was not you, cancel on the new device and start again." Thrown by `readOffer` when the offer was already answered. |
@@ -453,7 +454,7 @@ A folder route is a shared folder the person controls. The pool's files live in 
 - Recover: `recover(..., route: PoolRoute.folder(descriptor))` and `completeRecovery(..., route: ...)` read and write the folder.
 - `status()`: `members`, `currentEpoch`, `singleActiveDevice` and `rotationDue` come from the verified chain. `refusals` and `silentMembers` come from the last read. `lastFullSync` is set by `sync`, not by `status`.
 - `SyncReport.refusals` and `status().refusals` carry `FolderRefusalKind.emptied` when the folder holds no feed while this device's archive does. Nothing is wiped and the refusal is not a rollback; restore the folder from a member's copy.
-- `deletePool()` by any active member appends a delete entry to its own feed, then removes every other file in the folder. That one segment stays as the tombstone, so a folder with the tombstone alone still reads as deleted. Each device that reads the tombstone forgets the pool and gets `DeviceRemovedException`; the app decides whether to wipe its data. A device that is no longer a member cannot delete the pool. A device that reads a delete only when its own stored chain reaches the entry before it: sync before a member deletes, so the others can place the delete.
+- `deletePool()` by any active member appends a delete entry to its own feed, then removes every other file in the folder. That one segment stays as the tombstone, so a folder with the tombstone alone still reads as deleted. Each device that reads the tombstone forgets the pool and gets `DeviceRemovedException`; the app decides whether to wipe its data. A device that is no longer a member cannot delete the pool. The tombstone carries a copy of the deleter's chain, so a device applies it even when it never read the deleting member's admission. A delete that loses its seq to a concurrent change is written again on the new head before any file is removed.
 - Blobs work as on a server route. The chunks are files under `blobs/<blobId>/`. A chunk is write-once, and a name that already holds other bytes fails the put. A read fails on a missing chunk, a chunk that does not open, or a file that does not match the blob hash. A retried upload skips only the chunks the folder lists and returns at full size on a read back. Delete removes the blob's folder.
 
 ## Peer pools
@@ -569,25 +570,12 @@ dependencies:
 
 `pubspec.lock` pins the commit, so every machine builds the same code. Upgrade by moving `ref` to a newer tag after reading `CHANGELOG.md`; a protocol or API break is listed there.
 
-## Upgrading from 1.1
+## Upgrading
 
-1.2 changes the pool model. Read this section before moving an app from 1.1.
-
-- **Hosted pools are not carried over.** On `open()`, a stored hosted pool is forgotten. Local app data stays. The app makes a new pool with `createPool()` (the default server route) and joins each device by offer. Tell the person that the old pool is gone, and that they set sync up again. Use `directJoin: false` when the app wants no listener.
-- **Folder and peer pools open as before.** Their routes are derived from the stored pool. A 1.1 folder pool keeps the archive it had. Two things change for a folder pool: the constructor needs a `deviceFolder` now, and it needs an `openFolder` that opens the same folder. Without them, `open()` throws `FolderRequiredException`. A 1.1 peer pool already had a `deviceFolder`.
-- **1.0 folder pools.** 1.0 kept no folder descriptor: the app passed the open folder. Pass the folder's descriptor as `legacyFolder` on the first start after the upgrade; `open()` stores it with the pool. Without it, such a pool throws `FolderRequiredException`.
-- **No sync state store.** `SyncStateStore` and the constructor's `state:` are gone: the verified state lives in the replica. Drop the app's state tables in a later migration.
-- **Welcomes.** A 1.2 device accepts a 1.1 folder or peer member's welcome on the route kind that welcome uses. It refuses a 1.1 hosted welcome.
-- **API renames and removals.**
-  - `PoolMode`, `createPool(mode:)`, `PoolMembership.mode`, `PoolMembership.server`: use `routes:` and `PoolMembership.routes`.
-  - `recover` and `completeRecovery` take `route:` instead of `server:`, `folder:` or `peer: true`.
-  - `PoolStatus.notices` and `limits`, and `ServerMeta.notices`, are gone.
-  - `IncomingWelcome.server` and `mode` are gone; `routes` is public.
-  - `OfferPreview.offerServer` and `folder` are gone.
-  - The server-sent event stream is gone. `changes()` polls the routes.
-  - `PoolStatus.members` lists removed devices with `status` `removed`.
-  - `SyncReport.rotated` is true when the sync rotated; 1.1 feed pools always reported false.
-- **Simple hosted-only apps.** An app that used only hosted pools calls `createPool()` with no arguments, and sets `directJoin: false` if it wants no listener.
+Every device of a pool runs the same release. This release reads no pool, stored record or welcome that a
+1.4 or older device wrote: `open()` throws `UnreadableStateException` for a stored pool from an older build.
+Call `resetDevice()`, make a new pool with `createPool()` and join each device by offer. Local app data stays.
+The constructor has no `legacyFolder` any more.
 
 ## Adopting it in an existing app
 

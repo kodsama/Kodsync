@@ -43,8 +43,14 @@ the release pipeline.
 - Pools have no owner. Removed: `Kodsync.transferOwnership`, `PoolMembership.isOwner`,
   `MemberView.isOwner`, `PoolStatus.isOwner` and `OwnerTransferFirstException`. Every device of a
   pool must run this version: a 1.4 device refuses the entries the new rules allow. A fork that an
-  owner won against a more senior member now settles the other way; only a pool
-  whose ownership moved, by a transfer or a recovery, can hold such a fork. (#37)
+  owner won against a more senior member now settles the other way. (#37)
+- No compatibility with older builds or older stored data. Chain kind 6 (the former owner entry)
+  no longer parses. A stored pool from 1.0 or 1.1, a welcome without `routes` and a member record
+  without a platform are refused; `open()` throws `UnreadableStateException` for a stored pool this
+  build did not write. `legacyFolder` and the unscoped 1.0 folder layout are gone. (#38)
+- A seen entry starts with the chain head its writer adopted. A 1.4 device refuses such a
+  segment, so every device of a pool runs this version. (#38)
+- Server: chain kind 6 no longer parses. (#38)
 
 ### Added
 
@@ -241,6 +247,19 @@ the release pipeline.
   the pool goes on without the leaver. The most senior member removes lapsed invites and re-seals a
   removed device's records. When two members rotate at once, the more senior rotate settles the
   epoch and the other device follows it. (#37)
+- Every chain fork after genesis has a winner, the same on every device whatever order it read the
+  entries in. An entry that more than half of the members active before it acknowledged wins, an
+  entry whose own signer acknowledged a sibling loses, and the rest settle by a total order that
+  ends in the hash. Three removals in a cycle and two entries of one member no longer stop the
+  chain. A removed device can no longer win a seq with an entry it signed after acknowledging the
+  honest one. (#38)
+- A device whose stored head lost a fork follows the winner instead of holding its writes. A
+  removal, leave, kit, veto or delete that loses its seq is written again on the new head, up to
+  three times. A leave or delete whose device is gone is applied by the most senior member. (#38)
+- Records sealed under a key that lost a rotate fork are sealed again under the winning key, so no
+  member loses them. (#38)
+- A delete's tombstone carries a copy of the deleter's chain, so a device that never read the
+  deleting member's admission still applies it. (#38)
 
 ## 1.4.0 - 2026-12-23
 

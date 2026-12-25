@@ -162,8 +162,8 @@ none of these as proof of membership.
 - One offer travels on every route the new device has: the server's offer mailbox, each joined
   shared folder, and the direct listener. A holder of the QR may answer on a route the real member
   does not use. That changes nothing above. The first answer on any route fixes the route and the
-  digits, and the new device closes the others at once. A welcome written by a 1.1 member is
-  accepted only on the route kind it names (folder or peer). A 1.1 hosted welcome is refused.
+  digits, and the new device closes the others at once. A welcome must list the pool's
+  routes; one without them is refused as malformed.
 - The new device listens on every interface while an offer is open, because it cannot know which
   network the member shares. With `directJoin: false` it opens no listener. A connection there gets
   nothing until it pins the device's key and proves the offer secret. At most eight handshakes run
@@ -258,28 +258,34 @@ none of these as proof of membership.
   chain can make a join fail. It cannot make a device accept a membership or key the chain does not
   carry. It can still withhold entries. A device that has not yet synced cannot tell a withheld
   entry from one that never existed. Forks are covered under Fork detection.
-- Forks in the membership chain are settled by who signed. A removal beats the entries of the device
-  it removes, unless that device removes the remover too. A member's entry beats the kit's. Between two
-  members the more senior one wins, by the seq that admitted it, so no member outranks another by hash.
-  Two members' rotates go to the more senior one, and adds of different devices by different members
-  all apply. A fork with no winner is only one between two entries of one device. See the fork rules in
+- Forks in the membership chain always settle, the same way on every device. An entry that more than
+  half of the members active before it acknowledged wins. An entry whose signer acknowledged a sibling
+  loses. The rest go by a total order: a removal of the other signer, then a member over the kit, then
+  the more senior member, then, between entries of one signer, the smaller hash. So no member outranks
+  another by hash, and every fork after genesis has a winner. A device follows the winner, so a member
+  whose own change lost a race writes again instead of holding its writes. See the fork rules in
   [modes.md](modes.md).
 - Any active member can remove another. So a stolen member device that is unlocked can remove the
   others, and take the pool. Remove a device that may be lost or stolen from another member as soon as
   possible.
-- A removed device can still sign entries at the seqs where it was active. One of them can be a removal
-  of the member whose entry sits at that seq, and that removal wins there. Devices that stored the chain
-  past that seq keep their stored chain, since a view without their stored head is refused. Welcomes and
-  recoveries pin their own entries, so no honest device adopts such a branch. The cost is that membership
-  changes stall, as a planted fork could already cause.
-- A rotate names the epoch key its signer chose, so the signer knows that key. A member that was active at
-  a seq where a rotate was due can win that seq's rotate fork, and then be removed. It keeps the key of the
-  epoch it won. A removal rotates the key for the epochs after it, so the removed member gets no new key
-  from the pool, only the one its own rotate chose.
+- A removed device can still sign entries at the seqs where it was active. Such an entry loses when a
+  majority of the members active there acknowledged the honest entry, when the removed device had
+  acknowledged it itself, or when a device stored the honest entry and saw the removed device's ack
+  of it. Acks ride in each member's signed seen entries and every device stores the newest one per
+  member, so a route that withholds segments cannot erase them. The entry can win only in a race no
+  other member saw: in a pool of two, a removal the stolen device signed before it ever read the
+  other device's entry at that seq. Residual: in a pool of two, keep both devices syncing, since a
+  device that never acknowledges the other's entries leaves every race to the order rules.
+- A rotate names the epoch key its signer chose, so the signer knows that key, as every member of
+  that epoch does. A removal rotates the key for the epochs after it, so a removed member gets no new
+  key from the pool. Records a device sealed under a key that lost its rotate fork are sealed again
+  under the winning key, so none stay unreadable.
   A removed device cannot keep an entry by signing many candidates. Every fork is reported with all
   its entries that verified.
 - Deleting a pool needs a fresh signature by the device key, on top of the session token. A leaked
-  token cannot destroy a pool. A removal is a chain entry, which the removing device signs.
+  token cannot destroy a pool. The tombstone keeps a copy of the chain, the kit package included, so
+  every member can apply the delete. The kit package is sealed to the kit's words and the wraps are
+  deleted, so it opens no record. A removal is a chain entry, which the removing device signs.
 - An offer has an owner token (64 random bytes), which only the new device holds. The server keeps
   its SHA-512, and the token alone may delete the offer. The first hello sets that token, so anyone
   holding the offer id, a QR holder included, may post the first hello. A QR holder can read
@@ -432,10 +438,11 @@ rules in [modes.md](modes.md).
   `PoolStatus.refusals` after each read. `ChainView.forks` holds all its entries.
 - The entries are signed. So the evidence is checkable by a third device with the chain it holds.
 - A kit entry that races a member's entry at one seq loses to it, so the recovery waits and the kit tries
-  again at a later seq. Two entries by one device at one seq stop the chain until another member removes
-  that device.
+  again at a later seq. Two entries by one device at one seq settle by their hash, so they never stop the
+  chain.
 - A route can show one branch to one device and the other to another. Each device then reports what it
-  sees. A device that has not read the other branch sees nothing to report.
+  sees. A device that has not read the other branch sees nothing to report. Once both read both, they
+  settle on the same winner.
 
 Measured bound: a fork shows once a member reads an entry from the other branch. A pool whose members
 write nothing after a fork stays hidden until a member writes.
@@ -445,7 +452,7 @@ checks at most 4 failed and 4 verified signatures per actor, and each entry's si
 Entries in an actor's own segment go first, once that segment's signature verifies. A feed's segments are
 checked in seq order and the first forgery ends that feed, so planted segments cost one check per feed. A
 read makes at most 2048 such segment checks; past that no own segment is taken. A folder that plants
-entries can stall the chain that way, and can pass over an honest entry that only other feeds carry, but
+entries can delay the chain that way, and can pass over an honest entry that only other feeds carry, but
 it cannot make the read check without bound or pick an unverified entry.
 
 ## Withholding
@@ -480,7 +487,7 @@ detect is listed under the last section below.
 - **Freshness.** `PoolStatus.lastFullSync` is when the device last read the pool to its end. Anything
   it shows may be older than that. A device that has not synced for long cannot tell that a route is
   hiding newer writes.
-- **Refused reads.** A read whose chain does not extend the one the device adopted (`staleChain`) is
+- **Refused reads.** A read that drops a stored chain entry no fork in that read settled (`staleChain`) is
   not acted on for membership, keys or rotation, and its rotation and countersign writes are not
   made. The sync holds its writes, as with a due rotation, and `writesHeld` says so. Only the adopted
   chain or a verified removal takes a device's keys away.
