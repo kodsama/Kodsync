@@ -279,13 +279,14 @@ The threat model, what each actor can and cannot do, and the known limits are in
 
 ## Versions
 
-- Package `kodsync` 1.4 and server `kodsync-server` 1.4, protocol 2, API `/v1/`. Every device of
-  a pool runs the same minor version: a newer release can change the chain rules, and the
+- Package `kodsync` and server `kodsync-server` share one version, the release tag's. Protocol
+  2, API `/v1/`. Every device of a pool runs the same minor version: a newer release can change the chain rules, and the
   [changelog](CHANGELOG.md) says when. Each pool records
   the protocol it is on; each device reports the range it supports. See
   [Versioning rules](docs/protocol.md#versioning-rules).
 - Each release is a `v*` tag. Its GitHub release carries the server image, an SBOM and SHA-512
-  checksums signed with ML-DSA-87; [SECURITY.md](SECURITY.md) shows how to verify them.
+  checksums signed with ML-DSA-87, and a build provenance bundle. Its notes are the version's
+  [changelog](CHANGELOG.md) section. [SECURITY.md](SECURITY.md) shows how to verify the files.
 
 ## Checks
 
@@ -296,6 +297,11 @@ tool/coverage.sh       # line coverage against the floors in tool/coverage-floor
 
 CI runs the same gates as parallel jobs, plus the coverage floors, dependency advisories, a load
 of the bundled OpenSSL on Linux, macOS and Windows, and the deployment-file checks.
+
+## Support
+
+Report a bug or ask a question in [GitHub issues](https://github.com/kodsama/Kodsync/issues).
+Report a vulnerability privately, as [SECURITY.md](SECURITY.md) says, never in an issue.
 
 ## Contributing
 
