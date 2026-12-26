@@ -342,8 +342,8 @@ void main() {
       },
     );
 
-    test('the bytes a responder that fails its check stages count against the '
-        'next endpoint', () async {
+    test('a responder that fails its check after filling the budget leaves '
+        'the next endpoint its own', () async {
       final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
       final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
       final poolId = normalizePoolId(kit.poolId)!;
@@ -372,9 +372,9 @@ void main() {
           // The frame tags of an offer file and of the end, as the joiner reads them.
           const fileTag = 0x02;
           const endTag = 0x03;
-          // Each message is capped at kMaxFileBytes with its header, so a
-          // file is one byte under that; nine of them come to one byte under
-          // the budget, which leaves the next endpoint a single byte.
+          // Each message is capped at kMaxFileBytes with its header; nine
+          // files come to one byte under the budget. A budget shared across
+          // endpoints would leave the genuine member one byte.
           final full = Uint8List(kMaxFileBytes - 4096);
           final last = Uint8List(kPeerRecoveryBytesMax - 8 * full.length - 1);
           for (var i = 0; i < 9; i++) {
@@ -410,22 +410,14 @@ void main() {
       try {
         await a.sync.exchangePresences([serve.endpoint]);
         final store = _folder();
-        await expectLater(
-          a.sync.fetchRecoverySnapshot(
-            poolId: kit.poolId,
-            words: kit.words.join(' '),
-            server: env.server,
-            folder: store,
-          ),
-          throwsA(
-            isA<KodsyncException>().having(
-              (e) => e.code,
-              'code',
-              'no_member_answers',
-            ),
-          ),
+        await a.sync.fetchRecoverySnapshot(
+          poolId: kit.poolId,
+          words: kit.words.join(' '),
+          server: env.server,
+          folder: store,
         );
-        expect(await store.store.list('feeds'), isEmpty);
+        expect(await store.store.list('feeds'), isNot(contains('fake')));
+        expect(await store.store.list('feeds'), isNotEmpty);
       } finally {
         await serve.close();
       }

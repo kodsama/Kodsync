@@ -14,11 +14,12 @@ const int kPeerWrapBytesMax = 64 * 1024;
 
 /// Most bytes a joiner takes from members' recovery snapshots, in all, and
 /// most it keeps under the pool's `recover/` folder. A snapshot is staged in
-/// memory until its responder is shown to be in the chain it carries, and the
-/// bytes of every endpoint tried in one recovery count against this together,
-/// so a responder that fails its check cannot be followed by another that
-/// takes the whole budget again. Repeated snapshots cannot grow the folder
-/// without limit either.
+/// memory until its responder is shown to be in the chain it carries, so a
+/// member outside the pool gets this much, not the sync's whole budget, and
+/// repeated snapshots cannot grow the folder without limit. Each endpoint gets
+/// its own budget and a fresh store, dropped when its responder fails the
+/// check: a shared one would let an endpoint that fails it starve the genuine
+/// member that comes after.
 const int kPeerRecoveryBytesMax = 64 * 1024 * 1024;
 
 /// How many times a joiner pushes its recovery files to the members before it
@@ -1378,11 +1379,6 @@ Future<int> _heldBytes(FolderStore store, List<String> roots) async {
   return total;
 }
 
-/// The bytes [staged] holds, all of them: a snapshot staged in memory.
-int _stagedBytes(MemoryFolderStore staged) =>
-    [for (final b in staged.files.values) b.length]
-        .fold(0, (total, n) => total + n);
-
 /// Every file under [dir], found by listing: a path with no children is a file.
 Future<List<String>> _filesUnder(FolderStore store, String dir) async {
   final out = <String>[];
@@ -1544,8 +1540,6 @@ extension _PeerRecovery on Kodsync {
     // The last endpoint's failure decides the error: an integrity refusal is
     // what the caller must see, not a silent "no member answers".
     Object? failure;
-    // Bytes staged so far from endpoints whose responder is not yet checked.
-    var unverified = 0;
     try {
       for (final e in endpoints) {
         try {
@@ -1563,21 +1557,19 @@ extension _PeerRecovery on Kodsync {
             // What the folder already holds under recover/ counts against the
             // budget, so snapshots across syncs cannot grow it without limit.
             final held = await _heldBytes(folder.store, const ['recover']);
-            final room = max(0, kPeerRecoveryBytesMax - held - unverified);
-            try {
-              await _receiveFiles(
-                session,
-                staged,
-                _snapshotRoots,
-                FolderLimits(
-                  filesPerFeed: folder.limits.filesPerFeed,
-                  filesPerSync: folder.limits.filesPerSync,
-                  bytesPerSync: min(folder.limits.bytesPerSync, room),
+            await _receiveFiles(
+              session,
+              staged,
+              _snapshotRoots,
+              FolderLimits(
+                filesPerFeed: folder.limits.filesPerFeed,
+                filesPerSync: folder.limits.filesPerSync,
+                bytesPerSync: min(
+                  folder.limits.bytesPerSync,
+                  max(0, kPeerRecoveryBytesMax - held),
                 ),
-              );
-            } finally {
-              unverified += _stagedBytes(staged);
-            }
+              ),
+            );
             await _checkResponder(
               session,
               FolderMode(
