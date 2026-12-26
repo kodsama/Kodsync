@@ -45,7 +45,7 @@ runs:
         set -euo pipefail
         prefix="$RUNNER_TEMP/openssl-4.1.1"
         # Checked on every run, cache hit included: a restored tree that does not load fails here.
-        LD_LIBRARY_PATH="$prefix/lib" "$prefix/bin/openssl" version | grep --quiet '^OpenSSL 4\.1\.'
+        grep --quiet '^OpenSSL 4\.1\.' <<< "$(LD_LIBRARY_PATH="$prefix/lib" "$prefix/bin/openssl" version)"
         test -f "$prefix/lib/libssl.so.4"
         echo "KODSYNC_OPENSSL_DIR=$prefix/lib" >> "$GITHUB_ENV"
         echo "OPENSSL_BIN=$prefix/bin/openssl" >> "$GITHUB_ENV"

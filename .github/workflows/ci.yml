@@ -31,6 +31,7 @@ jobs:
   server:
     name: "Server: format, lint, test"
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: server
@@ -53,6 +54,7 @@ jobs:
     # The server job's cargo test already runs these binaries on SQLite.
     name: "Server: API pentest (postgres)"
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
@@ -98,6 +100,7 @@ jobs:
     # server/fuzz/corpus start each run.
     name: "Server: fuzz parsers"
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: server
@@ -128,6 +131,7 @@ jobs:
   deny:
     name: "Server: licenses, advisories, sources"
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,10 +141,15 @@ jobs:
           tool: cargo-deny@0.22.3
       - run: cargo deny check
         working-directory: server
+      # The fuzz harness is a workspace of its own and never ships, so only its advisories
+      # and sources are checked: a vulnerable or unknown crate still runs on the CI runner.
+      - run: cargo deny --manifest-path fuzz/Cargo.toml check advisories sources
+        working-directory: server
 
   osv:
     name: "Package: dependency advisories (OSV)"
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,12 +157,14 @@ jobs:
       # Pinned by digest (osv-scanner v2.8.0): a tag can be moved after release.
       - run: >
           docker run --rm -v "$PWD:/src" ghcr.io/google/osv-scanner@sha256:ac5adadd5ad1bedcb2b09b68f7955084237754dbcc2cb77220fdb05d3d71cb7e
-          scan source --lockfile /src/kodsync/pubspec.lock
+          scan source --lockfile /src/kodsync/pubspec.lock --lockfile /src/server/Cargo.lock
+          --lockfile /src/server/fuzz/Cargo.lock
 
   package:
     # The coverage job runs the Dart suite; running it here too doubled the slowest step.
     name: "Package: format, analyze"
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: kodsync
@@ -173,6 +184,7 @@ jobs:
     name: Package against the real server
     needs: [server, package]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -201,6 +213,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -213,9 +226,34 @@ jobs:
           sdk: ${{ env.DART_VERSION }}
       - run: tool/openssl/probe.sh
 
+  package-macos:
+    # The coverage job runs the suite on Linux; this run catches what differs on macOS:
+    # file modes, path handling and the dylib loader. Homebrew's openssl@4 stands in for
+    # the pinned build, which the composite action makes for Linux only.
+    name: "Package: tests (macos-latest)"
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: kodsync
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
+        with:
+          sdk: ${{ env.DART_VERSION }}
+      - name: OpenSSL
+        run: |
+          brew install openssl@4
+          echo "KODSYNC_OPENSSL_DIR=$(brew --prefix openssl@4)/lib" >> "$GITHUB_ENV"
+      - run: dart pub get
+      - run: dart test
+
   coverage:
     name: "Coverage: Dart package and Rust server"
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:19.0-alpine@sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8
@@ -262,6 +300,7 @@ jobs:
   image:
     name: Docker image
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -288,6 +327,7 @@ jobs:
     name: Deployment files
     needs: image
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       # Compose refuses to read the file without it; any https origin serves the checks.
       KODSYNC_PUBLIC_ORIGIN: https://localhost

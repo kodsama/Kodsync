@@ -31,7 +31,6 @@ start() {
   env KODSYNC_ADDR="127.0.0.1:$p" \
     KODSYNC_DATABASE="$work/$name.db" \
     KODSYNC_RATE_LIMITS=off \
-    KODSYNC_RECOVERY_WAIT_HOURS=0 \
     RUST_LOG="${RUST_LOG:-warn}" \
     "$@" \
     "$root/server/target/debug/kodsync" >"$work/$name.log" 2>&1 &

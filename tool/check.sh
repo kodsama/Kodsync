@@ -16,8 +16,9 @@ case "${1:-}" in
     ;;
 esac
 
-# The Dart package loads OpenSSL 3.5 from KODSYNC_OPENSSL_DIR (the directory holding libssl and
-# libcrypto). Unset, use the Homebrew openssl@4 keg on macOS; CI exports it through the openssl action.
+# The Dart package loads OpenSSL 3.5 or later from KODSYNC_OPENSSL_DIR (the directory holding
+# libssl and libcrypto). Unset, use the Homebrew openssl@4 keg on macOS; CI exports it through
+# the openssl action.
 if [[ -z "${KODSYNC_OPENSSL_DIR:-}" ]] && command -v brew >/dev/null 2>&1 && brew --prefix openssl@4 >/dev/null 2>&1; then
   KODSYNC_OPENSSL_DIR="$(brew --prefix openssl@4)/lib"
   export KODSYNC_OPENSSL_DIR
@@ -44,8 +45,8 @@ step "server: format" "$root/server" cargo fmt --check
 step "server: clippy" "$root/server" cargo clippy --locked --all-targets -- -D warnings
 step "server: test" "$root/server" cargo test --locked
 
-# CI runs cargo deny on every push. Locally it runs when installed, so a yanked crate fails
-# here before it reaches CI.
+# CI runs cargo deny on pull requests, pushes to main and weekly. Locally it runs when
+# installed, so a yanked crate fails here before it reaches CI.
 if command -v cargo-deny >/dev/null 2>&1; then
   step "server: licenses, advisories, sources" "$root/server" cargo deny check
 else

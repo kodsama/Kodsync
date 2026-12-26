@@ -262,7 +262,7 @@ jobs:
             exit 1
           fi
           export LD_LIBRARY_PATH="$KODSYNC_OPENSSL_DIR"
-          "$OPENSSL_BIN" version | grep --quiet '^OpenSSL 4\.1\.'
+          grep --quiet '^OpenSSL 4\.1\.' <<< "$("$OPENSSL_BIN" version)"
           sums="$RUNNER_TEMP/release/SHA512SUMS"
           "$OPENSSL_BIN" pkeyutl -sign -inkey <(printf '%s\n' "$RELEASE_SIGNING_KEY") \
             -rawin -in "$sums" -out "$sums.sig"

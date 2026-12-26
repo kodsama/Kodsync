@@ -26,10 +26,16 @@ String? openSslDir() {
   return null;
 }
 
-/// Skip reason for tests that need OpenSSL 3.5, or null when it is installed.
-String? get openSslSkip => openSslDir() == null
-    ? 'OpenSSL 3.5 not found; set KODSYNC_OPENSSL_DIR'
-    : null;
+/// Skip reason for tests that need OpenSSL 3.5 or later, or null when it is
+/// installed. Under CI a missing OpenSSL throws instead: a skip there would pass
+/// the run with every TLS and peer test left out.
+String? get openSslSkip {
+  if (openSslDir() != null) return null;
+  if (Platform.environment['CI'] == 'true') {
+    throw StateError('CI runs every test: set KODSYNC_OPENSSL_DIR');
+  }
+  return 'OpenSSL 3.5 or later not found; set KODSYNC_OPENSSL_DIR';
+}
 
 /// The path of libssl or libcrypto in the directory [openSslDir] found, for
 /// `SyncConfig`. Null when none was found, so the platform default is used.

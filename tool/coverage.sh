@@ -8,8 +8,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/coverage"
 floor_file="$root/tool/coverage-floor.txt"
 mkdir -p "$out"
-# The Dart package loads OpenSSL 3.5 from KODSYNC_OPENSSL_DIR (the directory holding libssl and
-# libcrypto). Unset, use the Homebrew openssl@4 keg on macOS; CI exports it through the openssl action.
+# The Dart package loads OpenSSL 3.5 or later from KODSYNC_OPENSSL_DIR (the directory holding
+# libssl and libcrypto). Unset, use the Homebrew openssl@4 keg on macOS; CI exports it through
+# the openssl action.
 if [[ -z "${KODSYNC_OPENSSL_DIR:-}" ]] && command -v brew >/dev/null 2>&1 && brew --prefix openssl@4 >/dev/null 2>&1; then
   KODSYNC_OPENSSL_DIR="$(brew --prefix openssl@4)/lib"
   export KODSYNC_OPENSSL_DIR
@@ -52,10 +53,10 @@ check_ignore_reasons() {
   while IFS= read -r hit; do
     local file="${hit%%:*}" rest="${hit#*:}"
     local line="${rest%%:*}"
-    if sed -n "${line}p" "$file" | grep -q "Unreachable:"; then continue; fi
+    if grep -q "Unreachable:" <<< "$(sed -n "${line}p" "$file")"; then continue; fi
     local found=0 n=$((line - 1))
-    while [ "$n" -ge 1 ] && sed -n "${n}p" "$file" | grep -q "^[[:space:]]*//"; do
-      if sed -n "${n}p" "$file" | grep -q "Unreachable:"; then found=1; break; fi
+    while [ "$n" -ge 1 ] && grep -q "^[[:space:]]*//" <<< "$(sed -n "${n}p" "$file")"; do
+      if grep -q "Unreachable:" <<< "$(sed -n "${n}p" "$file")"; then found=1; break; fi
       n=$((n - 1))
     done
     if [ "$found" -eq 0 ]; then
