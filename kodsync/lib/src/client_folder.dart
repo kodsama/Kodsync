@@ -1,5 +1,15 @@
 part of 'client.dart';
 
+/// A stored read of a folder's feeds: the segments the sync reads, the feeds
+/// whose folder copy differs from the archive, the refusals, and the bytes the
+/// folder holds for them.
+typedef _FolderListing = ({
+  List<Uint8List> segments,
+  Map<String, List<int>> changed,
+  List<FolderRefusal> refusals,
+  int bytes,
+});
+
 /// Refuses an admission or re-welcome made from a read this device refused. The
 /// read may show less than the chain the pool adopted, so a retry after a sync
 /// is the right next step.
@@ -495,28 +505,14 @@ extension _FolderPools on Kodsync {
     if (!listed.segments.any(_holdsDelete)) return false;
     final store = folder.store;
     final asPeer = store is PoolStore ? !store.hasClock : p.peer;
-    final genesis = p.chain.hashes.firstOrNull;
-    final view = await readFeeds(
-      app: config.appId,
-      poolId: p.keys.poolId,
-      segments: listed.segments,
-      archive: folder.archive,
-      changedSegments: listed.changed,
-      listingRefusals: listed.refusals,
-      signatures: _signatures,
-      loose: await _looseChain(store),
-      genesis: genesis,
-      knownMembers: p.chain.devices.keys,
-      knownChain: p.chain.hashes,
-      recoveryElapsed: asPeer
-          ? null
-          : folderRecoveryClock(
-              store: store,
-              random: _random,
-              wait: kRecoveryMinWait,
-            ),
-      recoveryContested: asPeer ? null : folderWritesAfterStart(store),
+    final view = await _readListed(
+      folder,
+      p.keys.poolId,
+      listed,
+      stored: p,
+      asPeer: asPeer,
     );
+    final genesis = p.chain.hashes.firstOrNull;
     final held = view.chain.entryHashes[0];
     return view.chain.deleted &&
         genesis != null &&
@@ -571,6 +567,44 @@ extension _FolderPools on Kodsync {
     return true;
   }
 
+  /// Reads [listed] and the loose recovery files of [folder] as the feeds of
+  /// [poolId]. [stored] is the pool's stored chain, null before the pool is
+  /// stored. Every read of a folder goes through here with the same inputs, so
+  /// two reads settle a fork the same way.
+  Future<FeedView> _readListed(
+    FolderMode folder,
+    String poolId,
+    _FolderListing listed, {
+    required _Pool? stored,
+    required bool asPeer,
+  }) async {
+    final store = folder.store;
+    final loose = await _looseChain(folder);
+    return readFeeds(
+      app: config.appId,
+      poolId: poolId,
+      segments: listed.segments,
+      archive: folder.archive,
+      changedSegments: listed.changed,
+      listingRefusals: [...listed.refusals, ...loose.refusals],
+      signatures: _signatures,
+      loose: loose.entries,
+      genesis: stored?.chain.hashes.firstOrNull,
+      knownMembers: stored?.chain.devices.keys ?? const [],
+      knownChain: stored?.chain.hashes ?? const [],
+      acks: stored?.chain.acks ?? const {},
+      confirmed: stored?.chain.confirmed ?? const {},
+      recoveryElapsed: asPeer
+          ? null
+          : folderRecoveryClock(
+              store: store,
+              random: _random,
+              wait: kRecoveryMinWait,
+            ),
+      recoveryContested: asPeer ? null : folderWritesAfterStart(store),
+    );
+  }
+
   /// Every segment in the folder, verified against the pool's chain and the
   /// archive. The chain is read from the feeds, not from genesis alone. Only
   /// the segments the archive lacks are read from the folder, unless [full]:
@@ -599,34 +633,12 @@ extension _FolderPools on Kodsync {
       full: full,
       fetched: fetched,
     );
-    final view = await readFeeds(
-      app: config.appId,
-      poolId: poolId,
-      segments: listed.segments,
-      archive: folder.archive,
-      changedSegments: listed.changed,
-      listingRefusals: listed.refusals,
-      signatures: _signatures,
-      loose: await _looseChain(store),
-      genesis: _pool?.keys.poolId == poolId
-          ? _pool!.chain.hashes.firstOrNull
-          : null,
-      knownMembers: _pool?.keys.poolId == poolId
-          ? _pool!.chain.devices.keys
-          : const [],
-      knownChain: _pool?.keys.poolId == poolId ? _pool!.chain.hashes : const [],
-      acks: _pool?.keys.poolId == poolId ? _pool!.chain.acks : const {},
-      confirmed: _pool?.keys.poolId == poolId
-          ? _pool!.chain.confirmed
-          : const {},
-      recoveryElapsed: asPeer
-          ? null
-          : folderRecoveryClock(
-              store: store,
-              random: _random,
-              wait: kRecoveryMinWait,
-            ),
-      recoveryContested: asPeer ? null : folderWritesAfterStart(store),
+    final view = await _readListed(
+      folder,
+      poolId,
+      listed,
+      stored: _pool?.keys.poolId == poolId ? _pool : null,
+      asPeer: asPeer,
     );
     final settled = await _settleFolderView(view, poolId, listed.bytes);
     if (store is PoolStore) await store.fillFrom(folder.archive, settled.seen);
@@ -647,15 +659,7 @@ extension _FolderPools on Kodsync {
   /// folder. Only the segments the archive lacks are read, from every copy.
   /// [full] reads every folder copy of every segment, and reports a copy that
   /// differs from the archive as changed.
-  Future<
-    ({
-      List<Uint8List> segments,
-      Map<String, List<int>> changed,
-      List<FolderRefusal> refusals,
-      int bytes,
-    })
-  >
-  _listFolderSegments(
+  Future<_FolderListing> _listFolderSegments(
     FolderMode folder, {
     bool full = false,
     Map<String, List<Uint8List>>? fetched,
@@ -2782,28 +2786,51 @@ extension _FolderPools on Kodsync {
 
   /// The recovery entries the folder holds that the chain verifies alone: the
   /// kit's recover-start and recover-complete. Member countersigns are not
-  /// entries; they are read by [_countersignFor].
-  Future<List<Uint8List>> _looseChain(FolderStore store) async {
-    final out = <Uint8List>[];
+  /// entries; they are read by [_countersignFor]. The listing and the files
+  /// are read within the sync's caps. A read that fails or is over a cap is
+  /// reported as a refusal and yields no entries: an entry left out would read
+  /// as a recovery that is not open, and the countersign would then be skipped
+  /// without a word.
+  Future<({List<Uint8List> entries, List<FolderRefusal> refusals})> _looseChain(
+    FolderMode folder,
+  ) async {
+    final store = folder.store;
+    final limits = folder.limits;
     final List<String> names;
     try {
       names = await store.list('recover');
+    } on FolderLimitException {
+      return _refusedLoose(FolderRefusalKind.overLimit);
     } on KodsyncException {
-      return out;
+      return _refusedLoose(FolderRefusalKind.malformed);
     }
+    if (names.length > limits.filesPerSync) {
+      return _refusedLoose(FolderRefusalKind.overLimit);
+    }
+    final out = <Uint8List>[];
+    var bytes = 0;
     for (final name in names) {
       if (!isSafeEntryName(name)) continue;
       if (!name.endsWith('.start') && !name.endsWith('.complete')) continue;
-      final Uint8List? bytes;
+      final Uint8List? raw;
       try {
-        bytes = await store.read('recover/$name');
+        raw = await store.read('recover/$name');
       } on KodsyncException {
-        continue;
+        return _refusedLoose(FolderRefusalKind.malformed);
       }
-      if (bytes != null) out.add(bytes);
+      if (raw == null) continue;
+      bytes += raw.length;
+      if (bytes > limits.bytesPerSync) {
+        return _refusedLoose(FolderRefusalKind.overLimit);
+      }
+      out.add(raw);
     }
-    return out;
+    return (entries: out, refusals: const <FolderRefusal>[]);
   }
+
+  static ({List<Uint8List> entries, List<FolderRefusal> refusals})
+  _refusedLoose(FolderRefusalKind kind) =>
+      (entries: const [], refusals: [FolderRefusal(kind: kind)]);
 
   String get _recoverSeenKey => 'kodsync.${config.appId}.recover-seen';
 
@@ -2876,15 +2903,21 @@ extension _FolderPools on Kodsync {
   /// recovery. Files that do not verify are skipped, so a planted file cannot
   /// stand in for a member's signature.
   Future<({String id, Uint8List sig})?> _countersignFor(
-    FolderStore store,
+    FolderMode folder,
     String poolId,
     Uint8List start,
     ChainView chain,
   ) async {
     final pending = chain.pendingRecovery;
     if (pending == null) return null;
+    final store = folder.store;
+    final names = await store.list('recover');
+    // Over the sync's file budget, no countersign is read: the recovery waits
+    // for a read it can make, which is safe.
+    if (names.length > folder.limits.filesPerSync) return null;
     final prefix = 'recover/${b64u(start)}.attest.';
-    for (final name in await store.list('recover')) {
+    var bytes = 0;
+    for (final name in names) {
       final path = 'recover/$name';
       if (!path.startsWith(prefix)) continue;
       final rest = path.substring(prefix.length);
@@ -2895,6 +2928,8 @@ extension _FolderPools on Kodsync {
       if (member == null || !member.active) continue;
       final sig = await store.read(path);
       if (sig == null) continue;
+      bytes += sig.length;
+      if (bytes > folder.limits.bytesPerSync) return null;
       final message = await chainRecoverAttestMessage(
         app: config.appId,
         poolId: poolId,
@@ -3235,7 +3270,7 @@ extension _FolderPools on Kodsync {
       }
     }
     final countersign = await _countersignFor(
-      folder.store,
+      folder,
       poolId,
       start,
       view.chain,
@@ -3628,7 +3663,7 @@ extension _FolderPools on Kodsync {
         await add(raw);
       }
     }
-    for (final raw in await _looseChain(folder.store)) {
+    for (final raw in (await _looseChain(folder)).entries) {
       await add(raw);
     }
     for (final device in {...v.chain.members.keys, ...v.seen.keys}) {
