@@ -483,9 +483,9 @@ extension _PeerOffers on Kodsync {
       if (found == null) return;
       // The offer may have ended while its handshake completed: its session
       // then never serves, and the identity it used is already being freed.
+      // Unreachable: in tests, only a handshake that completes as its offer
+      // ends gets here, a timing no test can hold.
       // coverage:ignore-start
-      // Only a handshake that completes as its offer ends reaches this, a
-      // timing no test can hold.
       if (peer.ended.isCompleted) {
         await found.session.close();
         return;
