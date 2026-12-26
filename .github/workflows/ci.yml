@@ -300,12 +300,23 @@ jobs:
   image:
     name: Docker image
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: docker build --tag kodsync:ci server
+      - name: Build the image twice and require the same ID
+        # The second build runs with no cache, so a file dated by the build or any other
+        # nondeterminism shows up as a different image ID.
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          docker build --build-arg SOURCE_DATE_EPOCH --tag kodsync:ci server
+          docker build --no-cache --build-arg SOURCE_DATE_EPOCH --tag kodsync:again server
+          first="$(docker image inspect --format '{{.Id}}' kodsync:ci)"
+          again="$(docker image inspect --format '{{.Id}}' kodsync:again)"
+          echo "first $first, again $again"
+          test "$first" = "$again"
       # The deployment job runs this same image, so it is built once.
       - name: Save the image
         run: |

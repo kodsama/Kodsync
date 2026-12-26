@@ -115,6 +115,20 @@ instead of the repository's attestation store. On macOS, use `shasum -a 512 -c S
 for the third. The key is only as trusted as the repository that holds it, and the fingerprint
 above is the anchor that does not come from the tag you download.
 
+The image build is reproducible, so the archive can also be checked against the source. Rebuild it
+from the tag on linux/amd64, dated to the tag's commit, and compare the layer digests with the
+released image's:
+
+```sh
+git checkout <tag>
+SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" docker build --build-arg SOURCE_DATE_EPOCH \
+  --platform linux/amd64 --tag kodsync:rebuilt server
+docker load < kodsync-server-<tag>.tar.gz
+docker image inspect --format '{{json .RootFS.Layers}}' kodsync:rebuilt kodsync:<tag>
+```
+
+The two lines are equal. CI builds the image twice on every run and fails when the two differ.
+
 ## Automated API pentest
 
 `server/tests/pentest_*.rs` runs on every pull request and on every push to `main`, against

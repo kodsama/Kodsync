@@ -10,7 +10,6 @@ What the project intends to work on next. It states intent, not dates or promise
   its fork when the senior member never held that key.
 - Keep the project meeting the OpenSSF Best Practices criteria, and apply for the badge.
 - Add a second maintainer, as [GOVERNANCE.md](../GOVERNANCE.md) says under Continuity.
-- Make the server image build reproducible, so anyone can rebuild a release and compare it.
 
 ## Not planned
 

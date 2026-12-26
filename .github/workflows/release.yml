@@ -99,7 +99,12 @@ jobs:
         with:
           tool: cargo-cyclonedx@0.5.10
       - name: Build the server image
-        run: docker build --tag "kodsync:${GITHUB_REF_NAME}" server
+        # Dated to the tag's commit, so anyone can rebuild the same image ID from the tag.
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          docker build --build-arg SOURCE_DATE_EPOCH --tag "kodsync:${GITHUB_REF_NAME}" server
+          docker image inspect --format '{{.Id}}' "kodsync:${GITHUB_REF_NAME}"
       - name: Write the artifacts
         env:
           TAG: ${{ github.ref_name }}

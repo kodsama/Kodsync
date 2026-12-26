@@ -52,6 +52,8 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 - CI: advisories are checked for `server/Cargo.lock` and `server/fuzz/Cargo.lock` too; every job
   has a time limit; the package tests also run on macOS; a run with no OpenSSL fails instead of
   skipping the TLS and peer tests.
+- The server image build is reproducible: two builds of one commit give the same image. CI
+  builds it twice and compares, and `SECURITY.md` says how to rebuild a release and check it.
 - `tool/openssl/build.sh` honors `CC` and `LDFLAGS`.
 - `tool/coverage.sh` no longer misses an `Unreachable:` reason under `pipefail`.
 - New `CODE_OF_CONDUCT.md`, `GOVERNANCE.md` and `docs/roadmap.md`. `CONTRIBUTING.md` says how to
