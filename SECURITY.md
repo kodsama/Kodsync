@@ -12,6 +12,17 @@ Use GitHub's private vulnerability reporting:
 Include what you found, how to reproduce it, and what an attacker gains. A proof of concept
 helps. You will get an answer within seven days, and credit in the release notes if you want it.
 
+What happens next:
+
+1. Triage: the maintainer reproduces the report and rates its severity with CVSS 4.0, and
+   tells you the result. A report that is not a vulnerability is answered with the reason.
+2. Fix: the fix is made in the advisory's temporary private fork, with a test that fails
+   without it. The target is 30 days from the report for high and critical findings, 90 days for the rest.
+   You hear when the target slips, and why.
+3. Release: a `v*` tag ships the fix. Its `CHANGELOG.md` section names the flaw under Security.
+4. Disclosure: the GitHub security advisory is published with the release and requests a CVE.
+   It credits you unless you ask not to be named.
+
 ## Scope
 
 In scope: the Dart package (`kodsync/`), the server (`server/`), the protocol as written in
@@ -31,7 +42,8 @@ there is welcome.
 
 Each tag names the exact commit its release files are built from. The release workflow
 attaches the image archive (`kodsync-server-<tag>.tar.gz`), an SBOM of the Rust dependencies
-(`kodsync-server-<tag>.cdx.json`), `SHA512SUMS` and its signature `SHA512SUMS.sig`. Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
+(`kodsync-server-<tag>.cdx.json`), `SHA512SUMS`, its signature `SHA512SUMS.sig` and the build provenance bundle
+(`kodsync-server-<tag>.intoto.jsonl`). Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Release signing
 
@@ -39,15 +51,16 @@ attaches the image archive (`kodsync-server-<tag>.tar.gz`), an SBOM of the Rust 
 signature (FIPS 204). The release workflow checks the signature against the public key before
 it publishes, and fails if the key does not match, so no unsigned release goes out.
 
-`RELEASE_SIGNING_KEY` is a secret of the `release` environment, not a repository secret. The
+`RELEASE_SIGNING_KEY` must be a secret of the `release` environment only. A repository
+secret of that name is readable by every workflow of the repository, so none may exist. The
 environment requires a reviewer's approval before the release job runs, and it accepts only
 `v*` tags. Only the Sign step of that job has the secret in its environment. No other step of
 the job, and no other job, has it. Before anything is built or signed, the workflow checks that
 the tagged commit is on `main`. It runs CI on the tag and publishes only when that run passes on
 the tagged commit.
 
-The image, the SBOM and the OpenSSL that signs are built in jobs that hold neither the key nor
-the write token. Those jobs run the tagged code's build steps and the third-party build tools.
+The image, the SBOM and the OpenSSL that signs are built in jobs that hold neither the key, the
+write token nor the token that signs provenance. Those jobs run the tagged code's build steps and the third-party build tools.
 The OpenSSL is built from the source whose SHA-256 is pinned in `.github/actions/openssl`, on
 GitHub's runner image. The release job checks each file against `SHA512SUMS`, and the OpenSSL
 archive against the hash its build job reported. Those checks catch a change between the jobs.
@@ -55,8 +68,9 @@ They do not show how the build was done: a compromised build job could report a 
 The signature shows that the key was used on `SHA512SUMS`. It does not show that the files came
 from the tagged code. The gate and CI on the tag are what tie the files to it. The public key is
 checked against the fingerprint below. Each release also carries a build provenance attestation
-for the image archive, the SBOM and `SHA512SUMS`, which `gh attestation verify` checks; it names
-the workflow run that built them.
+for the image archive, the SBOM and `SHA512SUMS`, signed in a job of its own that runs no build
+code. It is published as `kodsync-server-<tag>.intoto.jsonl` and in the repository's
+attestations; `gh attestation verify` checks it, and it names the workflow run that built them.
 
 The maintainer makes the key pair once, with OpenSSL 3.5 or later. Check with
 `openssl version`. macOS's own `openssl` is too old; use Homebrew's `openssl@4`.
@@ -64,7 +78,7 @@ The maintainer makes the key pair once, with OpenSSL 3.5 or later. Check with
 ```sh
 openssl genpkey -algorithm ML-DSA-87 -out release-signing.key
 openssl pkey -in release-signing.key -pubout -out release-signing.pub.pem
-gh secret set RELEASE_SIGNING_KEY < release-signing.key
+gh secret set RELEASE_SIGNING_KEY --env release < release-signing.key
 mv release-signing.pub.pem .github/release-signing.pub.pem
 ```
 
@@ -95,7 +109,9 @@ gh attestation verify kodsync-server-<tag>.tar.gz --repo kodsama/Kodsync
 
 The fingerprint check prints `release-signing.pub.pem: OK`. The signature check prints
 `Signature Verified Successfully`. The third command prints `OK` for each file. The attestation
-check names the workflow run that built the archive. On macOS, use `shasum -a 512 -c SHA512SUMS`
+check names the workflow run that built the archive. Add
+`--bundle kodsync-server-<tag>.intoto.jsonl` to check it against the bundle from the release
+instead of the repository's attestation store. On macOS, use `shasum -a 512 -c SHA512SUMS`
 for the third. The key is only as trusted as the repository that holds it, and the fingerprint
 above is the anchor that does not come from the tag you download.
 

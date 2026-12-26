@@ -1,15 +1,16 @@
 name: Release
 
 # A tag v* publishes a GitHub release with the server image, its Rust dependency
-# SBOM, SHA-512 checksums and an ML-DSA-87 signature of those checksums. The image
-# is saved as an archive, not pushed to a registry. The signing key is the
-# RELEASE_SIGNING_KEY secret in the `release` environment; SECURITY.md, "Release
-# signing", says how to set it.
+# SBOM, SHA-512 checksums, an ML-DSA-87 signature of those checksums and a build
+# provenance bundle. The notes are the tag's CHANGELOG section. The image is saved as
+# an archive, not pushed to a registry. The signing key is the RELEASE_SIGNING_KEY
+# secret of the `release` environment; SECURITY.md, "Release signing", says how to set it.
 # The gate job refuses a tag that is not on main, then runs CI on the tag, and the
 # release needs both to pass. The build and openssl jobs hold no secret and no write
-# token, and they run the third-party build tools and the OpenSSL build. The release
-# job runs none of that code: it checks the files' hashes, unpacks the OpenSSL archive
-# and runs that OpenSSL only in the signing step, the one step that has the key.
+# token, and they run the third-party build tools and the OpenSSL build. The attest job
+# runs no build code; it holds the token that signs the provenance. The release job runs
+# none of that code: it checks the files' hashes, unpacks the OpenSSL archive and runs
+# that OpenSSL only in the signing step, the one step that has the key.
 
 on:
   push:
@@ -44,7 +45,7 @@ jobs:
             echo "::error title=Tag::$GITHUB_REF_NAME is not on main. Nothing was built or published." >&2
             exit 1
           fi
-      - name: Require the tag to match the manifests
+      - name: Require the tag to match the manifests and the changelog
         # The package reports kLibraryVersion on every session; a tag cut before the bump
         # would ship a package whose manifest and reports disagree.
         run: |
@@ -58,6 +59,12 @@ jobs:
               exit 1
             fi
           done
+          # The release notes are this section; checked here so a missing one stops the
+          # release before anything is built.
+          if ! grep --quiet --fixed-strings "## $tag - " CHANGELOG.md; then
+            echo "::error title=Changelog::CHANGELOG.md has no section for $tag. Nothing was published." >&2
+            exit 1
+          fi
       - name: Run CI on the tag
         # The tag's own run: a push to main cannot cancel it, and a commit behind main's
         # head gets one too.
@@ -84,9 +91,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Signs the build provenance attestation for the files it builds.
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,16 +111,49 @@ jobs:
           (cd server && cargo cyclonedx --format json --override-filename kodsync-server-sbom)
           mv "server/kodsync-server-sbom.json" "release/kodsync-server-${TAG}.cdx.json"
           (cd release && sha512sum -- * > SHA512SUMS)
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            release/kodsync-server-*.tar.gz
-            release/kodsync-server-*.cdx.json
-            release/SHA512SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
           path: release/*
+          if-no-files-found: error
+          retention-days: 1
+
+  attest:
+    # Signs the build provenance in a job of its own, so the OIDC token that signs it is
+    # never in reach of the image build, cargo-cyclonedx or any other third-party build code.
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - name: Check the build
+        run: (cd "$RUNNER_TEMP/release" && sha512sum --check --quiet SHA512SUMS)
+      - id: provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/release/kodsync-server-*.tar.gz
+            ${{ runner.temp }}/release/kodsync-server-*.cdx.json
+            ${{ runner.temp }}/release/SHA512SUMS
+      # The bundle goes out with the release, so a verifier needs no access to this repo's
+      # attestation API, and Scorecard sees provenance among the release files.
+      - name: Name the bundle
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir "$RUNNER_TEMP/provenance"
+          cp "$BUNDLE" "$RUNNER_TEMP/provenance/kodsync-server-${TAG}.intoto.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: provenance
+          path: ${{ runner.temp }}/provenance/*
           if-no-files-found: error
           retention-days: 1
 
@@ -154,7 +191,7 @@ jobs:
           retention-days: 1
 
   release:
-    needs: [gate, build, openssl]
+    needs: [gate, build, attest, openssl]
     # Holds the signing key in one step's environment only, the Sign step. The secret is
     # readable only here, after the reviewer approves, and only for a v* tag.
     environment: release
@@ -176,6 +213,10 @@ jobs:
         with:
           name: release
           path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: provenance
+          path: ${{ runner.temp }}/provenance
       - name: Check the build
         # The copies here match the build job's SHA512SUMS. That is a transit check: the
         # signature covers the list as the build job wrote it, not a rebuild of the files.
@@ -249,6 +290,20 @@ jobs:
             echo "::error title=Release::$dir holds files the checksums do not list. Nothing was published." >&2
             exit 1
           fi
+          # The provenance bundle is signed through Sigstore, not by the release key, so it
+          # sits outside the signed manifest.
+          files+=("$RUNNER_TEMP/provenance/kodsync-server-${TAG}.intoto.jsonl")
+          # The notes are this version's CHANGELOG section. Generated notes list pull
+          # requests, and most changes reach main without one.
+          notes="$RUNNER_TEMP/notes.md"
+          awk -v v="${TAG#v}" '
+            index($0, "## " v " - ") == 1 { on = 1; next }
+            on && /^## / { exit }
+            on { print }' CHANGELOG.md > "$notes"
+          if ! grep --quiet '[^[:space:]]' "$notes"; then
+            echo "::error title=Release notes::CHANGELOG.md has no section for ${TAG#v}. Nothing was published." >&2
+            exit 1
+          fi
           # GitHub marks the newest release Latest; a patch to an older line must not take it.
           # Published releases, not tags, decide: a tag whose release failed holds nothing.
           highest=$({ echo "$TAG"; gh release list --exclude-drafts --exclude-pre-releases \
@@ -256,4 +311,4 @@ jobs:
             | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/' | sort -V | tail -n 1)
           latest=false
           if [ "$highest" = "$TAG" ]; then latest=true; fi
-          gh release create "$TAG" --verify-tag --generate-notes --latest="$latest" "${files[@]}"
+          gh release create "$TAG" --verify-tag --notes-file "$notes" --latest="$latest" "${files[@]}"
