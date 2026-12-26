@@ -488,6 +488,58 @@ void main() {
       expect(held.keys, [1, 2]);
     });
 
+    test('a copy that opens under another naming key does not stop the honest '
+        'copy behind it', () async {
+      final r = await rotatedTo2();
+      final honest = await unwrapEpochKey(
+        app: _app,
+        poolId: _pool,
+        recipient: _carol,
+        box: p.carolBox,
+        chain: p.key1,
+        epoch: 2,
+        blob: r.honest,
+      );
+      // A copy sealed under the same epoch key and auth, but another naming key.
+      final forged = await wrapEpochKey(
+        app: _app,
+        poolId: _pool,
+        recipient: _carol,
+        recipientPub: p.carolBox.publicKey,
+        chain: p.key1,
+        epochKey: EpochKey(
+          epoch: 2,
+          key: honest.key,
+          naming: Uint8List.fromList(List.filled(kNamingBytes, 7)),
+          auth: honest.auth,
+        ),
+        random: _rnd,
+      );
+      final store = PoolStore(MemoryFolderStore(), [
+        OpenRoute(
+          const PoolRoute.peers(),
+          MemoryFolderStore()..files[r.path] = forged,
+        ),
+        OpenRoute(
+          const PoolRoute.peers(),
+          MemoryFolderStore()..files[r.path] = r.honest,
+        ),
+      ]);
+      final held = {1: p.key1};
+      await openEpochs(
+        app: _app,
+        poolId: _pool,
+        chain: await p.view(p.chain.raw),
+        store: store,
+        recipient: _carol,
+        box: p.carolBox,
+        held: held,
+        naming: await poolNaming(_app, _pool, p.key1),
+        auths: {},
+      );
+      expect(held[2], honest.key);
+    });
+
     test(
       'a wrap no copy opens is refused with the first copy\'s failure',
       () async {

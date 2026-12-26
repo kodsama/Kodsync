@@ -242,9 +242,8 @@ Future<Uint8List?> openEpochs({
       wrapPath(epoch, binding?.authHash, recipient),
     );
     if (blobs.isEmpty) return seenNaming;
-    var wrap = await _firstOpening(
-      blobs,
-      (blob) => unwrapEpochKey(
+    final wrap = await _firstOpening(blobs, (blob) async {
+      var opened = await unwrapEpochKey(
         app: app,
         poolId: poolId,
         recipient: recipient,
@@ -255,37 +254,41 @@ Future<Uint8List?> openEpochs({
                   (throw IntegrityException('no key for epoch ${epoch - 1}')),
         epoch: epoch,
         blob: blob,
-      ),
-    );
-    if (epoch == 1 && isKitRecipient(recipient)) {
-      final expected = await recoveryEpochAuth(
-        kitKey: kitRoot ?? (throw ArgumentError.notNull('kitRoot')),
-        app: app,
-        poolId: poolId,
-        firstKey: wrap.key,
       );
-      if (!constantTimeEquals(expected, wrap.auth)) {
-        throw const IntegrityException(
-          'the recovery kit does not vouch for this pool key',
+      if (epoch == 1 && isKitRecipient(recipient)) {
+        final expected = await recoveryEpochAuth(
+          kitKey: kitRoot ?? (throw ArgumentError.notNull('kitRoot')),
+          app: app,
+          poolId: poolId,
+          firstKey: opened.key,
+        );
+        if (!constantTimeEquals(expected, opened.auth)) {
+          throw const IntegrityException(
+            'the recovery kit does not vouch for this pool key',
+          );
+        }
+        opened = EpochKey(
+          epoch: 1,
+          key: opened.key,
+          auth: Uint8List(kAuthBytes),
+          naming: opened.naming,
         );
       }
-      wrap = EpochKey(
-        epoch: 1,
-        key: wrap.key,
-        auth: Uint8List(kAuthBytes),
-        naming: wrap.naming,
-      );
-    }
-    if (epoch == 1 &&
-        !constantTimeEquals(
-          wrap.naming,
-          await poolNaming(app, poolId, wrap.key),
-        )) {
-      throw const IntegrityException('epoch 1 names another pool key');
-    }
-    if (seenNaming != null && !constantTimeEquals(seenNaming, wrap.naming)) {
-      throw const IntegrityException('wraps carry different naming keys');
-    }
+      // The naming checks sit inside the opener, so a copy that opens but
+      // names another pool key is passed over for the next copy.
+      if (epoch == 1 &&
+          !constantTimeEquals(
+            opened.naming,
+            await poolNaming(app, poolId, opened.key),
+          )) {
+        throw const IntegrityException('epoch 1 names another pool key');
+      }
+      if (seenNaming != null &&
+          !constantTimeEquals(seenNaming, opened.naming)) {
+        throw const IntegrityException('wraps carry different naming keys');
+      }
+      return opened;
+    });
     seenNaming = wrap.naming;
     await acceptEpoch(
       app: app,
