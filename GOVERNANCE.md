@@ -1,0 +1,30 @@
+# Governance
+
+## Roles
+
+- **Maintainer**: [@kodsama](https://github.com/kodsama). Reviews and merges changes, cuts
+  releases, holds the release signing key, answers security reports, and enforces the
+  [code of conduct](CODE_OF_CONDUCT.md). `.github/CODEOWNERS` names the maintainer for every
+  path.
+- **Contributors**: anyone who opens an issue or a pull request. A contributor signs the
+  [contributor agreement](CLA.md) with their first pull request.
+
+## Decisions
+
+The maintainer decides, after discussion in the issue or pull request. A change to the protocol
+or the cryptography is discussed in an issue before code is written, as
+[CONTRIBUTING.md](CONTRIBUTING.md) says. A decision and its reason are written in the issue,
+the pull request or the [changelog](CHANGELOG.md), so they can be found later.
+
+## Releases
+
+A release is a signed `v*` tag on `main`. The release workflow and the checks it runs are in
+[SECURITY.md](SECURITY.md), "Release signing". Each release's notes are its changelog section.
+
+## Continuity
+
+The project has one maintainer today. That is a known risk: if the maintainer is unavailable,
+nobody else can merge, release or sign. Adding a second maintainer with access to the
+repository and the release environment is the plan to close it. Until then, the code, history,
+releases and documentation are public under the [license](LICENSE), so anyone can continue the
+work in a fork.

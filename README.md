@@ -275,6 +275,9 @@ The threat model, what each actor can and cannot do, and the known limits are in
 | [server/README.md](server/README.md) | Running the server |
 | [server/openapi.yaml](server/openapi.yaml) | The HTTP API, also served as Swagger UI at `/docs` |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each release |
+| [docs/roadmap.md](docs/roadmap.md) | What comes next, and what is not planned |
+| [GOVERNANCE.md](GOVERNANCE.md) | Roles, decisions, releases and continuity |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | How people treat each other here |
 | [docs/brand.md](docs/brand.md) | The logo |
 
 ## Versions

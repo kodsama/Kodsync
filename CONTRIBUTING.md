@@ -2,6 +2,9 @@
 
 Thanks for helping. Kodsync protects people's data, so changes are held to a high bar.
 
+Everyone here follows the [code of conduct](CODE_OF_CONDUCT.md). How decisions are made is in
+[GOVERNANCE.md](GOVERNANCE.md).
+
 1. Sign the [contributor agreement](CLA.md) in your first pull request, as it explains.
 2. Open an issue before large changes, and anything touching the protocol or the cryptography:
    `docs/protocol.md` is the contract between every client and server.
