@@ -399,18 +399,22 @@ paths:
       tags: [Files]
       summary: List the names one level below a folder
       description: >
-        Files and folders alike, sorted, each name once. A folder that holds
-        nothing lists nothing.
+        Files and folders alike, each name once. A folder that holds nothing
+        lists nothing. The names come from the database one level down, so a
+        name that is a file and a folder at once is listed once. A listing
+        names at most 16384 entries; a folder past that answers
+        `413 listing_too_large`, and a client lists a smaller folder below it.
       security: [{ session: [] }]
       responses:
         "200":
-          description: The names.
+          description: The names, in no particular order.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FileNames" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
 
   /v1/pools/{poolId}/files/{path}:
     parameters:
@@ -445,9 +449,13 @@ paths:
         A file under `feeds/<deviceId>/<seq>.seg` must be a feed segment signed by
         that device's current key, carry the pool id and the seq its name gives,
         and may be relayed by any member. Its chain entries then apply. A file
-        under `recover/` whose name ends in `.start` or `.complete` must be a
-        kit-signed chain entry; the kit device may write only under `recover/` and
-        `clock/`. A file under `recover/` is at most 20 KB. A device's files under
+        under `recover/<h>.start` or `recover/<h>.complete` is a kit-signed chain
+        entry whose SHA-512, base64url, is `<h>`. A countersign under
+        `recover/<k>.attest.<deviceId>.<h>` is written by that device, a member, and
+        `<h>` is the SHA-512 of its bytes. Any other name under `recover/` is refused,
+        and so is a file that does not hash to its name (`400 invalid_request`), so a
+        name cannot be taken ahead of its legitimate write. The kit device may write
+        only under `recover/` and `clock/`. A file under `recover/` is at most 20 KB. A device's files under
         `feeds/`, `wraps/`, `offers/`, `clock/`, `recover/` and `blobs/` count against
         the budget of their writer, half the pool's byte limit, and past it answer `507
         device_quota_exceeded`. The budget is per device id. A member's removal of
@@ -602,6 +610,7 @@ components:
         (409, a taken or retired pool id), `pool_mismatch` (400), `pool_creation_closed`
         (403), `entitlement_required` (403), `not_permitted` (403), `not_found` (404),
         `file_exists` (409), `file_too_large` (413), `body_too_large` (413),
+        `listing_too_large` (413, a folder past 16384 names),
         `quota_exceeded` (507, the pool's byte limit, three quarters of it for writes
         that apply no chain entry), `device_quota_exceeded` (507, a device's half of it),
         `offer_gone` (410),

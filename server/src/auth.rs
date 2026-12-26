@@ -215,8 +215,13 @@ impl Auth {
 
 /// Public so the fuzz target reaches the header parse without a router.
 pub fn bearer(parts: &Parts) -> Option<&str> {
-    parts
-        .headers
+    bearer_of(&parts.headers)
+}
+
+/// The bearer token of a request's headers, trimmed. Every route reads its
+/// token through here, so one spelling of the header is accepted everywhere.
+pub fn bearer_of(headers: &HeaderMap) -> Option<&str> {
+    headers
         .get(AUTHORIZATION)?
         .to_str()
         .ok()?
@@ -269,13 +274,17 @@ impl Auth {
             state.limits.bearer_failures.check(&site_key(&ip)).await?;
             return Err(ApiError::token_invalid());
         };
-        check_status(
-            &mut *state.db.acquire().await?,
-            &pool_id,
-            &device_id,
-            &status,
-        )
-        .await?;
+        // Only a removed device needs a connection, for its removal entry; an
+        // active one passes on the status the row already gave.
+        if status != "active" {
+            check_status(
+                &mut *state.db.acquire().await?,
+                &pool_id,
+                &device_id,
+                &status,
+            )
+            .await?;
+        }
         Ok(Self {
             pool_id,
             device_id,
@@ -296,13 +305,18 @@ impl FromRequestParts<AppState> for OfferOwner {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, _: &AppState) -> Result<Self, ApiError> {
-        let token = bearer(parts).ok_or_else(ApiError::token_invalid)?;
-        // A token of the wrong shape is no owner token at all: the same 401 as
-        // a wrong one, so the reply does not show how the token was malformed.
-        let raw: [u8; 64] =
-            decode_exact("Authorization", token).map_err(|_| ApiError::token_invalid())?;
-        Ok(Self(sha512(&raw)))
+        owner_digest(&parts.headers).map(Self)
     }
+}
+
+/// The SHA-512 of an offer's owner token from a request's headers. A token of
+/// the wrong shape is no owner token at all: the same 401 as a wrong one, so
+/// the reply does not show how the token was malformed.
+pub fn owner_digest(headers: &HeaderMap) -> Result<[u8; 64], ApiError> {
+    let token = bearer_of(headers).ok_or_else(ApiError::token_invalid)?;
+    let raw: [u8; 64] =
+        decode_exact("Authorization", token).map_err(|_| ApiError::token_invalid())?;
+    Ok(sha512(&raw))
 }
 
 /// The admin token, compared as SHA-512 digests. Admin routes are `404` when

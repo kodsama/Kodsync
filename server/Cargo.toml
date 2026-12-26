@@ -33,6 +33,12 @@ tower = { version = "0.5.3", features = ["util"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = "deny"
+
 [features]
 # Signing code for tests and fixtures. The server only verifies, so the release
 # binary carries none of it.
@@ -47,6 +53,11 @@ tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["test-util"] }
 tokio-tungstenite = "0.30"
 yaml-rust2 = "0.13.2"
+
+# Overflow is a panic in the release binary too, not a silent wrap: a wrapped
+# length or count from a client is a corruption, not a value to keep.
+[profile.release]
+overflow-checks = true
 
 # Tests sign and verify with ML-DSA-87 thousands of times; unoptimized it takes
 # minutes per test binary.

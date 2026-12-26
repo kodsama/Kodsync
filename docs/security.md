@@ -67,9 +67,10 @@ Write checks the server runs:
   signature checks.
 - A chain entry in a stored segment changes the server's rows only when its actor is a device that
   is not removed (the kit, for recover-start and recover-complete alone). Any active member's `add`,
-  `remove` of a device, `kit`, `rotate`, `delete` and `rekey` apply; a `rekey` changes the actor's own
-  keys. A refused entry changes nothing, and the
-  segment is still stored: devices judge the chain. An add or a recovery start for a
+  `remove` of a device, `kit` and `rekey` apply, and the server's rows follow them; a `rekey` applies
+  only when its new key signed it, and changes the actor's own keys. `rotate`, `upgrade` and `delete`
+  entries change no server row: the server stores their segments and the devices apply them. A
+  refused entry changes nothing, and the segment is still stored: devices judge the chain. An add or a recovery start for a
   device id the pool has held, removed ones included, or for a public key a device of the pool has
   held, is refused. A recovery complete admits the device it names and changes nothing else.
 - `POST /v1/feed-pools` applies the `entries` it carries by the same rules. The registering device
@@ -78,6 +79,21 @@ Write checks the server runs:
   signature_invalid`. A stranger who holds only the genesis entry cannot register: the genesis is
   public, and no key the stranger holds is the creator's.
 - The kit session writes only `recover/` and `clock/` files. It deletes only `clock/` files.
+- A recovery file is named by what it holds: a start or complete by the SHA-512 of its entry, and a
+  countersign by its device and the SHA-512 of its signature. The server refuses a file under any
+  other name, and a countersign written by any device but the one it names. A member therefore
+  cannot squat the name a legitimate start or countersign needs.
+- Names under `wraps/`, `blobs/`, `clock/` and `offers/` are not bound to a writer, on purpose. A
+  wrap is sealed to its recipient and the client checks it, and a blob chunk is sealed and carries
+  its blob id, so the server cannot tell a legitimate writer from a member by the name. A member who
+  writes one of these names first makes the legitimate write answer `409 file_exists`. Any member may
+  delete that file, which frees the name for a retry, so the squat costs time and not the data.
+- A rekey counts only when its new signing key signs the rekey's position in the chain, as the
+  devices require. A rekey the new key did not sign is stored with its segment and changes nothing.
+- Device ids compare without case. A folder that folds case would hold two ids that differ only in
+  case in one directory, so an id that differs from a known one only in case is refused, as the
+  devices refuse it.
+- A member's add is refused while a recovery of that device is open, as the devices refuse it.
 - Writes are checked again inside the write transaction, so a device removed while its request
   waited for the lock cannot write.
 

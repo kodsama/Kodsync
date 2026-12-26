@@ -66,11 +66,11 @@ pub async fn sweep(state: &AppState, now: i64) -> Result<(), ApiError> {
 
 async fn sweep_all(state: &AppState, now: i64) -> Result<(), ApiError> {
     // A challenge, a session and a presence are no use past their expiry.
-    purge_expired(state, "challenges", "challenge", now, "").await?;
-    purge_expired(state, "sessions", "token_hash", now, "").await?;
-    purge_expired(state, "presences", "id", now, "").await?;
+    purge_expired(state, "challenges", "challenge", now).await?;
+    purge_expired(state, "sessions", "token_hash", now).await?;
+    purge_expired(state, "presences", "id", now).await?;
     // An offer's files expire together with its hello.
-    purge_expired(state, "offer_files", "offer_id, name", now, "").await?;
+    purge_expired(state, "offer_files", "offer_id, name", now).await?;
     let mut tx = begin_write(state, Scope::Rows).await?;
     // A device's byte charge goes with its row. Its files stay, and count
     // against the pool, but no device is charged for them any more.
@@ -101,12 +101,11 @@ async fn purge_expired(
     table: &str,
     key: &str,
     cutoff: i64,
-    filter: &str,
 ) -> Result<(), ApiError> {
-    // `table`, `key` and `filter` are fixed text above, never input from a client.
+    // `table` and `key` are fixed text above, never input from a client.
     let sql = format!(
         "DELETE FROM {table} WHERE ({key}) IN
-         (SELECT {key} FROM {table} WHERE expires_at <= $1 {filter} LIMIT {BATCH})"
+         (SELECT {key} FROM {table} WHERE expires_at <= $1 LIMIT {BATCH})"
     );
     loop {
         let mut tx = begin_write(state, Scope::Rows).await?;

@@ -6,8 +6,6 @@
 //! relays it, and the chain entries in those feeds tell the server which
 //! devices are members, so a removed device stops writing.
 
-use std::collections::BTreeSet;
-
 use axum::Json;
 use axum::body::Body as RawBody;
 use axum::extract::{Path, Query, State};
@@ -15,16 +13,18 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{AnyConnection, FromRow};
+use sqlx::AnyConnection;
 
-use crate::auth::Auth;
-use crate::chain::{self, Entry, KIT_ACTOR, Kind, Payload};
+use crate::auth::{Auth, sha512};
+use crate::chain;
 use crate::db::{Backend, Scope, begin_write};
 use crate::error::ApiError;
-use crate::feed::{SEGMENT_MAX_BYTES, Segment, segment_seq};
+use crate::feed::SEGMENT_MAX_BYTES;
 use crate::protocol::{CHAIN_ENTRY_MAX_BYTES, DEPRECATIONS, check_not_retired};
-use crate::routes::pools::{PoolRow, fetch_pool};
+use crate::routes::membership::{apply_entry, apply_segment, precheck_segment};
+use crate::routes::pools::fetch_pool;
 use crate::state::AppState;
+use crate::wire;
 
 /// The roots a pool's files live under. Anything else is refused.
 const ROOTS: [&str; 6] = ["feeds", "wraps", "recover", "offers", "clock", "blobs"];
@@ -32,6 +32,8 @@ const ROOTS: [&str; 6] = ["feeds", "wraps", "recover", "offers", "clock", "blobs
 /// the same 72 hours (`kRecoveryMinWait` in `kodsync/lib/src/chain_state.dart`).
 pub const RECOVERY_MIN_WAIT_MS: i64 = 72 * 60 * 60 * 1000;
 const PATH_MAX_BYTES: usize = 512;
+/// The bytes of a SHA-512 digest, which a recovery file names.
+const HASH_BYTES: usize = 64;
 const PATH_DEPTH_MAX: usize = 6;
 /// Every blob chunk is sealed padded to this size, the last one included, so
 /// the server can check its envelope without opening it.
@@ -54,7 +56,7 @@ pub const KIT_DEVICE: &str = "kodsyncRecoveryKitAAAA";
 /// The header a read carries the store's write time in, in milliseconds.
 pub const WRITTEN_HEADER: &str = "x-kodsync-written-ms";
 
-fn bad_path() -> ApiError {
+pub(crate) fn bad_path() -> ApiError {
     ApiError::invalid("path", "A pool file path is a known root and safe names.")
 }
 
@@ -105,7 +107,28 @@ async fn charge_read(state: &AppState, auth: &Auth) -> Result<(), ApiError> {
         .await
 }
 
-/// The names one level below `dir`, files and folders alike.
+/// The most names one listing returns. A folder past it answers
+/// `413 listing_too_large`, so a listing's size is bounded by the server, not
+/// by how many files a pool holds. Clients list one device's feed, whose names
+/// grow by one a segment, far below this.
+pub const LIST_NAMES_MAX: usize = 16_384;
+
+/// The first path segment after the prefix of `len` bytes, computed in the
+/// database so only names cross the wire. Paths are ASCII, as `check_path`
+/// keeps them, so bytes and characters agree.
+fn name_sql(backend: Backend, len: usize) -> String {
+    let find = match backend {
+        Backend::Postgres => "STRPOS",
+        Backend::Sqlite => "INSTR",
+    };
+    let rest = format!("SUBSTR(path, {})", len + 1);
+    format!(
+        "CASE WHEN {find}({rest}, '/') = 0 THEN {rest} ELSE SUBSTR({rest}, 1, {find}({rest}, '/') - 1) END"
+    )
+}
+
+/// The names one level below `dir`, files and folders alike. A file `a` and a
+/// folder `a` are one name, which `DISTINCT` gives once.
 pub async fn list(
     State(state): State<AppState>,
     auth: Auth,
@@ -118,23 +141,61 @@ pub async fn list(
     let prefix = format!("{}/", q.dir);
     let (low, high) = prefix_range(&prefix);
     let sql = format!(
-        "SELECT path FROM pool_files WHERE pool_id = $1 AND {}",
-        in_range(state.backend, 2, 3)
+        "SELECT DISTINCT {} FROM pool_files WHERE pool_id = $1 AND {} LIMIT {}",
+        name_sql(state.backend, prefix.len()),
+        in_range(state.backend, 2, 3),
+        LIST_NAMES_MAX + 1,
     );
-    let paths: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+    let mut names: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(&pool_id)
         .bind(&low)
         .bind(&high)
         .fetch_all(&state.db)
         .await?;
-    // A file `a` and a folder `a` can sit apart in path order, with `a-b`
-    // between them, so names are gathered into a set rather than deduplicated
-    // as they come.
-    let names: BTreeSet<&str> = paths
-        .iter()
-        .filter_map(|p| p.strip_prefix(prefix.as_str())?.split('/').next())
-        .collect();
+    if names.len() > LIST_NAMES_MAX {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "listing_too_large",
+            "A folder lists at most 16384 names.",
+        ));
+    }
+    names.sort();
     Ok(Json(json!({ "names": names })))
+}
+
+/// A recovery file's name says what it holds, so a member cannot write a name
+/// a legitimate write needs. `<h>.start` and `<h>.complete` are the chain entry
+/// whose SHA-512 is `<h>`. `<k>.attest.<device>.<h>` is a countersign that
+/// `device` writes, whose SHA-512 is `<h>`, under the recovery `<k>`. Only the
+/// countersigning member writes its own attest.
+fn check_recover_name(name: &str, data: &[u8], writer: &str) -> Result<(), ApiError> {
+    let digest = wire::b64u(&sha512(data));
+    let refused = || {
+        ApiError::invalid(
+            "path",
+            "A recovery file is named for its chain entry or its countersign.",
+        )
+    };
+    if let Some(hash) = name
+        .strip_suffix(".start")
+        .or_else(|| name.strip_suffix(".complete"))
+    {
+        return if hash == digest {
+            Ok(())
+        } else {
+            Err(refused())
+        };
+    }
+    let (start, rest) = name.split_once(".attest.").ok_or_else(refused)?;
+    let (device, hash) = rest.split_once('.').ok_or_else(refused)?;
+    if device == writer
+        && hash == digest
+        && wire::decode_exact::<HASH_BYTES>("start", start).is_ok()
+    {
+        Ok(())
+    } else {
+        Err(refused())
+    }
 }
 
 /// One file's bytes, with the store's write time.
@@ -188,6 +249,12 @@ pub async fn put(
     // probes that read the store's clock.
     if auth.device_id == KIT_DEVICE && !matches!(parts[0], "recover" | "clock") {
         return Err(chain::not_permitted());
+    }
+    if parts[0] == "recover" {
+        let ["recover", name] = parts[..] else {
+            return Err(bad_path());
+        };
+        check_recover_name(name, &data, &auth.device_id)?;
     }
     // A recovery file is a chain entry or a member's countersign, and neither
     // is longer than a chain entry may be.
@@ -388,131 +455,6 @@ pub async fn delete(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A segment goes only into the feed of the device that signed it, under its
-/// seq, signed with that device's current key. Any member may relay it: a
-/// route that missed a segment gets it from whichever device holds it. Its
-/// chain entries then update which devices the server lets write.
-struct Checked {
-    writer_key: Vec<u8>,
-    /// For each chain entry, the key it verified under, if any.
-    entry_keys: Vec<Option<Vec<u8>>>,
-    /// Whether a verified entry removes another device that is still in the pool.
-    removes: bool,
-}
-
-/// Whether a verified entry removes another device that is still in the pool.
-/// A device removing itself pays the budget like any write, so a sybil cannot
-/// exempt itself. A removal already applied is an old signed entry any member
-/// can copy, so it earns no exemption either.
-async fn removes_member(
-    conn: &mut AnyConnection,
-    pool: &PoolRow,
-    entry: &Entry,
-) -> Result<bool, ApiError> {
-    match Payload::parse(entry.kind, &entry.payload) {
-        Ok(Payload::Remove { ref device_id }) if *device_id != entry.actor => {
-            removable(conn, &pool.id, device_id).await
-        }
-        _ => Ok(false),
-    }
-}
-
-async fn precheck_segment(
-    conn: &mut AnyConnection,
-    pool: &PoolRow,
-    parts: &[&str],
-    data: &[u8],
-) -> Result<Checked, ApiError> {
-    let invalid = |why: &'static str| ApiError::invalid("body", why);
-    let [_, writer, name] = parts else {
-        return Err(bad_path());
-    };
-    let writer = *writer;
-    if writer == KIT_DEVICE {
-        return Err(chain::not_permitted());
-    }
-    let seq = segment_seq(name).ok_or_else(bad_path)?;
-    let segment = Segment::parse(data).map_err(invalid)?;
-    if segment.app != pool.app
-        || segment.pool_id != pool.id
-        || segment.device_id != writer
-        || segment.seq != seq
-    {
-        return Err(invalid("the segment names another pool, device or seq"));
-    }
-    let writer_key = device_key(conn, &pool.id, writer)
-        .await?
-        .ok_or_else(chain::not_permitted)?;
-    if !segment.verify(&writer_key) {
-        return Err(invalid("the segment is not signed by its device"));
-    }
-    let mut entry_keys = Vec::new();
-    let mut removes = false;
-    for raw in segment.chain_entries() {
-        let key = match Entry::parse(raw) {
-            Ok(entry) => match entry_key(conn, pool, &entry).await? {
-                Some(key) if chain::verify_entry(&entry, &pool.app, &pool.id, &key) => {
-                    removes |= removes_member(conn, pool, &entry).await?;
-                    Some(key)
-                }
-                _ => None,
-            },
-            Err(_) => None,
-        };
-        entry_keys.push(key);
-    }
-    Ok(Checked {
-        writer_key,
-        entry_keys,
-        removes,
-    })
-}
-
-/// A segment checked before the write lock stands while its device holds the
-/// key it was checked under. A key that changed since must sign it again, so
-/// an old segment is never applied under a new key it does not carry.
-fn still_signed(
-    checked_key: &[u8],
-    key: &[u8],
-    verify: impl FnOnce(&[u8]) -> bool,
-) -> Result<(), ApiError> {
-    if key == checked_key || verify(key) {
-        return Ok(());
-    }
-    Err(ApiError::invalid(
-        "body",
-        "the segment is not signed by its device",
-    ))
-}
-
-async fn apply_segment(
-    conn: &mut AnyConnection,
-    pool: &PoolRow,
-    data: &[u8],
-    checked: Checked,
-    now_ms: i64,
-    max_devices: i64,
-) -> Result<(), ApiError> {
-    let segment = Segment::parse(data).map_err(|why| ApiError::invalid("body", why))?;
-    let key = device_key(conn, &pool.id, &segment.device_id)
-        .await?
-        .ok_or_else(chain::not_permitted)?;
-    still_signed(&checked.writer_key, &key, |key| segment.verify(key))?;
-    for (raw, verified) in segment.chain_entries().zip(checked.entry_keys) {
-        apply_entry(
-            conn,
-            pool,
-            raw,
-            verified.as_deref(),
-            now_ms,
-            false,
-            max_devices,
-        )
-        .await?;
-    }
-    Ok(())
-}
-
 /// The bytes a device holds on the budgeted paths of a pool.
 async fn device_bytes(
     conn: &mut AnyConnection,
@@ -554,43 +496,6 @@ fn in_range(backend: Backend, low: u8, high: u8) -> String {
     }
 }
 
-/// A recovery the pool has open: the recovering device's keys, and the store
-/// time its start was filed at.
-#[derive(FromRow)]
-struct OpenRecovery {
-    device_id: String,
-    sign_pub: Vec<u8>,
-    box_pub: Vec<u8>,
-    started_ms: i64,
-}
-
-async fn open_recovery(
-    conn: &mut AnyConnection,
-    pool_id: &str,
-) -> Result<Option<OpenRecovery>, ApiError> {
-    Ok(sqlx::query_as(
-        "SELECT device_id, sign_pub, box_pub, started_ms FROM recovering WHERE pool_id = $1",
-    )
-    .bind(pool_id)
-    .fetch_optional(conn)
-    .await?)
-}
-
-/// Closes the pool's open recovery and spends its kit: its words recover no
-/// other device until a kit entry replaces them. A completed recovery and a
-/// cancelled one both end this way.
-async fn spend_kit(conn: &mut AnyConnection, pool_id: &str) -> Result<(), ApiError> {
-    sqlx::query("DELETE FROM recovering WHERE pool_id = $1")
-        .bind(pool_id)
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("UPDATE pools SET kit_spent = 1 WHERE id = $1")
-        .bind(pool_id)
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
-}
-
 async fn file_held(conn: &mut AnyConnection, pool_id: &str, path: &str) -> Result<bool, ApiError> {
     let held: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM pool_files WHERE pool_id = $1 AND path = $2")
@@ -603,401 +508,4 @@ async fn file_held(conn: &mut AnyConnection, pool_id: &str, path: &str) -> Resul
 
 fn file_exists() -> ApiError {
     ApiError::conflict("file_exists", "The path holds a file.")
-}
-
-async fn device_key(
-    conn: &mut AnyConnection,
-    pool_id: &str,
-    device_id: &str,
-) -> Result<Option<Vec<u8>>, ApiError> {
-    Ok(sqlx::query_scalar(
-        "SELECT sign_pub FROM devices WHERE pool_id = $1 AND id = $2 AND status <> 'removed'",
-    )
-    .bind(pool_id)
-    .bind(device_id)
-    .fetch_optional(conn)
-    .await?)
-}
-
-/// The key an entry must verify under. Recovery entries come from the kit
-/// alone, and only the kit signs them. Every other entry comes from a device
-/// the pool still holds.
-async fn entry_key(
-    conn: &mut AnyConnection,
-    pool: &PoolRow,
-    entry: &Entry,
-) -> Result<Option<Vec<u8>>, ApiError> {
-    let recovery = matches!(entry.kind, Kind::RecoverStart | Kind::RecoverComplete);
-    match (entry.actor == KIT_ACTOR, recovery) {
-        (true, true) => Ok(Some(
-            sqlx::query_scalar("SELECT recovery_sign_pub FROM pools WHERE id = $1")
-                .bind(&pool.id)
-                .fetch_one(&mut *conn)
-                .await?,
-        )),
-        (false, false) => device_key(conn, &pool.id, &entry.actor).await,
-        _ => Ok(None),
-    }
-}
-
-/// Applies one chain entry to the devices the server lets write. Entries are
-/// taken in any order and forks are not settled here: the devices decide the
-/// chain. An entry that does not parse, verify or hold the authority its kind
-/// needs changes nothing and is not an error: the segment is still stored, and
-/// the devices judge the chain. `verified` is the key the entry already verified
-/// under outside the lock; the check runs again only if that changed.
-/// `anchored` is true when the entry arrives as a file under `recover/`: only
-/// such a start counts, because its wait is timed from the file's store time.
-/// `max_devices` is the pool's device cap: an add past it is not admitted.
-pub(crate) async fn apply_entry(
-    conn: &mut AnyConnection,
-    pool: &PoolRow,
-    raw: &[u8],
-    verified: Option<&[u8]>,
-    now_ms: i64,
-    anchored: bool,
-    max_devices: i64,
-) -> Result<(), ApiError> {
-    let Ok(entry) = Entry::parse(raw) else {
-        return Ok(());
-    };
-    let Ok(payload) = Payload::parse(entry.kind, &entry.payload) else {
-        return Ok(());
-    };
-    let Some(key) = entry_key(conn, pool, &entry).await? else {
-        return Ok(());
-    };
-    if verified != Some(key.as_slice()) && !chain::verify_entry(&entry, &pool.app, &pool.id, &key) {
-        return Ok(());
-    }
-    let (kit_seq, kit_spent): (i64, i64) =
-        sqlx::query_as("SELECT kit_seq, kit_spent FROM pools WHERE id = $1")
-            .bind(&pool.id)
-            .fetch_one(&mut *conn)
-            .await?;
-    // A signed entry stays valid forever and snapshots carry old ones again:
-    // an older kit entry must not undo a later one.
-    let seq = i64::try_from(entry.seq).unwrap_or(i64::MAX);
-    if !authorized(conn, pool, &payload).await? {
-        return Ok(());
-    }
-    match payload {
-        Payload::Kit { .. } if seq <= kit_seq => return Ok(()),
-        _ => {}
-    }
-    let now = crate::now();
-    match payload {
-        Payload::Add {
-            device_id,
-            sign_pub,
-            box_pub,
-        } => {
-            // Past the cap the add is not admitted: the device gets no key, so
-            // it cannot sign in or write. Recovery is not capped, since each kit
-            // admits one device.
-            if live_devices(conn, &pool.id).await? < max_devices {
-                invite(conn, pool, &device_id, &sign_pub, &box_pub, now).await?;
-            }
-        }
-        Payload::RecoverStart {
-            device_id,
-            sign_pub,
-            box_pub,
-        } => {
-            // Refused while the kit is spent or another recovery is open: the
-            // pool holds one recovery at a time, and a spent kit starts none.
-            // A device the pool knows, or whose keys it has held, starts none either.
-            if anchored
-                && kit_spent == 0
-                && open_recovery(conn, &pool.id).await?.is_none()
-                && admissible(conn, &pool.id, &device_id, &sign_pub, &box_pub).await?
-            {
-                sqlx::query(
-                    "INSERT INTO recovering (pool_id, device_id, sign_pub, box_pub, started_ms)
-                     VALUES ($1, $2, $3, $4, $5)",
-                )
-                .bind(&pool.id)
-                .bind(&device_id)
-                .bind(sign_pub)
-                .bind(box_pub)
-                .bind(now_ms)
-                .execute(&mut *conn)
-                .await?;
-            }
-        }
-        Payload::RecoverCancel { device_id } => {
-            if open_recovery(conn, &pool.id)
-                .await?
-                .is_some_and(|open| open.device_id == device_id)
-            {
-                spend_kit(conn, &pool.id).await?;
-            }
-        }
-        Payload::RecoverComplete { device_id } => {
-            // The wait runs from the start's store time to this complete's
-            // application, so a complete filed early applies nothing.
-            if let Some(open) = open_recovery(conn, &pool.id).await?
-                && open.device_id == device_id
-                && now_ms - open.started_ms >= RECOVERY_MIN_WAIT_MS
-            {
-                invite(
-                    conn,
-                    pool,
-                    &open.device_id,
-                    &open.sign_pub,
-                    &open.box_pub,
-                    now,
-                )
-                .await?;
-                spend_kit(conn, &pool.id).await?;
-            }
-        }
-        Payload::Remove { device_id } => {
-            sqlx::query(
-                "INSERT INTO removals (pool_id, device_id, entry) VALUES ($1, $2, $3)
-                 ON CONFLICT (pool_id, device_id) DO NOTHING",
-            )
-            .bind(&pool.id)
-            .bind(&device_id)
-            .bind(raw)
-            .execute(&mut *conn)
-            .await?;
-            sqlx::query(
-                "UPDATE devices SET status = 'removed', removed_on = $1
-                 WHERE pool_id = $2 AND id = $3",
-            )
-            .bind(crate::day(now))
-            .bind(&pool.id)
-            .bind(&device_id)
-            .execute(&mut *conn)
-            .await?;
-            sqlx::query("DELETE FROM sessions WHERE pool_id = $1 AND device_id = $2")
-                .bind(&pool.id)
-                .bind(&device_id)
-                .execute(&mut *conn)
-                .await?;
-        }
-        Payload::Rekey {
-            sign_pub, box_pub, ..
-        } => {
-            remember_keys(conn, &pool.id, &sign_pub, &box_pub).await?;
-            sqlx::query(
-                "UPDATE devices SET sign_pub = $1, box_pub = $2 WHERE pool_id = $3 AND id = $4",
-            )
-            .bind(sign_pub)
-            .bind(box_pub)
-            .bind(&pool.id)
-            .bind(&entry.actor)
-            .execute(&mut *conn)
-            .await?;
-        }
-        Payload::Kit {
-            sign_pub,
-            box_pub,
-            kit_id,
-            kit_package,
-            ..
-        } => {
-            crate::routes::kits::replace(conn, &pool.id, &crate::wire::b64u(&kit_id), &kit_package)
-                .await?;
-            remember_keys(conn, &pool.id, &sign_pub, &box_pub).await?;
-            sqlx::query(
-                "UPDATE pools SET recovery_sign_pub = $1, recovery_box_pub = $2, kit_seq = $3,
-                 kit_spent = 0 WHERE id = $4",
-            )
-            .bind(&sign_pub)
-            .bind(&box_pub)
-            .bind(seq)
-            .bind(&pool.id)
-            .execute(&mut *conn)
-            .await?;
-            // A recovery the old kit left open is void: its start was signed by
-            // that kit, and no complete under the new kit may admit it.
-            sqlx::query("DELETE FROM recovering WHERE pool_id = $1")
-                .bind(&pool.id)
-                .execute(&mut *conn)
-                .await?;
-            // The old kit's sessions end with it: its words no longer recover.
-            sqlx::query(
-                "UPDATE devices SET sign_pub = $1, box_pub = $2 WHERE pool_id = $3 AND id = $4",
-            )
-            .bind(sign_pub)
-            .bind(box_pub)
-            .bind(&pool.id)
-            .bind(KIT_DEVICE)
-            .execute(&mut *conn)
-            .await?;
-            sqlx::query("DELETE FROM sessions WHERE pool_id = $1 AND device_id = $2")
-                .bind(&pool.id)
-                .bind(KIT_DEVICE)
-                .execute(&mut *conn)
-                .await?;
-        }
-    }
-    Ok(())
-}
-
-/// The authority each kind needs. Every active member holds the same: any
-/// member may add a member, replace the kit, remove a device (itself included),
-/// rekey its own keys or cancel a recovery. `entry_key` already refused an actor
-/// that is not a member. Recovery entries came from the kit already.
-async fn authorized(
-    conn: &mut AnyConnection,
-    pool: &PoolRow,
-    payload: &Payload,
-) -> Result<bool, ApiError> {
-    Ok(match payload {
-        Payload::Add { .. } | Payload::Rekey { .. } | Payload::Kit { .. } => true,
-        Payload::RecoverStart { .. } | Payload::RecoverComplete { .. } => true,
-        Payload::RecoverCancel { .. } => true,
-        Payload::Remove { device_id } => removable(conn, &pool.id, device_id).await?,
-    })
-}
-
-/// The devices a pool holds or has invited, its kit's row included. A removed
-/// device no longer counts against the cap.
-async fn live_devices(conn: &mut AnyConnection, pool_id: &str) -> Result<i64, ApiError> {
-    Ok(sqlx::query_scalar(
-        "SELECT COUNT(*) FROM devices WHERE pool_id = $1 AND status <> 'removed'",
-    )
-    .bind(pool_id)
-    .fetch_one(conn)
-    .await?)
-}
-
-async fn device_live(
-    conn: &mut AnyConnection,
-    pool_id: &str,
-    device_id: &str,
-) -> Result<bool, ApiError> {
-    Ok(device_key(conn, pool_id, device_id).await?.is_some())
-}
-
-/// Whether a member may remove `device_id`: a device still in the pool. The
-/// kit's row is no member, so no chain entry removes it.
-async fn removable(
-    conn: &mut AnyConnection,
-    pool_id: &str,
-    device_id: &str,
-) -> Result<bool, ApiError> {
-    Ok(device_id != KIT_DEVICE && device_live(conn, pool_id, device_id).await?)
-}
-
-/// Lets a device the chain admitted sign in: it is invited until its first
-/// session makes it active. Admits nothing when the device is not admissible.
-/// A removed id never comes back: its device row goes after a while, but the
-/// removal stays, and an old signed add replayed after that would otherwise let
-/// the device in again.
-async fn invite(
-    conn: &mut AnyConnection,
-    pool: &PoolRow,
-    device_id: &str,
-    sign_pub: &[u8],
-    box_pub: &[u8],
-    now: i64,
-) -> Result<(), ApiError> {
-    if !admissible(conn, &pool.id, device_id, sign_pub, box_pub).await? {
-        return Ok(());
-    }
-    sqlx::query(
-        "INSERT INTO devices
-         (pool_id, id, status, sign_pub, box_pub, platform, client, library, protocol_min,
-          protocol_max, joined_on, joined_protocol, joined_library, last_seen_on, read_seq,
-          invite_expires_at, removed_on)
-         VALUES ($1, $2, 'invited', $3, $4, '', '', '', $5, $5, $6, $5, '', $6, 0, NULL, NULL)",
-    )
-    .bind(&pool.id)
-    .bind(device_id)
-    .bind(sign_pub)
-    .bind(box_pub)
-    .bind(pool.protocol)
-    .bind(crate::day(now))
-    .execute(&mut *conn)
-    .await?;
-    remember_keys(conn, &pool.id, sign_pub, box_pub).await?;
-    Ok(())
-}
-
-/// Whether the pool may admit a device under these keys: its id is new to the
-/// pool, and neither key is one a device of the pool has held. Past keys count,
-/// so an old key cannot be claimed again by a new device.
-async fn admissible(
-    conn: &mut AnyConnection,
-    pool_id: &str,
-    device_id: &str,
-    sign_pub: &[u8],
-    box_pub: &[u8],
-) -> Result<bool, ApiError> {
-    if known_device(conn, pool_id, device_id).await? {
-        return Ok(false);
-    }
-    let taken: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM pool_keys WHERE pool_id = $1 AND (public_key = $2 OR public_key = $3) LIMIT 1",
-    )
-    .bind(pool_id)
-    .bind(sign_pub)
-    .bind(box_pub)
-    .fetch_optional(conn)
-    .await?;
-    Ok(taken.is_none())
-}
-
-/// Whether the pool has seen this device id, its row or the removal that
-/// outlives the row.
-async fn known_device(
-    conn: &mut AnyConnection,
-    pool_id: &str,
-    device_id: &str,
-) -> Result<bool, ApiError> {
-    let known: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM devices WHERE pool_id = $1 AND id = $2
-         UNION ALL SELECT 1 FROM removals WHERE pool_id = $1 AND device_id = $2 LIMIT 1",
-    )
-    .bind(pool_id)
-    .bind(device_id)
-    .fetch_optional(conn)
-    .await?;
-    Ok(known.is_some())
-}
-
-/// Records the keys a device of the pool holds, so no later device may take them.
-async fn remember_keys(
-    conn: &mut AnyConnection,
-    pool_id: &str,
-    sign_pub: &[u8],
-    box_pub: &[u8],
-) -> Result<(), ApiError> {
-    for key in [sign_pub, box_pub] {
-        sqlx::query(
-            "INSERT INTO pool_keys (pool_id, public_key) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        )
-        .bind(pool_id)
-        .bind(key)
-        .execute(&mut *conn)
-        .await?;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_segment_checked_under_the_key_the_device_still_holds_is_not_verified_again() {
-        let stood = still_signed(b"key", b"key", |_| panic!("verified under the same key"));
-        assert!(stood.is_ok());
-    }
-
-    #[test]
-    fn a_segment_of_a_rekeyed_device_must_carry_the_new_key() {
-        let refused = still_signed(b"old", b"new", |_| false).unwrap_err();
-        assert_eq!(refused.code, "invalid_request");
-        assert!(
-            refused.message.contains("not signed by its device"),
-            "{}",
-            refused.message
-        );
-        assert!(still_signed(b"old", b"new", |_| true).is_ok());
-    }
 }

@@ -1105,7 +1105,7 @@ ledger, and the sync server never sees who bought what. Checked before the chall
 
 | Status | Code | Meaning |
 | --- | --- | --- |
-| 400 | `invalid_request` | A field is missing, malformed or out of range, or a file path is not under a known root. `field` names it. |
+| 400 | `invalid_request` | A field is missing, malformed or out of range, or a file path is not under a known root. `field` names it. A recovery file whose bytes do not hash to its name is refused too. |
 | 400 | `chain_invalid` | A chain entry does not parse, is of another type than its route takes, or its payload does not describe the request. |
 | 401 | `token_invalid` | Unknown or expired session token. Sign a new challenge. Also a delete or hello with an offer token that is not the owner's, or one that is not 64 bytes of base64url. |
 | 401 | `challenge_invalid` | Unknown, used or expired challenge. |
@@ -1128,6 +1128,7 @@ ledger, and the sync server never sees who bought what. Checked before the chall
 | 410 | `offer_gone` | The offer is unknown, expired or ended. A write of a later offer file answers it when no hello is live. |
 | 413 | `body_too_large` | A JSON body is over 1 MiB. |
 | 413 | `file_too_large` | A pool file is over 8 MiB, or an offer file is over its size. |
+| 413 | `listing_too_large` | A folder lists more than 16384 names, one level down. A listing names at most that many. |
 | 426 | `protocol_unsupported` | The device's protocol range does not include the protocol the request needs. Update the app. |
 | 426 | `protocol_retired` | The pool's protocol passed its sunset: the file write is refused. Upgrade the pool. |
 | 429 | `rate_limited` | Retry after `Retry-After` seconds. |
@@ -1354,12 +1355,17 @@ These routes answer `404 not_found` unless peers are on: the rendezvous and rela
   deleting a pool removes every feed. The kit's device deletes only under `clock/`.
 - Each file costs at least 1 KiB of the pool's byte quota, so empty files cannot fill the store.
 - The chain entries inside an accepted segment are applied as in Enforcement. Device ids in their
-  payloads must be 22 characters of canonical `b64u`, or the entry changes nothing.
+  payloads must be 22 characters of canonical `b64u`, and must differ from every id the pool has
+  held in more than case, or the entry changes nothing.
 - A recovery writes two kit-signed entries as files: `recover/<hash>.start` and
-  `recover/<hash>.complete`. The server applies both when they are written. A member's countersign
-  of a start is `recover/<startHash>.attest.<deviceId>.<sigHash>`, a plain file to the server.
-- Other files take any member's write, subject only to the path rules, the write-once rule and the
-  quota.
+  `recover/<hash>.complete`, where `<hash>` is the SHA-512 of the entry, base64url. The server applies
+  both when they are written, and refuses a file whose bytes do not hash to its name. A member's
+  countersign of a start is `recover/<startHash>.attest.<deviceId>.<sigHash>`, written by that member,
+  where `<sigHash>` is the SHA-512 of the signature. Any other name under `recover/` is refused, and
+  so is a path below `recover/` deeper than one name.
+- Files under `wraps/`, `blobs/`, `clock/` and `offers/` take any member's write, subject only to the
+  path rules, the write-once rule and the quota. Their names carry no writer. A name another member
+  wrote first answers `409` until a member deletes that file, and any member may delete it.
 
 `offerId` and `deviceId` are exactly 22 characters of canonical `b64u` (16 bytes). `poolId` is
 exactly 16 Crockford symbols in canonical uppercase. Anything else is `400 invalid_request`.

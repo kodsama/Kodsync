@@ -34,19 +34,28 @@ async fn every_admin_route_is_404_without_a_configured_token() {
     }
 }
 
-/// With `KODSYNC_ADMIN_ADDR` set, the public router does not serve the admin
-/// routes, so a direct connection to the public port cannot reach them. The
-/// admin router serves them.
+/// The public router serves no admin route, with a token configured or not, so
+/// a direct connection to the public port cannot reach the dashboard or its API.
+/// The admin listener serves them.
 #[tokio::test]
-async fn an_admin_address_keeps_the_admin_routes_off_the_public_listener() {
-    let h = Harness::with_config(|c| {
-        c.admin_token_hash = Some(Sha512::digest(ADMIN_TOKEN.as_bytes()).into());
-        c.admin_addr = Some("127.0.0.1:8082".into());
-    })
-    .await;
+async fn the_public_router_serves_no_admin_route() {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+    let h = admin_harness().await;
+    for uri in ["/admin", "/admin/app.js", "/admin/v1/stats"] {
+        let request = Request::builder()
+            .uri(uri)
+            .header("host", "sync.example.com")
+            .header("authorization", format!("Bearer {ADMIN_TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let reply = h.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(reply.status(), 404, "{uri}");
+    }
     h.get("/admin/v1/stats", Some(ADMIN_TOKEN))
         .await
-        .expect_error(404, "not_found");
+        .expect(200);
     let bound = kodsync::routes::serve_admin(h.state.clone(), "127.0.0.1:0")
         .await
         .unwrap();

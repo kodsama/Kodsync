@@ -154,3 +154,31 @@ async fn deleting_an_offer_that_never_existed_is_not_an_error() {
         .await
         .expect(204);
 }
+
+/// A hello's owner token is read the way every bearer is read: a token of the
+/// wrong shape is `401 token_invalid`, and surrounding spaces are not part of it.
+#[tokio::test]
+async fn a_hello_owner_token_is_read_as_every_bearer_is_read() {
+    let h = Harness::new().await;
+    let offer = offer_id();
+    let uri = format!("/v1/offers/{offer}/hello");
+    h.send_bytes(
+        axum::http::Method::PUT,
+        &uri,
+        Some("short"),
+        &[],
+        b"hello".to_vec(),
+    )
+    .await
+    .expect_error(401, "token_invalid");
+    let padded = format!(" {} ", owner_token(&offer));
+    h.send_bytes(
+        axum::http::Method::PUT,
+        &uri,
+        Some(&padded),
+        &[],
+        b"hello".to_vec(),
+    )
+    .await
+    .expect(201);
+}

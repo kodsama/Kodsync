@@ -2,6 +2,8 @@
 //! Kodsync server. Zero-knowledge: it stores public keys, sealed bytes and
 //! the counters it needs to order and limit them. Spec: `docs/protocol.md`.
 
+#![forbid(unsafe_code)]
+
 pub mod auth;
 pub mod chain;
 pub mod cms;
@@ -14,6 +16,7 @@ pub mod feed;
 pub mod intake;
 pub mod json;
 pub mod maintenance;
+pub mod probe;
 pub mod protocol;
 pub mod ratelimit;
 mod reader;

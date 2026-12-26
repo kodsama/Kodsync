@@ -20,4 +20,7 @@ ENV KODSYNC_ADDR=0.0.0.0:8080 \
 EXPOSE 8080
 VOLUME ["/data"]
 USER nonroot:nonroot
+# The binary asks its own /healthz: the image has no shell and no curl.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["/usr/local/bin/kodsync", "healthcheck"]
 ENTRYPOINT ["/usr/local/bin/kodsync"]

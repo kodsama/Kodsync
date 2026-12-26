@@ -127,6 +127,14 @@ impl Gauge {
         cached.count += 1;
         Ok(())
     }
+
+    /// Gives back the slot an admission took, for a write that did not happen.
+    /// The next count is the table's own, so a give-back that lands after a
+    /// refresh costs at most one slot until then.
+    pub async fn release(&self) {
+        let mut cached = self.cached.lock().await;
+        cached.count = (cached.count - 1).max(0);
+    }
 }
 
 /// Refuses with `server_busy` once `source` holds `cap` live rows. `sql` counts
@@ -321,6 +329,21 @@ mod tests {
 
     /// A loaded test machine can take seconds to open a connection; a request
     /// on the real server still waits only `ACQUIRE_WAIT`.
+    #[tokio::test]
+    async fn a_refused_write_gives_its_admission_back() {
+        let db = crate::db::open("sqlite::memory:", crate::db::ACQUIRE_WAIT)
+            .await
+            .unwrap();
+        let gauge = Gauge::new("SELECT 0", false);
+        gauge.admit(&db, 1).await.expect("the first slot");
+        assert!(gauge.admit(&db, 1).await.is_err(), "the cap is full");
+        gauge.release().await;
+        gauge
+            .admit(&db, 1)
+            .await
+            .expect("the slot a refused write held is free again");
+    }
+
     #[tokio::test]
     async fn only_a_test_server_waits_long_for_a_connection() {
         let dir = tempfile::TempDir::new().unwrap();

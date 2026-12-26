@@ -544,3 +544,19 @@ async fn a_hello_refused_by_its_address_share_takes_no_offer_slot() {
         .expect_error(503, "server_busy");
     hello(&h, &from(OTHER)).await.expect(201);
 }
+
+/// A pool creation refused after its slot is taken gives the slot back, so the
+/// next valid creation is not refused for the cap.
+#[tokio::test]
+async fn a_refused_pool_creation_gives_its_slot_back() {
+    let h = Harness::with_config(|c| c.max_pools = 1).await;
+    let pool = pool_id();
+    let mut body = h
+        .create_body(&pool, "notes", &Dev::new(), &signing_key())
+        .await;
+    body["chain"] = json!("!!!");
+    h.post("/v1/feed-pools", None, body)
+        .await
+        .expect_error(400, "invalid_request");
+    h.create_pool("notes").await;
+}

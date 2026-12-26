@@ -119,7 +119,7 @@ pub fn decode_signature(field: &str, text: &str) -> Result<Vec<u8>, ApiError> {
     Ok(bytes)
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceIn {
     pub id: String,

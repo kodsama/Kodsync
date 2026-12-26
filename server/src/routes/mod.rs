@@ -6,6 +6,7 @@ pub mod admin;
 pub mod files;
 pub mod kits;
 pub mod mailbox;
+pub mod membership;
 pub mod pools;
 pub mod relay;
 pub mod rendezvous;
@@ -29,14 +30,12 @@ use crate::state::AppState;
 /// A request that runs longer than this is answered 408 and dropped.
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The public API. The admin routes are served here only when no separate
-/// admin address is configured; see `admin_router`.
+/// The public API. The admin routes are never on it: they are served by
+/// `admin_router`, on the address `KODSYNC_ADMIN_ADDR` names. Without that
+/// address the admin routes do not run, so the public port cannot reach them.
 pub fn router(state: AppState) -> Router {
     let docs = state.config.api_docs;
-    let mut api = api_routes(state.config.peers);
-    if state.config.admin_addr.is_none() {
-        api = api.merge(admin_routes());
-    }
+    let api = api_routes(state.config.peers);
     let app = if docs {
         api.merge(crate::docs::router())
     } else {

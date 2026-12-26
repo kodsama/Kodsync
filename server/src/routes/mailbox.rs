@@ -9,13 +9,13 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-use crate::auth::{OfferOwner, digests_equal, sha512};
+use crate::auth::{OfferOwner, digests_equal, owner_digest};
 use crate::db::{Scope, begin_write};
 use crate::error::ApiError;
 use crate::protocol::{HELLO_MAX_BYTES, INVITE_TTL_SECS, REVEAL_MAX_BYTES, WELCOME_MAX_BYTES};
 use crate::ratelimit::{Admit, ClientIp, OfferGet, OfferPut};
 use crate::state::{AppState, check_share};
-use crate::wire::{check_id22, decode_exact};
+use crate::wire::check_id22;
 
 /// Live offers one source may hold. See `CHALLENGES_HELD`.
 const OFFERS_HELD: &str =
@@ -58,12 +58,7 @@ pub async fn put(
     // before the write transaction takes one, since a transaction holding a
     // connection while another waits for one can exhaust the pool under a burst.
     let owner = if name == "hello" {
-        let token = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or_else(ApiError::token_invalid)?;
-        Some(sha512(&decode_exact::<64>("Authorization", token)?))
+        Some(owner_digest(&headers)?)
     } else {
         None
     };
@@ -80,20 +75,36 @@ pub async fn put(
             state.config.max_offers_per_address,
         )
         .await?;
+        // Nothing a client sends fails after this point, only a database fault
+        // does, so the slot is not given back as a presence's is.
         state
             .gauges
             .offers
             .admit(&state.db, state.config.max_offers)
             .await?;
     }
-    let mut tx = begin_write(&state, Scope::Server).await?;
-    let hello = live_hello(&mut *tx, &offer_id, now).await?;
+    store_file(&state, &offer_id, &name, &data, owner, &source, now).await
+}
+
+/// Writes one offer file in a write transaction. `owner` is the digest of a
+/// hello's owner token, and `None` for the other files, which need a live hello.
+async fn store_file(
+    state: &AppState,
+    offer_id: &str,
+    name: &str,
+    data: &[u8],
+    owner: Option<[u8; 64]>,
+    source: &str,
+    now: i64,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = begin_write(state, Scope::Server).await?;
+    let hello = live_hello(&mut *tx, offer_id, now).await?;
     let (expires_at, owner_hash) = if let Some(owner) = owner {
         // An expired offer under this id is gone; its files go with it. A live
         // hello, one a concurrent request wrote, is kept: the insert below then
         // answers 409.
         sqlx::query("DELETE FROM offer_files WHERE offer_id = $1 AND expires_at <= $2")
-            .bind(&offer_id)
+            .bind(offer_id)
             .bind(now)
             .execute(&mut *tx)
             .await?;
@@ -105,11 +116,11 @@ pub async fn put(
         "INSERT INTO offer_files (offer_id, name, data, owner_hash, source, expires_at)
          VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (offer_id, name) DO NOTHING",
     )
-    .bind(&offer_id)
-    .bind(&name)
-    .bind(data.as_ref())
+    .bind(offer_id)
+    .bind(name)
+    .bind(data)
     .bind(owner_hash)
-    .bind(&source)
+    .bind(source)
     .bind(expires_at)
     .execute(&mut *tx)
     .await?

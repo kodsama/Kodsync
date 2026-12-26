@@ -23,6 +23,9 @@ docker build -t kodsync .
 docker run --rm -p 127.0.0.1:8080:8080 -v kodsync-data:/data kodsync
 ```
 
+The image's health check runs `kodsync healthcheck`, which asks `/healthz` on `KODSYNC_ADDR`
+and exits 0 only for `200 ok`. The image has no shell or curl to ask it any other way.
+
 The image is distroless and runs as a non-root user. The database lives in the
 `/data` volume. The image serves plain HTTP with no TLS and no per-connection limits at the
 edge: run it on loopback only, as above, and put the bundled proxy (see "Deploying with TLS")
@@ -56,7 +59,7 @@ All from the environment. A bad value stops the server at start.
 | `KODSYNC_MAX_CHALLENGES_PER_ADDRESS` | `200` | Live challenges per address (IPv6: per /48, so one site's /64s share it). Past it that source's `POST /v1/challenges` answers `503 server_busy`. |
 | `KODSYNC_MAX_OFFERS_PER_ADDRESS` | `200` | Live offers per address (IPv6: per /48). Past it that source's new offer answers `503 server_busy`. |
 | `KODSYNC_MAX_DEVICES_PER_POOL` | `32` | Devices a pool holds at once: its members, the invited and the kit. Removed devices do not count. Past it the chain's adds are not admitted, so the device gets no key and cannot sign in. The default leaves room for a family or team pool with invitations pending. A recovery is not capped: each kit admits one device. |
-| `KODSYNC_ADMIN_ADDR` | unset | Listen address for the admin routes alone, for example `127.0.0.1:8082`. A non-loopback address refuses to start unless `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND=true`. Set, the public listener does not serve `/admin` at all. Unset, the admin routes share `KODSYNC_ADDR`, and answer on the public port, gated by the token (`404` without it). The compose file sets `0.0.0.0:8082` with that opt-in, and publishes no host port for it. |
+| `KODSYNC_ADMIN_ADDR` | unset | Listen address for the admin routes alone, for example `127.0.0.1:8082`. A non-loopback address refuses to start unless `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND=true`. The public listener never serves `/admin`. Unset, the admin routes do not run at all, and a token in `KODSYNC_ADMIN_TOKEN_FILE` is then ignored, with a warning in the log. The compose file sets `0.0.0.0:8082` with that opt-in, and publishes no host port for it. |
 | `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND` | `false` | `true` lets `KODSYNC_ADMIN_ADDR` name a non-loopback address. The admin routes take their token over plain http, so without this the server refuses to start with such an address. Set it only when a proxy on another host reaches the admin port, and keep that network private. |
 | `KODSYNC_MAX_BODY_BYTES` | `268435456` | Request body bytes held at once, across all requests (256 MiB). A request past it answers `503 server_busy`. Keep it, with the pool and database memory, under the container limit. |
 | `KODSYNC_MAX_BODY_BYTES_PER_ADDRESS` | `8388608` | Request body bytes held at once per site (IPv6: per /48), 8 MiB by default. A body holds budget only for the bytes it has sent. Past it that source's new request answers `503 server_busy`. |
@@ -187,7 +190,9 @@ What each process keeps for itself, and what to set the same everywhere:
 - `KODSYNC_MAX_CHALLENGES`, `KODSYNC_MAX_OFFERS`, `KODSYNC_MAX_CHALLENGES_PER_ADDRESS`,
   `KODSYNC_MAX_OFFERS_PER_ADDRESS` and `KODSYNC_MAX_POOLS` count the
   rows of the database, read at most once a second per process, so a cap can be
-  overshot by about one request per process in that second.
+  overshot by about one request per process in that second. Each process keeps its own
+  count, on Postgres too. A request that takes a slot and then fails gives it back in
+  the process that took it; the other processes keep the slot until their next count.
 - `KODSYNC_ENTITLEMENT_KEYS`, `KODSYNC_PUBLIC_ORIGIN`, `KODSYNC_OPEN_POOL_CREATION`, `KODSYNC_TRUST_PROXY`, `KODSYNC_POOL_BYTES`
   must match on every process, or the processes disagree about who may create
   pools and how full a pool may get.
@@ -352,6 +357,12 @@ and starting it. With Postgres, use `pg_dump --format=custom` and restore with
 `pg_restore` into an empty database, with every process stopped. The file holds only public keys and sealed bytes, but session
 token hashes and offers are in it too, so keep backups private.
 
+## Folder listings
+
+A folder listing names at most 16384 entries, one level down. A folder past that answers
+`413 listing_too_large`, so a listing's size does not grow with the pool. Clients list one
+device's feed, which grows by one name a segment, far below the cap.
+
 ## Admin dashboard
 
 The public proxy route hides the dashboard and its API: `/admin` and `/admin/*` return `404`
@@ -365,8 +376,10 @@ ssh -N -L 8081:127.0.0.1:8081 you.example.com   # on your machine, keep it open
 ```
 
 The admin routes listen on `KODSYNC_ADMIN_ADDR` (`8082` in the compose file), which only the
-proxy reaches. The public port serves no admin route once it is set, so a client that reaches
-port 8080 directly gets `404`. The loopback listener serves `/admin`, the health route
+proxy reaches. The public port never serves an admin route, so a client that reaches
+port 8080 directly gets `404`, and without `KODSYNC_ADMIN_ADDR` no admin route runs at all.
+The shell (`/admin` and `/admin/app.js`) is served on that listener without a token: it holds
+no data, and the JSON API under `/admin/v1/` needs the token. The loopback listener serves `/admin`, the health route
 `/healthz` and nginx's counters at `/nginx_status`, and answers `404` for everything else,
 the sync API included. It is plain HTTP, and SSH encrypts the tunnel. Any local user on the
 host can reach this listener, so on a shared host keep the admin token long. The admin routes

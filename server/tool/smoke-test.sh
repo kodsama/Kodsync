@@ -40,6 +40,10 @@ grep -q '^ok' <<<"$tls_out" || fail "/healthz through the public listener did no
 sync=$("${compose[@]}" ps --quiet sync)
 [[ -n "$sync" ]] || fail "the sync service is not running"
 
+# The container's own health check, which `compose up --wait` waits for, reports healthy.
+health_status=$(docker inspect --format '{{.State.Health.Status}}' "$sync")
+[[ "$health_status" == healthy ]] || fail "the sync container reports $health_status, not healthy"
+
 # Every port of sync is exposed to the networks only. A host binding would let clients
 # reach the admin port past the proxy. Docker's own record decides this: a probe of the
 # host's ports would also hit whatever else listens there.

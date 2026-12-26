@@ -48,6 +48,13 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # The binary asks its own /healthz (`kodsync healthcheck`); the image has no shell or curl.
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/kodsync", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     # Front carries the proxy's traffic to sync; data carries the database. Sync joins
     # neither the edge network nor any route out.
     networks:

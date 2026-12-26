@@ -42,17 +42,45 @@ pub async fn post(
     let presence = decode_sealed("presence", &body.presence, RENDEZVOUS_MAX_BYTES)?;
     let source = state.site_of(&ip);
     check_share(&state.db, PRESENCES_HELD, &source, RENDEZVOUS_PER_ADDRESS).await?;
+    // The slot is given back when the presence is not stored, so a topic that is
+    // full or a failed write holds no slot of the table.
     state
         .gauges
         .presences
         .admit(&state.db, RENDEZVOUS_MAX_LIVE)
         .await?;
+    let expires_at = match store_presence(&state, &topic, &presence, &source).await {
+        Ok(expires_at) => expires_at,
+        Err(error) => {
+            state.gauges.presences.release().await;
+            return Err(error);
+        }
+    };
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "expiresAt": expires_at,
+            "observed": observed.map(|ip| ip.to_string()),
+            "observedPort": observed_port,
+        })),
+    ))
+}
+
+/// Stores a presence on its topic, unless the topic holds its share already.
+/// Returns the time the presence expires.
+async fn store_presence(
+    state: &AppState,
+    topic: &str,
+    presence: &[u8],
+    source: &str,
+) -> Result<i64, ApiError> {
     let now = crate::now();
     let expires_at = now + RENDEZVOUS_TTL_SECS;
     // The topic lock makes the per-topic count exact across processes.
-    let mut tx = begin_write(&state, Scope::Topic(&topic)).await?;
+    let mut tx = begin_write(state, Scope::Topic(topic)).await?;
     let held: i64 = sqlx::query_scalar(PRESENCES_ON_TOPIC)
-        .bind(&topic)
+        .bind(topic)
         .bind(now)
         .fetch_one(&mut *tx)
         .await?;
@@ -64,22 +92,14 @@ pub async fn post(
          VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(b64u(&crate::random_bytes::<16>()))
-    .bind(&topic)
-    .bind(&presence)
-    .bind(&source)
+    .bind(topic)
+    .bind(presence)
+    .bind(source)
     .bind(expires_at)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "expiresAt": expires_at,
-            "observed": observed.map(|ip| ip.to_string()),
-            "observedPort": observed_port,
-        })),
-    ))
+    Ok(expires_at)
 }
 
 pub async fn list(

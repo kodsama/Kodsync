@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+
 //! A failed accept, such as a process with no descriptor left, pauses the
 //! listener and does not end it. Connections made once accept works again are
 //! served.
+//!
+//! The descriptor limit is read and set through libc: std has no wrapper for it.
+#![allow(unsafe_code)]
 #![cfg(unix)]
 
 use std::time::Duration;

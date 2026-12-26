@@ -60,6 +60,8 @@ pub const KIT_ACTOR: &str = "recovery";
 /// the entry's fields after the label, app and pool, which the signature covers.
 pub struct Entry {
     pub seq: u64,
+    /// The hash of the entry before this one; zero for the genesis.
+    pub prev: Vec<u8>,
     pub kind: Kind,
     pub actor: String,
     pub payload: Vec<u8>,
@@ -106,6 +108,7 @@ impl Entry {
         }
         Ok(Self {
             seq,
+            prev: prev.to_vec(),
             kind,
             actor,
             payload,
@@ -123,6 +126,34 @@ pub fn signed_message(app: &str, pool_id: &str, body: &[u8]) -> Result<Vec<u8>, 
     push_lp(&mut m, app.as_bytes())?;
     push_lp(&mut m, pool_id.as_bytes())?;
     m.extend_from_slice(body);
+    Ok(m)
+}
+
+const REKEY_LABEL: &[u8] = b"kodsync/2/chain-rekey\n";
+
+/// What a rekey's new key signs: the rekey's place in the chain, its actor and
+/// the keys it moves to. The new key signs it, so an old key alone cannot move a
+/// device to a key the device does not hold. Layout: `docs/protocol.md`,
+/// "Membership chain".
+#[allow(clippy::too_many_arguments)]
+pub fn rekey_message(
+    app: &str,
+    pool_id: &str,
+    seq: u64,
+    prev: &[u8],
+    actor: &str,
+    sign_pub: &[u8],
+    box_pub: &[u8],
+    from_seq: u64,
+) -> Result<Vec<u8>, ApiError> {
+    let mut m = REKEY_LABEL.to_vec();
+    push_lp(&mut m, app.as_bytes())?;
+    push_lp(&mut m, pool_id.as_bytes())?;
+    m.extend_from_slice(&seq.to_be_bytes());
+    m.extend_from_slice(prev);
+    push_lp(&mut m, actor.as_bytes())?;
+    push_lp(&mut m, &[sign_pub, box_pub].concat())?;
+    m.extend_from_slice(&from_seq.to_be_bytes());
     Ok(m)
 }
 

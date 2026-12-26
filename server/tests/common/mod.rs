@@ -338,6 +338,9 @@ pub fn manual_clock(start: u64) -> (Clock, Arc<AtomicU64>) {
 
 pub struct Harness {
     pub app: Router,
+    /// The admin listener's router. `send` routes every `/admin` path here, since
+    /// the public router serves no admin route.
+    pub admin: Router,
     pub state: AppState,
     _db: Arc<TestDatabase>,
     next_ip: AtomicU32,
@@ -389,10 +392,20 @@ impl Harness {
         let state = AppState::open_with_clock(config, clock).await.unwrap();
         Self {
             app: routes::router(state.clone()),
+            admin: routes::admin_router(state.clone()),
             state,
             _db: db,
             next_ip: AtomicU32::new(1),
             pools_app: Default::default(),
+        }
+    }
+
+    /// The router that answers `uri`: the admin listener's for an admin path.
+    fn router_for(&self, uri: &str) -> &Router {
+        if uri.starts_with("/admin") {
+            &self.admin
+        } else {
+            &self.app
         }
     }
 
@@ -429,7 +442,7 @@ impl Harness {
             None => builder.body(Body::empty()),
         }
         .unwrap();
-        let response = self.app.clone().oneshot(request).await.unwrap();
+        let response = self.router_for(uri).clone().oneshot(request).await.unwrap();
         let (parts, body) = response.into_parts();
         let bytes = body.collect().await.unwrap().to_bytes();
         let body = serde_json::from_slice(&bytes)
@@ -465,7 +478,7 @@ impl Harness {
             .header("content-type", "application/octet-stream")
             .body(Body::from(body))
             .unwrap();
-        let response = self.app.clone().oneshot(request).await.unwrap();
+        let response = self.router_for(uri).clone().oneshot(request).await.unwrap();
         let (parts, body) = response.into_parts();
         let bytes = body.collect().await.unwrap().to_bytes();
         let body = serde_json::from_slice(&bytes)
@@ -575,10 +588,15 @@ pub fn remove_payload(device_id: &str) -> Vec<u8> {
 
 /// The payload of a rekey: the new keys, a zero from-seq and an empty new
 /// signature. The server reads the keys and never checks the signature.
-pub fn rekey_payload(sign_pub: &[u8], box_pub: &[u8]) -> Vec<u8> {
+pub fn rekey_payload(
+    sign_pub: &[u8],
+    box_pub: &[u8],
+    from_seq: u64,
+    new_signature: &[u8],
+) -> Vec<u8> {
     let mut out = fields(&[sign_pub, box_pub]);
-    out.extend_from_slice(&0u64.to_be_bytes());
-    push_lp(&mut out, &[]).unwrap();
+    out.extend_from_slice(&from_seq.to_be_bytes());
+    push_lp(&mut out, new_signature).unwrap();
     out
 }
 
@@ -756,7 +774,12 @@ impl Harness {
     }
 
     /// Writes a kit-signed recovery file: `name` is `start` or `complete`.
-    pub async fn write_recovery(&self, pool: &Pool, name: &str, entry: Vec<u8>) -> Reply {
+    /// Writes a recovery file as the kit. The server names a start or complete
+    /// by the SHA-512 of its entry, so the name is made here; `label` gives only
+    /// the kind, `.start` or `.complete`.
+    pub async fn write_recovery(&self, pool: &Pool, label: &str, entry: Vec<u8>) -> Reply {
+        let kind = &label[label.rfind('.').expect("a label names the kind")..];
+        let name = format!("{}{kind}", b64u(&kodsync::auth::sha512(&entry)));
         let token = self.kit_session(pool).await;
         self.put_file(&pool.id, &token, &format!("recover/{name}"), entry)
             .await

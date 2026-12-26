@@ -122,7 +122,7 @@ pub async fn create_feed_pool(
         ));
     }
     let protocol = body.protocol as u16;
-    let device = body.device.validate("device")?;
+    let device = body.device.clone().validate("device")?;
     if !(device.protocol_min..=device.protocol_max).contains(&protocol) {
         return Err(ApiError::invalid(
             "device.protocolMin",
@@ -138,13 +138,33 @@ pub async fn create_feed_pool(
         state.config.public_origin.as_deref().unwrap_or_default(),
         now,
     )?;
-    if state.config.max_pools > 0 {
+    // The slot is taken for the pool this request makes. A refusal after that
+    // gives it back, so a request that writes nothing holds no slot of the cap.
+    let counted = state.config.max_pools > 0;
+    if counted {
         state
             .gauges
             .pools
             .admit(&state.db, state.config.max_pools)
             .await?;
     }
+    let made = register_feed_pool(&state, &headers, &body, device, protocol, now).await;
+    if counted && made.is_err() {
+        state.gauges.pools.release().await;
+    }
+    made
+}
+
+/// The write of a feed pool once its slot is taken: the genesis, the kit, the
+/// entries and the registering device's signature, in one transaction.
+async fn register_feed_pool(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &FeedPoolBody,
+    device: crate::wire::Device,
+    protocol: u16,
+    now: i64,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     ensure_pool_free(&mut *state.db.acquire().await?, &body.pool_id).await?;
     let raw = crate::wire::decode_b64u("chain", &body.chain)?;
     let (_, genesis) = chain::genesis(&body.app, &body.pool_id, &raw)?;
@@ -169,7 +189,7 @@ pub async fn create_feed_pool(
         .iter()
         .map(|text| crate::wire::decode_b64u("entries", text))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut tx = begin_write(&state, Scope::Server).await?;
+    let mut tx = begin_write(state, Scope::Server).await?;
     ensure_pool_free(&mut tx, &body.pool_id).await?;
     sqlx::query(
         "INSERT INTO pools (id, app, protocol, recovery_sign_pub, recovery_box_pub,
@@ -203,7 +223,7 @@ pub async fn create_feed_pool(
     // chain admits becomes a member.
     let pool = fetch_pool(&mut tx, &body.pool_id).await?;
     for raw in &entries {
-        crate::routes::files::apply_entry(
+        crate::routes::membership::apply_entry(
             &mut tx,
             &pool,
             raw,
@@ -241,7 +261,7 @@ pub async fn create_feed_pool(
         &body.challenge,
         &body.pool_id,
         &device.id,
-        &sign_in_origin(state.config.public_origin.as_deref(), &headers),
+        &sign_in_origin(state.config.public_origin.as_deref(), headers),
         &device.sign_pub,
         &body.signature,
     )?;
@@ -265,6 +285,11 @@ pub struct SessionBody {
     protocol_max: i64,
 }
 
+/// The key an unknown pool or device is checked against: all zeros, which no
+/// device holds. A zero key decodes like any other, so a check against it costs
+/// what a real one does, and its verdict is always a refusal.
+const NO_DEVICE_SIGN_PUB: [u8; crate::sign::SIGN_PUB_BYTES] = [0; crate::sign::SIGN_PUB_BYTES];
+
 pub async fn create_session(
     State(state): State<AppState>,
     _gate: Admit<Sessions>,
@@ -282,9 +307,12 @@ pub async fn create_session(
     )?;
 
     let now = crate::now();
+    let origin = sign_in_origin(state.config.public_origin.as_deref(), &headers);
     // The signature is checked before the write lock, so a bad one never waits
-    // behind other writers. An unknown pool and an unknown device get the
-    // refusal of a bad signature, so sign-in does not reveal which ids exist.
+    // behind other writers. An unknown pool or device checks the signature
+    // against a key no device holds, so it costs what a known device's check
+    // costs and the refusal is the same bad signature. Sign-in does not reveal
+    // which ids exist.
     let stored: Option<(Vec<u8>, String)> = sqlx::query_as(
         "SELECT d.sign_pub, p.app FROM devices d JOIN pools p ON p.id = d.pool_id \
          WHERE d.pool_id = $1 AND d.id = $2",
@@ -294,6 +322,16 @@ pub async fn create_session(
     .fetch_optional(&state.db)
     .await?;
     let Some((sign_pub, app)) = stored else {
+        let _ = verify_signature(
+            "session",
+            "kodsync",
+            &body.challenge,
+            &body.pool_id,
+            &body.device_id,
+            &origin,
+            &NO_DEVICE_SIGN_PUB,
+            &body.signature,
+        );
         return Err(ApiError::signature_invalid());
     };
     // The signature comes first, so only the device's own key learns what became of it.
@@ -303,7 +341,7 @@ pub async fn create_session(
         &body.challenge,
         &body.pool_id,
         &body.device_id,
-        &sign_in_origin(state.config.public_origin.as_deref(), &headers),
+        &origin,
         &sign_pub,
         &body.signature,
     )?;

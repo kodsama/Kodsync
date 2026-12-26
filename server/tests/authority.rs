@@ -307,6 +307,84 @@ async fn the_creators_kit_and_removals_still_apply() {
         .expect_error(410, "device_removed");
 }
 
+/// A device id that differs from a known one only in case is the same device
+/// on a case-folding folder, so the chain does not admit it.
+#[tokio::test]
+async fn a_device_id_differing_only_in_case_is_not_admitted() {
+    let h = Harness::new().await;
+    let (pool, bob, _bob_token, _carol) = pool_with_members(&h).await;
+    let mut bytes = bob.id.clone().into_bytes();
+    let at = bytes[..21]
+        .iter()
+        .position(u8::is_ascii_alphabetic)
+        .expect("a letter before the last character");
+    bytes[at] ^= 0x20;
+    let fresh = Dev::new();
+    let twin = Dev {
+        key: fresh.key,
+        id: String::from_utf8(bytes).unwrap(),
+        box_pub: fresh.box_pub,
+    };
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[chain(
+            &pool,
+            &pool.owner,
+            3,
+            Kind::Add,
+            &device_payload(&twin),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &twin)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+/// A member's add is refused while a recovery of that device is open, as the
+/// devices refuse it.
+#[tokio::test]
+async fn an_add_is_refused_while_a_recovery_of_the_device_is_open() {
+    let h = Harness::new().await;
+    let (pool, _bob, _bob_token, _carol) = pool_with_members(&h).await;
+    let newcomer = Dev::new();
+    let start = entry(
+        &pool.app,
+        &pool.id,
+        1,
+        &[0; 64],
+        Kind::RecoverStart,
+        KIT_ACTOR,
+        &device_payload(&newcomer),
+        &pool.recovery,
+    );
+    h.write_recovery(&pool, "newcomer.start", start)
+        .await
+        .expect(201);
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[chain(
+            &pool,
+            &pool.owner,
+            3,
+            Kind::Add,
+            &device_payload(&newcomer),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &newcomer)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
 #[tokio::test]
 async fn a_member_may_remove_itself() {
     let h = Harness::new().await;

@@ -425,7 +425,19 @@ async fn a_rekey_moves_the_device_to_its_new_keys() {
     let bob = Dev::new();
     let bob_token = add_member(&h, &pool, 1, &bob).await;
     let fresh = Dev::new();
-    let payload = rekey_payload(&fresh.key.public(), &fresh.box_pub);
+    let message = kodsync::chain::rekey_message(
+        &pool.app,
+        &pool.id,
+        2,
+        &[0; 64],
+        &bob.id,
+        &fresh.key.public(),
+        &fresh.box_pub,
+        0,
+    )
+    .unwrap();
+    let signed = kodsync::cms::sign_p1(&fresh.key, &message);
+    let payload = rekey_payload(&fresh.key.public(), &fresh.box_pub, 0, &signed);
     h.write_segment(
         &pool,
         &bob_token,
@@ -461,6 +473,176 @@ async fn a_rekey_moves_the_device_to_its_new_keys() {
     h.write_segment(&pool, &rekeyed_token, &bob, 0, &[])
         .await
         .expect_error(409, "file_exists");
+}
+
+/// A rekey the device's old key signs, not the new one, is stored but changes
+/// nothing: the device keeps the key it held.
+#[tokio::test]
+async fn a_rekey_the_new_key_did_not_sign_changes_nothing() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    add_member(&h, &pool, 1, &bob).await;
+    let fresh = Dev::new();
+    let message = kodsync::chain::rekey_message(
+        &pool.app,
+        &pool.id,
+        2,
+        &[0; 64],
+        &bob.id,
+        &fresh.key.public(),
+        &fresh.box_pub,
+        0,
+    )
+    .unwrap();
+    let signed_by_old = kodsync::cms::sign_p1(&bob.key, &message);
+    let payload = rekey_payload(&fresh.key.public(), &fresh.box_pub, 0, &signed_by_old);
+    h.write_segment(
+        &pool,
+        &h.token(&pool.id, &bob).await,
+        &bob,
+        0,
+        &[(
+            SEG_CHAIN,
+            entry(
+                &pool.app,
+                &pool.id,
+                2,
+                &[0; 64],
+                Kind::Rekey,
+                &bob.id,
+                &payload,
+                &bob.key,
+            ),
+        )],
+    )
+    .await
+    .expect(201);
+    h.token(&pool.id, &bob).await;
+}
+
+/// A folder lists the names one level below it, a name once even when a file
+/// and a folder share it, and a folder past the name cap is refused.
+#[tokio::test]
+async fn a_listing_names_one_level_and_refuses_a_folder_past_the_cap() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    h.put_file(&pool.id, &pool.token, "clock/a", b"file".to_vec())
+        .await
+        .expect(201);
+    h.put_file(&pool.id, &pool.token, "clock/a/b", b"nested".to_vec())
+        .await
+        .expect(201);
+    let listed = h
+        .get(
+            &format!("/v1/pools/{}/files?dir=clock", pool.id),
+            Some(&pool.token),
+        )
+        .await;
+    listed.expect(200);
+    assert_eq!(listed.body, json!({ "names": ["a"] }));
+
+    let dev = "AAAAAAAAAAAAAAAAAAAAAA";
+    let mut tx = h.state.db.begin().await.unwrap();
+    for i in 0..=kodsync::routes::files::LIST_NAMES_MAX {
+        sqlx::query(
+            "INSERT INTO pool_files (pool_id, path, data, written_ms, charged_to)
+             VALUES ($1, $2, $3, 0, '')",
+        )
+        .bind(&pool.id)
+        .bind(format!("feeds/{dev}/{i}.seg"))
+        .bind(Vec::<u8>::new())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let uri = format!("/v1/pools/{}/files?dir=feeds/{dev}", pool.id);
+    h.get(&uri, Some(&pool.token))
+        .await
+        .expect_error(413, "listing_too_large");
+    sqlx::query("DELETE FROM pool_files WHERE pool_id = $1 AND path = $2")
+        .bind(&pool.id)
+        .bind(format!("feeds/{dev}/0.seg"))
+        .execute(&h.state.db)
+        .await
+        .unwrap();
+    let names = h.get(&uri, Some(&pool.token)).await;
+    names.expect(200);
+    assert_eq!(
+        names.body["names"].as_array().unwrap().len(),
+        kodsync::routes::files::LIST_NAMES_MAX
+    );
+}
+
+/// A recovery file is named for the chain entry or countersign it holds, so a
+/// member cannot write a name a legitimate write needs.
+#[tokio::test]
+async fn a_member_cannot_squat_a_recovery_name_it_does_not_hold() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    add_member(&h, &pool, 1, &bob).await;
+    let start = entry(
+        &pool.app,
+        &pool.id,
+        1,
+        &[0; 64],
+        Kind::RecoverStart,
+        KIT_ACTOR,
+        &device_payload(&bob),
+        &pool.recovery,
+    );
+    let name = format!("{}.start", b64u(&kodsync::auth::sha512(&start)));
+    h.put_file(
+        &pool.id,
+        &pool.token,
+        &format!("recover/{name}"),
+        b"junk".to_vec(),
+    )
+    .await
+    .expect_error(400, "invalid_request");
+    h.put_file(
+        &pool.id,
+        &pool.token,
+        "recover/nested/x.start",
+        b"junk".to_vec(),
+    )
+    .await
+    .expect_error(400, "invalid_request");
+    h.write_recovery(&pool, "squat.start", start)
+        .await
+        .expect(201);
+}
+
+/// A countersign is written by the member it names, under the name its own
+/// signature hashes to.
+#[tokio::test]
+async fn a_countersign_is_written_only_by_the_member_it_names() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    let carol = Dev::new();
+    add_member(&h, &pool, 2, &carol).await;
+    let recovery = b64u(&random::<64>());
+    let signature = b"countersign".to_vec();
+    let name = format!(
+        "recover/{recovery}.attest.{}.{}",
+        carol.id,
+        b64u(&kodsync::auth::sha512(&signature))
+    );
+    h.put_file(&pool.id, &bob_token, &name, signature.clone())
+        .await
+        .expect_error(400, "invalid_request");
+    let own = format!(
+        "recover/{recovery}.attest.{}.{}",
+        bob.id,
+        b64u(&kodsync::auth::sha512(&signature))
+    );
+    h.put_file(&pool.id, &bob_token, &own, signature)
+        .await
+        .expect(201);
 }
 
 /// The store time a timed test starts at, in milliseconds.
@@ -918,9 +1100,14 @@ async fn a_new_kit_closes_the_open_recovery_and_unspends_the_kit() {
         Kind::RecoverStart,
         &device_payload(&other),
     );
-    h.put_file(&pool.id, &token, "recover/other.start", second)
-        .await
-        .expect(201);
+    h.put_file(
+        &pool.id,
+        &token,
+        &format!("recover/{}.start", b64u(&kodsync::auth::sha512(&second))),
+        second,
+    )
+    .await
+    .expect(201);
     at(&now, START_MS + WAIT_MS);
     let finish = kit_entry(
         &pool,
@@ -929,9 +1116,14 @@ async fn a_new_kit_closes_the_open_recovery_and_unspends_the_kit() {
         Kind::RecoverComplete,
         &remove_payload(&other.id),
     );
-    h.put_file(&pool.id, &token, "recover/other.complete", finish)
-        .await
-        .expect(201);
+    h.put_file(
+        &pool.id,
+        &token,
+        &format!("recover/{}.complete", b64u(&kodsync::auth::sha512(&finish))),
+        finish,
+    )
+    .await
+    .expect(201);
     h.sign_in(&pool.id, &other).await.expect(200);
     h.sign_in(&pool.id, &lost)
         .await

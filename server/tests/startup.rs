@@ -239,6 +239,59 @@ fn a_trusted_proxy_on_a_public_address_is_warned_about() {
 }
 
 /// `KODSYNC_ADMIN_ADDR` opens a listener of its own, and the log names it.
+/// The image's health check asks the server's own `/healthz`: it exits 0 for a
+/// serving server and 1 when nothing answers on the address.
+#[test]
+fn the_healthcheck_subcommand_passes_a_serving_server_and_fails_a_silent_address() {
+    let dir = TempDir::new().expect("temp dir");
+    let running = serve(&dir, "127.0.0.1", &[]);
+    let listen = format!(
+        "127.0.0.1:{}",
+        port_in(&running.log, "sync server listening")
+    );
+    let healthy = Command::new(env!("CARGO_BIN_EXE_kodsync"))
+        .arg("healthcheck")
+        .env("KODSYNC_ADDR", &listen)
+        .output()
+        .expect("run the healthcheck");
+    assert!(
+        healthy.status.success(),
+        "a serving server: {}",
+        String::from_utf8_lossy(&healthy.stderr)
+    );
+    stop(running);
+
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("address");
+    let silent = Command::new(env!("CARGO_BIN_EXE_kodsync"))
+        .arg("healthcheck")
+        .env("KODSYNC_ADDR", closed.to_string())
+        .status()
+        .expect("run the healthcheck");
+    assert!(!silent.success(), "a silent address: {silent}");
+}
+
+/// An admin token with no admin address runs no admin routes, and the log says
+/// so, since the token is otherwise silently unused.
+#[test]
+fn an_admin_token_without_an_admin_address_is_warned_about() {
+    let dir = TempDir::new().expect("temp dir");
+    let token = dir.path().join("admin_token");
+    std::fs::write(&token, "admin-token-0123456789-abcdefghij-xyz").expect("write token");
+    let running = serve(
+        &dir,
+        "127.0.0.1",
+        &[(
+            "KODSYNC_ADMIN_TOKEN_FILE",
+            token.to_str().expect("utf-8 path"),
+        )],
+    );
+    let log = stop(running);
+    assert!(log.contains("admin routes are off"), "log: {log}");
+}
+
 #[test]
 fn an_admin_address_opens_its_own_listener() {
     let dir = TempDir::new().expect("temp dir");
