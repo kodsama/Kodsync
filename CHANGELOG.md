@@ -4,10 +4,10 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Tags `v*` start the release
 workflow, which publishes the server image, its SBOM and checksums, signed with ML-DSA-87.
 
-## Unreleased
+## 1.5.0 - 2026-12-26
 
-Fixes from a second audit of the package and a security audit of the package, the server and
-the release pipeline.
+Fixes from a second audit of the package, a security audit of the package, the server and the
+release pipeline, and fixes for the limits 1.4 documented (#38).
 
 ### Breaking
 
