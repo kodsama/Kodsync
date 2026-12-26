@@ -6,6 +6,20 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 
 ## Unreleased
 
+### Breaking
+
+- `changes(pollEvery:)` under 100 ms (`kChangesPollMin`) throws `ArgumentError`.
+- Server: the admin routes run only on `KODSYNC_ADMIN_ADDR`. Without it they do not run; the
+  public port never serves them.
+- Server: a folder listing past 16384 names is refused with `413 listing_too_large`.
+- Server: a recovery start or completion names the device it recovers, and only that device
+  attests it.
+
+### Added
+
+- `WebDavStore(trustAnchorsPem:)` for a WebDAV server under a private CA.
+- Server: `kodsync healthcheck` probes a running server. The image and the compose file use it.
+
 ### Security
 
 - Release: build provenance is signed in a job of its own that runs no build code. The image build
@@ -14,6 +28,19 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 - `SECURITY.md` sets the signing key in the `release` environment (`gh secret set --env release`),
   says a repository secret of that name must not exist, and states the triage, fix and disclosure
   steps for a report.
+- A folder path with a control character in a segment is refused.
+- `close()` is final: `serve` and offers refuse after it, and running peer sessions stop.
+  Forgetting the device stops the peer server too. `PeerServer.close` waits up to 10 s for the
+  connections it serves.
+- The offer listener holds a capped number of handshakes per source address.
+- Archived segment files are readable by their owner only.
+- A member's peer endpoint is never dialed on a loopback address.
+- Server: a bearer token that does not parse is `token_invalid` on every route. A sign-in for an
+  unknown device does the same work as for a known one. A refused pool creation or presence frees
+  its slot.
+- Server: a rekey's new signature is verified, device ids compare without case, and a device add
+  is refused while a recovery is open.
+- Server: no `unsafe` code; release builds check integer overflow.
 
 ### Changed
 
