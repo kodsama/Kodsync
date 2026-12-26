@@ -88,6 +88,35 @@ or an entry from a device that is not an active member. A member can add a devic
 a device, make a kit, relay another device's signed segment and write the shared paths. The server holds
 none of these as proof of membership.
 
+## Trust boundaries
+
+Each line below is a boundary: what crosses it, and what checks it before anything on the inner
+side acts on it.
+
+- **Platform secure storage to the package**: device keys, epoch keys and the pool record. The
+  package trusts the store's access control and refuses a pool record it cannot parse
+  (`UnreadableStateException`).
+- **App to package**: the `SyncAdapter` callbacks and the public API. The app is trusted: it runs
+  in the same process and holds the same data. The package checks sizes and arguments at the API.
+- **Package to every route** (server, shared folder, peer): the main boundary. Every segment and
+  chain entry is checked by its ML-DSA-87 signature against the chain the device has adopted, and
+  every record by AES-256-GCM, before it is applied. Reads are capped in files and bytes per sync.
+  A route can withhold, delay or refuse; it cannot forge (see [Withholding](#withholding) and
+  [Fork detection](#fork-detection)).
+- **Network to server**: every request. The server checks the session token or the signed
+  challenge, the device's status in the pool, rate limits and body sizes before it touches the
+  database. It parses chain entries only to apply removals and deletes, and checks their
+  signatures first.
+- **Proxy to server**: the client address. The server reads `X-Forwarded-For` only when
+  `KODSYNC_TRUST_PROXY` is set, and then only its rightmost entry, which the proxy writes.
+- **Operator to admin listener**: the admin token. The listener binds to loopback unless the
+  operator opts in to a public bind.
+- **Peer to peer**: mutual TLS with pinned ML-DSA-87 keys. A listener admits only an active
+  member's key, or the chain's kit key for a recovery session.
+- **Repository to release**: the release workflow. Build jobs hold no secret or write token, the
+  provenance is signed in a job that runs no build code, and the signing key is read in one step
+  of a job that needs a reviewer's approval (see [SECURITY.md](../SECURITY.md), "Release signing").
+
 ## Controls
 
 - Stored data depends on symmetric cryptography only. Records are sealed under 512-bit epoch
@@ -633,6 +662,9 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
   refused, loopback included. Peer sessions are mutual TLS: each device presents a self-signed ML-DSA-87
   certificate, and the other side pins the raw key. A dialer pins one member's key. A listener admits any
   active member's key. Kit recovery sessions present the kit key, which members pin to the chain's kit.
+  TLS 1.2 is not offered, by the package or by the proxy in `server/proxy`: it has no ML-KEM key
+  exchange, so a recorded session would rest on a scheme a quantum computer breaks. Every client is a
+  Kodsync build, which speaks TLS 1.3, so no client needs 1.2.
   The relay is a WebSocket over TLS (`wss`) that carries the peers' own end-to-end TLS, so the relay never
   holds a session key. Records and wraps do not depend on the transport. They use ML-KEM-1024 and
   AES-256-GCM end to end.
