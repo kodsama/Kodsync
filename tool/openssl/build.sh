@@ -13,6 +13,10 @@
 # Android needs ANDROID_NDK_ROOT; windows-x64 cross-builds with mingw-w64
 # (x86_64-w64-mingw32-gcc). The tarball is cached in $OPENSSL_CACHE, or else in
 # ${XDG_CACHE_HOME:-$HOME/.cache}/kodsync/openssl.
+#
+# CC, CFLAGS and LDFLAGS are honored: OpenSSL's Configure reads them, and the link
+# below uses CC on Linux and Windows and LDFLAGS on every target. Apple and Android
+# targets link with the SDK's and the NDK's own clang, which CC cannot replace.
 set -euo pipefail
 
 version="4.1.1"
@@ -57,6 +61,9 @@ fi
 tar --extract --gzip --file "$tarball" --directory "$work"
 src="$work/openssl-$version"
 
+# Split like a make variable, so `LDFLAGS="-a -b"` passes two flags.
+read -r -a ldflags <<< "${LDFLAGS:-}"
+
 # Static libraries only: they are linked into the one shared library below.
 common=(no-shared no-docs no-tests no-apps -fPIC)
 jobs="$(getconf _NPROCESSORS_ONLN)"
@@ -98,7 +105,7 @@ case "$target" in
     # the padding leaves room for a path of any length.
     xcrun --sdk "$sdk" clang -dynamiclib -arch "$arch" "${flags[@]}" \
       -install_name @rpath/libkodsync_openssl.dylib -Wl,-headerpad_max_install_names \
-      -Wl,-all_load "$src/libssl.a" "$src/libcrypto.a" -o "$lib"
+      -Wl,-all_load "$src/libssl.a" "$src/libcrypto.a" ${ldflags[@]+"${ldflags[@]}"} -o "$lib"
     ;;
   android-*)
     case "$target" in
@@ -110,20 +117,20 @@ case "$target" in
     "$(ndk_bin)/clang" --target="$triple$android_api" -shared \
       -Wl,-soname,libkodsync_openssl.so -Wl,-z,max-page-size=16384 \
       -Wl,--whole-archive "$src/libssl.a" "$src/libcrypto.a" -Wl,--no-whole-archive \
-      -o "$lib"
+      ${ldflags[@]+"${ldflags[@]}"} -o "$lib"
     ;;
   linux-*)
     lib="$out/libkodsync_openssl.so"
-    cc -shared -Wl,-soname,libkodsync_openssl.so \
+    "${CC:-cc}" -shared -Wl,-soname,libkodsync_openssl.so \
       -Wl,--whole-archive "$src/libssl.a" "$src/libcrypto.a" -Wl,--no-whole-archive \
-      -lpthread -ldl -o "$lib"
+      -lpthread -ldl ${ldflags[@]+"${ldflags[@]}"} -o "$lib"
     ;;
   windows-*)
     lib="$out/libkodsync_openssl.dll"
-    x86_64-w64-mingw32-gcc -shared -static-libgcc \
+    "${CC:-x86_64-w64-mingw32-gcc}" -shared -static-libgcc \
       -Wl,--whole-archive "$src/libssl.a" "$src/libcrypto.a" -Wl,--no-whole-archive \
       -Wl,--export-all-symbols -lws2_32 -lgdi32 -lcrypt32 -luser32 -ladvapi32 -lbcrypt \
-      -o "$lib"
+      ${ldflags[@]+"${ldflags[@]}"} -o "$lib"
     ;;
 esac
 echo "$lib"
