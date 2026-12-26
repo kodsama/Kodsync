@@ -69,6 +69,9 @@ const Duration kFullCheckEvery = Duration(hours: 24);
 
 const Duration _pollEvery = Duration(seconds: 2);
 
+/// The shortest interval [Kodsync.changes] polls at.
+const Duration kChangesPollMin = Duration(milliseconds: 100);
+
 /// A recovery kit a pool's members vouch for: its package id and sealed
 /// package, its public keys and the wrap key every recovery wrap mixes in.
 typedef _Kit = ({
@@ -333,6 +336,10 @@ class Kodsync {
   final LocalDiscovery? _localDiscovery;
   final Future<List<String>> Function()? _peerHosts;
 
+  /// Whether an endpoint another member supplied may be loopback. Only a test
+  /// that runs its peers on this machine sets [_peerHosts], so only then.
+  bool get _loopbackPeers => _peerHosts != null;
+
   /// Keys a rotation made but may not have finished installing. A crash
   /// between the server's switch and ours leaves them here; the next sign-in
   /// that the old keys fail settles which ones the server holds.
@@ -596,20 +603,35 @@ class Kodsync {
       reachRoute('the server', () => _apiFor(server).meta());
 
   /// Stops what this instance runs in the background: the peer server and its
-  /// relay listen, the offers this device listens on with their reposts, and
-  /// each [changes] stream, which ends at its next poll. Then closes the HTTP
-  /// client this instance made. A client the app passed in is left open.
+  /// relay listen, the offers this device listens on with their reposts, the
+  /// peer sessions it holds, and each [changes] stream, which ends at its next
+  /// poll. Then closes the HTTP client this instance made. A client the app
+  /// passed in is left open. A [serve] or [openOffer] after this throws.
   Future<void> close() async {
+    // First, so that a serve or an offer still starting sees it and stops.
     _closed = true;
-    await _peerServer?.close();
-    for (final id in _peerOffers.keys.toList()) {
-      await _endPeerOffer(id);
-    }
+    await _stopPeerWork();
     if (_ownsHttp) _http.close();
   }
 
-  /// Set by [close]: the background work it stops checks it.
+  /// Set by [close]: the background work it stops checks it, and [serve] and
+  /// [openOffer] refuse to start once it is set.
   bool _closed = false;
+
+  /// Ends what this device runs for peers: its offers, its peer sessions and
+  /// its peer server. With [drain], the server's sessions already running
+  /// finish first; see [PeerServer.close].
+  Future<void> _stopPeerWork({bool drain = true}) async {
+    for (final id in _peerOffers.keys.toList()) {
+      await _endPeerOffer(id);
+    }
+    for (final peer in _peerSessions.values.toList()) {
+      await peer.session.close();
+    }
+    _peerSessions.clear();
+    await _peerServer?._close(drain: drain);
+    _peerServer = null;
+  }
 
   // ---- plumbing -----------------------------------------------------------
 
@@ -825,6 +847,10 @@ class Kodsync {
   ];
 
   Future<void> _forgetNow() async {
+    // The peer work goes first: its server would otherwise keep admitting
+    // members under the old pool's adapter and advertise its membership tag.
+    // No drain: forget can run inside a session, which would wait on itself.
+    await _stopPeerWork(drain: false);
     // Dropped before the first delete: a failed delete then leaves no pool in
     // memory to write back over what the delete removed.
     _pool?.keys.dispose();
@@ -1149,7 +1175,12 @@ class Kodsync {
         final (host, port) = _splitEndpoint(endpoint);
         return await run(
           await openPeerSession(
-            await dialPeer(host, port, timeout: kPeerDirectTimeout),
+            await dialPeer(
+              host,
+              port,
+              timeout: kPeerDirectTimeout,
+              allowLoopback: _loopbackPeers,
+            ),
             initiator: true,
             expectPeer: deviceId,
           ),
@@ -1691,6 +1722,7 @@ class Kodsync {
     Uri? server,
     bool viaServer = true,
   }) => _exclusive(() async {
+    if (_closed) throw const KodsyncException('this client is closed');
     final srv = server ?? config.server;
     checkServer(srv);
     final secret = randomBytes(_random, kOfferSecretBytes);
@@ -2497,15 +2529,7 @@ class Kodsync {
   Future<void> resetDevice() async {
     // Live peer offers, sessions and the peer server belong to the old
     // identity; they stop first.
-    for (final id in _peerOffers.keys.toList()) {
-      await _endPeerOffer(id);
-    }
-    for (final peer in _peerSessions.values.toList()) {
-      await peer.session.close();
-    }
-    _peerSessions.clear();
-    await _peerServer?.close();
-    _peerServer = null;
+    await _stopPeerWork();
     // The pool goes before the device key: a reset cut short then leaves an
     // identity with no pool, never a pool that a fresh identity would load.
     // Behind any pool write in flight, which would otherwise restore the slots.
@@ -2761,10 +2785,19 @@ class Kodsync {
   /// pool ends the stream with [NotInPoolException].
   ///
   /// Cancelling the subscription stops the polling at once. [close] ends the
-  /// stream at its next poll.
+  /// stream at its next poll. A [pollEvery] under [kChangesPollMin] throws
+  /// [ArgumentError]: each poll reads the routes under the app's lane, so a
+  /// shorter one would keep the lane busy.
   Stream<PoolChange> changes({
     Duration pollEvery = const Duration(seconds: 30),
   }) {
+    if (pollEvery < kChangesPollMin) {
+      throw ArgumentError.value(
+        pollEvery,
+        'pollEvery',
+        'must be at least $kChangesPollMin',
+      );
+    }
     return _folderChanges(pollEvery);
   }
 

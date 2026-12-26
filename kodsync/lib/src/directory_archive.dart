@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'codec.dart';
 import 'crypto.dart';
+import 'directory_store.dart';
 import 'errors.dart';
 import 'feed_archive.dart';
 
@@ -57,6 +58,9 @@ class DirectoryFeedArchive implements FeedArchive {
         throw IntegrityException('device $deviceId signed two segments $seq');
       }
       final tmp = File('${f.path}.${_random.nextInt(1 << 32)}.tmp');
+      // Owner-only before the first byte, as the directory store writes its files.
+      await tmp.create(exclusive: true);
+      makeOwnerOnly(tmp.path);
       await tmp.writeAsBytes(raw, flush: true);
       await tmp.rename(f.path);
     } finally {

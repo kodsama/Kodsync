@@ -9,6 +9,26 @@ import 'package:test/test.dart';
 import 'tls/support/tls_support.dart';
 
 void main() {
+  test(
+    'a loopback endpoint is refused only when loopback is not allowed',
+    () async {
+      final listener = await listenPeer('127.0.0.1', 0);
+      addTearDown(listener.close);
+      final accepted = listener.connections.first;
+      await expectLater(
+        dialPeer('127.0.0.1', listener.port, allowLoopback: false),
+        throwsA(isA<PeerException>()),
+      );
+      await expectLater(
+        dialPeer('localhost', listener.port, allowLoopback: false),
+        throwsA(isA<PeerException>()),
+      );
+      final channel = await dialPeer('127.0.0.1', listener.port);
+      addTearDown(channel.close);
+      (await accepted).close();
+    },
+  );
+
   test('reads come out in order across chunks of any size', () async {
     final channel = StreamPeerChannel(
       input: Stream.fromIterable(<List<int>>[

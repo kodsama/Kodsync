@@ -9,7 +9,9 @@ import 'package:kodsync/src/tls/openssl.dart' show TlsFailure;
 import 'package:kodsync/src/webdav_store.dart';
 import 'package:test/test.dart';
 
+import 'support/tls_front.dart';
 import 'support/webdav_fake.dart';
+import 'tls/support/tls_support.dart';
 
 WebDavStore _store(http.Response Function(http.Request) answer) => WebDavStore(
   Uri.parse('https://dav.example.com/root'),
@@ -28,6 +30,46 @@ Matcher _failedWith(String text) => throwsA(
 );
 
 void main() {
+  group('over TLS from a private CA', () {
+    late HttpServer plain;
+    late TlsFront front;
+
+    setUpAll(() {
+      if (openSslSkip == null) loadOpenSsl();
+    });
+    setUp(() async {
+      plain = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      plain.listen((request) async {
+        request.response.statusCode = 404;
+        await request.response.close();
+      });
+      front = await TlsFront.start(plain.port);
+    });
+    tearDown(() async {
+      await front.close();
+      await plain.close(force: true);
+    });
+
+    test(
+      'the anchors the store is given are the ones it verifies with',
+      () async {
+        final store = WebDavStore(front.url, trustAnchorsPem: front.anchors);
+        addTearDown(store.close);
+        expect(await store.read('feeds/dev/0.seg'), isNull);
+      },
+      skip: openSslSkip,
+    );
+
+    test('without anchors the private CA is not trusted', () async {
+      final store = WebDavStore(front.url);
+      addTearDown(store.close);
+      await expectLater(
+        store.read('feeds/dev/0.seg'),
+        throwsA(isA<KodsyncException>()),
+      );
+    }, skip: openSslSkip);
+  });
+
   test('a write makes each missing collection once per store', () async {
     final made = <String>[];
     final store = WebDavStore(

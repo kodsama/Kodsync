@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -80,7 +81,7 @@ void main() {
     test('ends a changes stream at its next poll', () async {
       final g = await folderGroup(1);
       final drained = g.owner
-          .changes(pollEvery: const Duration(milliseconds: 1))
+          .changes(pollEvery: const Duration(milliseconds: 100))
           .drain<void>();
       await g.owner.close();
       await drained.timeout(const Duration(seconds: 10));
@@ -104,6 +105,98 @@ void main() {
       await expectLater(
         Socket.connect('127.0.0.1', port),
         throwsA(isA<SocketException>()),
+      );
+    });
+
+    test('a serve that starts as the instance closes is refused', () async {
+      final device = folderDevice(
+        'peer',
+        7,
+        httpClient: _unreachable(),
+        peerHosts: const ['127.0.0.1'],
+      );
+      await device.open();
+      await device.createPool(routes: const [PoolRoute.peers()]);
+      final starting = device.servePeers(
+        adapter: MemoryAdapter(),
+        host: '127.0.0.1',
+      );
+      await device.close();
+      await expectLater(starting, throwsA(isA<KodsyncException>()));
+    });
+
+    test('an offer after close is refused', () async {
+      final device = folderDevice(
+        'newcomer',
+        8,
+        httpClient: _unreachable(),
+        peerHosts: const ['127.0.0.1'],
+      );
+      await device.open();
+      await device.close();
+      await expectLater(
+        device.openOffer(adapter: MemoryAdapter(), viaServer: false),
+        throwsA(isA<KodsyncException>()),
+      );
+    });
+
+    test('forgetting the pool closes the peer server', () async {
+      final device = folderDevice(
+        'peer',
+        9,
+        httpClient: _unreachable(),
+        peerHosts: const ['127.0.0.1'],
+      );
+      await device.open();
+      await device.createPool(routes: const [PoolRoute.peers()]);
+      final server = await device.servePeers(
+        adapter: MemoryAdapter(),
+        host: '127.0.0.1',
+      );
+      await device.deletePool();
+      await server.sessions.drain<void>().timeout(const Duration(seconds: 10));
+    });
+
+    test('an offer that starts as the instance closes is refused', () async {
+      final hostsAsked = Completer<void>();
+      final release = Completer<void>();
+      final newcomer = Kodsync(
+        config: SyncConfig(
+          appId: 'notes',
+          server: Uri.parse('https://sync.test'),
+          client: 'notes/1',
+          platform: 'test',
+          deviceName: 'newcomer',
+        ),
+        secrets: MemorySecretStore(),
+        deviceFolder: FolderMode(
+          store: MemoryFolderStore(),
+          archive: MemoryFeedArchive(),
+        ),
+        httpClient: _unreachable(),
+        // Held while the offer listens, so the close lands mid-start.
+        peerHosts: () async {
+          hostsAsked.complete();
+          await release.future;
+          return const ['127.0.0.1'];
+        },
+      );
+      await newcomer.open();
+      final starting = newcomer.openOffer(
+        adapter: MemoryAdapter(),
+        viaServer: false,
+      );
+      await hostsAsked.future;
+      await newcomer.close();
+      release.complete();
+      await expectLater(starting, throwsA(isA<KodsyncException>()));
+    });
+
+    test('changes refuses a poll interval under the floor', () {
+      final device = folderDevice('poller', 10, httpClient: _unreachable());
+      expect(
+        () => device.changes(pollEvery: Duration.zero),
+        throwsArgumentError,
       );
     });
 

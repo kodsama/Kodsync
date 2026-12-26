@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -7,6 +8,7 @@ import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
 import 'package:http/http.dart' as http;
 import 'package:kodsync/src/chain.dart';
+import 'package:kodsync/src/client.dart' show kPeerRecoveryBytesMax;
 import 'package:kodsync/src/codec.dart';
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/feed.dart';
@@ -339,6 +341,95 @@ void main() {
         }
       },
     );
+
+    test('the bytes a responder that fails its check stages count against the '
+        'next endpoint', () async {
+      final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+      final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
+      final poolId = normalizePoolId(kit.poolId)!;
+      final kitId = await kitIdOf(await decodeBip39(kit.words.join(' ')));
+      final topic = await recoveryTopic(
+        kitId: kitId,
+        app: 'notes',
+        poolId: poolId,
+      );
+      // A responder that is no member: it sends files that fill the whole
+      // recovery budget, then ends. Its check then refuses it.
+      final listener = await listenPeer('127.0.0.1', 0);
+      addTearDown(listener.close);
+      final identity = TlsIdentity.fromSeed(
+        Uint8List.fromList(List.filled(kMlDsaSeedBytes, 7)),
+      );
+      addTearDown(identity.close);
+      unawaited(
+        listener.connections.first.then((channel) async {
+          final tls = await acceptPeerTls(
+            channel,
+            identity: identity,
+            admit: (_) => true,
+          );
+          final session = PeerSession(tls, peerKey: tls.peerPublicKey);
+          // The frame tags of an offer file and of the end, as the joiner reads them.
+          const fileTag = 0x02;
+          const endTag = 0x03;
+          // Each message is capped at kMaxFileBytes with its header, so a
+          // file is one byte under that; nine of them come to one byte under
+          // the budget, which leaves the next endpoint a single byte.
+          final full = Uint8List(kMaxFileBytes - 4096);
+          final last = Uint8List(kPeerRecoveryBytesMax - 8 * full.length - 1);
+          for (var i = 0; i < 9; i++) {
+            await session.send(
+              cat([
+                [fileTag],
+                lp(utf8.encode('feeds/fake/${900000001 + i}.seg')),
+                i == 8 ? last : full,
+              ]),
+            );
+          }
+          await session.send(Uint8List.fromList([endTag]));
+        }),
+      );
+      final forged = await sealRecoveryPresence(
+        kitId: kitId,
+        app: 'notes',
+        poolId: poolId,
+        topic: topic,
+        deviceId: 'FAKERESPONDER0000000',
+        endpoints: ['127.0.0.1:${listener.port}'],
+        random: Random(11),
+      );
+      await env.client!.put(
+        Uri.parse('https://sync.test/v1/rendezvous/${b64u(topic)}'),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'presence': b64u(forged)}),
+      );
+      final serve = await a.sync.servePeers(
+        adapter: a.adapter,
+        host: '127.0.0.1',
+      );
+      try {
+        await a.sync.exchangePresences([serve.endpoint]);
+        final store = _folder();
+        await expectLater(
+          a.sync.fetchRecoverySnapshot(
+            poolId: kit.poolId,
+            words: kit.words.join(' '),
+            server: env.server,
+            folder: store,
+          ),
+          throwsA(
+            isA<KodsyncException>().having(
+              (e) => e.code,
+              'code',
+              'no_member_answers',
+            ),
+          ),
+        );
+        expect(await store.store.list('feeds'), isEmpty);
+      } finally {
+        await serve.close();
+      }
+    }, timeout: const Timeout(Duration(minutes: 3)));
 
     test('a snapshot past the staging cap is refused before the responder is '
         'checked', () async {

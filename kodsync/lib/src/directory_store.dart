@@ -97,7 +97,7 @@ class DirectoryStore implements FolderStore {
       // Dart creates the file with the umask's default mode, so it is empty and
       // made owner-only before the first byte lands in it.
       await tmp.create(exclusive: true);
-      _ownerOnly(tmp.path);
+      makeOwnerOnly(tmp.path);
       await tmp.writeAsBytes(bytes, flush: true);
       await tmp.rename(target.path);
     } catch (_) {
@@ -131,21 +131,21 @@ class DirectoryStore implements FolderStore {
     if (!await f.exists()) return null;
     return (await f.lastModified()).millisecondsSinceEpoch;
   }
+}
 
-  /// Owner-only access where the platform has file modes, so another local
-  /// user cannot read the metadata of the folder's files. Windows has no such
-  /// mode and is skipped. The libc call replaces a process spawn per write.
-  static void _ownerOnly(String path) {
-    if (Platform.isWindows) return;
-    final rc = using(
-      (arena) => _chmod(path.toNativeUtf8(allocator: arena), 0x180),
-    );
-    // Unreachable: chmod fails only when the temp file vanishes between its write
-    // and this call, a race that another process must win; no test can stage it.
-    // coverage:ignore-start
-    if (rc != 0) {
-      throw KodsyncException('could not make $path owner-only');
-    }
-    // coverage:ignore-end
+/// Owner-only access where the platform has file modes, so another local user
+/// cannot read the metadata of a folder's files. Windows has no such mode and
+/// is skipped. The libc call replaces a process spawn per write.
+void makeOwnerOnly(String path) {
+  if (Platform.isWindows) return;
+  final rc = using(
+    (arena) => _chmod(path.toNativeUtf8(allocator: arena), 0x180),
+  );
+  // Unreachable: chmod fails only when the temp file vanishes between its write
+  // and this call, a race that another process must win; no test can stage it.
+  // coverage:ignore-start
+  if (rc != 0) {
+    throw KodsyncException('could not make $path owner-only');
   }
+  // coverage:ignore-end
 }

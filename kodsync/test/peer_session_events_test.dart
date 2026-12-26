@@ -149,7 +149,7 @@ void main() {
 
       final errors = <Object>[];
       final polls = b.sync
-          .changes(pollEvery: const Duration(milliseconds: 1))
+          .changes(pollEvery: const Duration(milliseconds: 100))
           .listen((_) {}, onError: errors.add);
       addTearDown(polls.cancel);
       for (var round = 0; round < 3; round++) {

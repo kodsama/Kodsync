@@ -47,6 +47,7 @@ Future<Kodsync> _restart(TestDevice d, Env env, FolderMode folder) async {
     httpClient: env.client,
     sleep: (_) async {},
     deviceFolder: folder,
+    peerHosts: () async => const ['127.0.0.1'],
   );
   await again.open();
   return again;
@@ -203,7 +204,12 @@ void main() {
     setUp(() async {
       aFolder = _peerFolder();
       bFolder = _peerFolder();
-      a = await TestDevice.create(env, 'A', deviceFolder: aFolder);
+      a = await TestDevice.create(
+        env,
+        'A',
+        deviceFolder: aFolder,
+        peerHosts: const ['127.0.0.1'],
+      );
       await a.sync.createPool(routes: const [PoolRoute.peers()]);
       b = await TestDevice.create(
         env,

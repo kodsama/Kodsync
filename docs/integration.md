@@ -25,7 +25,10 @@ final sync = Kodsync(
     archive: DirectoryFeedArchive('$appSupport/kodsync-device'),
   ),
   openFolder: (descriptor) => FolderMode(
-    store: WebDavStore(/* address and login from descriptor */),
+    store: WebDavStore(
+      /* address and login from descriptor */,
+      trustAnchorsPem: /* the same PEM roots as SyncConfig.trustAnchorsPem */,
+    ),
     archive: DirectoryFeedArchive('$appSupport/kodsync-folder'),
   ),
   joinFolders: [/* descriptors of folders this device reaches before it joins */],
@@ -37,7 +40,7 @@ await sync.open();
 
 `SyncConfig` throws `ArgumentError` naming the field when `appId`, `server`, `client`, `platform` or `deviceName` is one the server would refuse, or when `requestTimeout` is not above zero: `client` is 1 to 64 printable ASCII characters. `server` is required and must be `https` with no path. An app that never uses a server route still passes a valid URL, for example `https://localhost`. A folder pool contacts it only through a server route. A peers pool asks it for the rendezvous and the relay, and syncs without it when it does not answer.
 
-Call `open()` once at start up, before any sync screen, and `close()` when the app is done with the instance: it stops the peer server and its relay listen, the offers this device listens on with their reposts, and each `changes()` stream, which ends at its next poll. It closes the HTTP client only when the instance made it. On the first run it makes the device identity and stores it under `kodsync.<app>.device`. Keep one `Kodsync` for the life of the app. Every other call before `open()` throws `StateError`, so a missed `open()` is not mistaken for "not in a pool".
+Call `open()` once at start up, before any sync screen, and `close()` when the app is done with the instance: it stops the peer server and its relay listen, the offers this device listens on with their reposts, the peer sessions it holds, and each `changes()` stream, which ends at its next poll. A `serve` or `openOffer` that starts after it throws `KodsyncException`. It closes the HTTP client only when the instance made it. On the first run it makes the device identity and stores it under `kodsync.<app>.device`. Keep one `Kodsync` for the life of the app. Every other call before `open()` throws `StateError`, so a missed `open()` is not mistaken for "not in a pool".
 
 ### Storage
 
@@ -431,7 +434,7 @@ final sub = sync.changes().listen((_) => syncNow());
 await sub.cancel();
 ```
 
-`changes()` polls the pool's routes every `pollEvery` (default 30 seconds). It emits `resync` first. After that it emits `membership` when the epoch, the rotation flag or the active members change, and `records` when any record's heads change. Each event means that something may have changed: call `sync` on it. Events carry no content, so the kind is for logs and screens only; every kind is answered the same way. A read that fails (a refused or unreadable route) is emitted as an error, and polling continues. A pool that is gone ends the stream with `NotInPoolException`. Keep the timer too: it covers an app whose polls fail for a long time.
+`changes()` polls the pool's routes every `pollEvery` (default 30 seconds; under 100 milliseconds it throws `ArgumentError`). It emits `resync` first. After that it emits `membership` when the epoch, the rotation flag or the active members change, and `records` when any record's heads change. Each event means that something may have changed: call `sync` on it. Events carry no content, so the kind is for logs and screens only; every kind is answered the same way. A read that fails (a refused or unreadable route) is emitted as an error, and polling continues. A pool that is gone ends the stream with `NotInPoolException`. Keep the timer too: it covers an app whose polls fail for a long time.
 
 Cancel the subscription when the app no longer needs it. Polling stops at once.
 
@@ -491,7 +494,7 @@ A peer pool recovers with its kit like any other, through `route: PoolRoute.peer
 - **Leave, delete and remove with peers alone.** `leavePool` and `deletePool` need members online, as above: they throw and keep the pool when none is reached. `removeDevice` writes the removal to the calling member's feed, and each other member learns it at that member's next exchange with it, which a `sync` runs. A member that is gone for good cannot take a delete, so another member removes it with `removeDevice` first.
 - **Sync when it helps.** Call `sync(adapter)` when the app comes to the foreground, after a local change, and on a timer while the app is open. Each call posts this device's presence, dials up to four peers that the server or the device's memory names, merges what arrived and pushes local changes into the device's own feed. Read `SyncReport.peers` for each exchange: `report` on success, `error` when no address answered or the peer refused. A peer that fails does not stop the others. A route that cannot be reached is in `SyncReport.routes`, not an error.
 
-- **Learn of sessions.** `servePeers` returns a `PeerServer`. Its `sessions` stream reports each inbound session that ran an exchange or failed, as a `PeerSessionEvent`: the member the handshake named (null when it named none), the `report` on success, whether the exchange changed which devices are active (`membershipChanged`), and the `error` on failure. A `DeviceRemovedException` error means this device was removed or the pool was deleted, and it has forgotten the pool. A session that only serves a blob chunk, the epoch wraps or a recovery snapshot reports nothing on success. `close()` ends the stream. Without a listener, the app learns of such changes at its next `sync`.
+- **Learn of sessions.** `servePeers` returns a `PeerServer`. Its `sessions` stream reports each inbound session that ran an exchange or failed, as a `PeerSessionEvent`: the member the handshake named (null when it named none), the `report` on success, whether the exchange changed which devices are active (`membershipChanged`), and the `error` on failure. A `DeviceRemovedException` error means this device was removed or the pool was deleted, and it has forgotten the pool. A session that only serves a blob chunk, the epoch wraps or a recovery snapshot reports nothing on success. `close()` ends the stream, and waits up to 10 seconds for sessions already running, so the adapter is not called after it returns unless one runs longer. Without a listener, the app learns of such changes at its next `sync`.
 
 ### Limits to state to the person
 

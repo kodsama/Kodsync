@@ -122,7 +122,7 @@ void main() {
     final error = Completer<Object>();
     var resyncs = 0;
     final sub = g.owner
-        .changes(pollEvery: const Duration(milliseconds: 1))
+        .changes(pollEvery: const Duration(milliseconds: 100))
         .listen((_) => resyncs++, onError: error.complete);
     expect(await error.future, isA<RouteUnavailableException>());
     await sub.cancel();

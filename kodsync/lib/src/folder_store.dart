@@ -77,14 +77,21 @@ class MemoryFolderStore implements FolderStore {
   Future<int?> modifiedMs(String path) async => null;
 }
 
+/// Characters no segment of a folder path or entry name may hold: a separator,
+/// a backslash, and control characters. Dart cuts a path at NUL and some
+/// providers at newline, so a segment that holds one names another file.
+final RegExp _unsafeNameChars = RegExp(r'[/\\\x00-\x1f\x7f]');
+
 /// Throws [KodsyncException] for a path that could leave the folder or name
-/// nothing: empty or dot segments, a backslash, a leading slash.
+/// nothing: an empty path, or a segment that is empty, a dot segment, or holds
+/// a character [isSafeEntryName] refuses.
 void checkFolderPath(String path) {
-  if (path.isEmpty || path.startsWith('/') || path.contains('\\')) {
-    throw KodsyncException('not a folder path: $path');
-  }
+  if (path.isEmpty) throw KodsyncException('not a folder path: $path');
   for (final part in path.split('/')) {
-    if (part.isEmpty || part == '.' || part == '..') {
+    if (part.isEmpty ||
+        part == '.' ||
+        part == '..' ||
+        part.contains(_unsafeNameChars)) {
       throw KodsyncException('not a folder path: $path');
     }
   }
@@ -199,7 +206,7 @@ bool isSafeEntryName(String name) =>
     name.isNotEmpty &&
     name != '.' &&
     name != '..' &&
-    !RegExp(r'[/\\\x00-\x1f\x7f]').hasMatch(name);
+    !name.contains(_unsafeNameChars);
 
 /// Whether [name] is one entry of `feeds/`: a safe name that is also a device
 /// id. Archives key their files by device id, so any other name is refused

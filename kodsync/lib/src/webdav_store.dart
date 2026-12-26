@@ -12,9 +12,16 @@ import 'tls/https_client.dart';
 /// follow redirects: the headers carry the person's credentials, and a
 /// redirect could send them elsewhere.
 class WebDavStore implements FolderStore {
-  WebDavStore(this.base, {this.headers = const {}, http.Client? client})
-    : _client = client ?? ProfileHttpClient(),
-      _ownsClient = client == null {
+  /// [trustAnchorsPem] are the PEM roots the server's certificate must chain
+  /// to, for a server under a private CA. Null uses the system's roots. A
+  /// [client] the caller passes is used as it is, and its anchors are its own.
+  WebDavStore(
+    this.base, {
+    this.headers = const {},
+    http.Client? client,
+    List<String>? trustAnchorsPem,
+  }) : _client = client ?? ProfileHttpClient(anchorsPem: trustAnchorsPem),
+       _ownsClient = client == null {
     // Credentials in the URL would reach every request and any error text, so
     // they are refused here, and the message does not repeat them.
     if (base.userInfo.isNotEmpty) {

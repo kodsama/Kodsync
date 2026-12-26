@@ -147,24 +147,30 @@ StreamPeerChannel socketChannel(Socket socket) => StreamPeerChannel(
 );
 
 /// Connects to a peer at [host] and [port]. A host that names no peer address
-/// is refused before any packet is sent.
+/// is refused before any packet is sent. With no [allowLoopback], a host that
+/// resolves to a loopback address is refused too: a peer's endpoint that
+/// another member supplied must not make this device probe its own machine.
 Future<PeerChannel> dialPeer(
   String host,
   int port, {
   Duration timeout = kPeerTimeout,
+  bool allowLoopback = true,
 }) async {
-  final socket = await _connectAny(await _dialable(host), (address) {
-    final connect = Socket.connect(address, port);
-    return connect.timeout(
-      timeout,
-      onTimeout: () {
-        // The connect keeps running after the deadline. Its socket has no
-        // other owner, so it is destroyed here when it lands.
-        connect.then((late) => late.destroy(), onError: (_) {});
-        throw const PeerUnreachableException('connect timed out');
-      },
-    );
-  });
+  final socket = await _connectAny(
+    await _dialable(host, allowLoopback: allowLoopback),
+    (address) {
+      final connect = Socket.connect(address, port);
+      return connect.timeout(
+        timeout,
+        onTimeout: () {
+          // The connect keeps running after the deadline. Its socket has no
+          // other owner, so it is destroyed here when it lands.
+          connect.then((late) => late.destroy(), onError: (_) {});
+          throw const PeerUnreachableException('connect timed out');
+        },
+      );
+    },
+  );
   return socketChannel(socket);
 }
 
@@ -266,9 +272,12 @@ bool isPunchTarget(String host) {
 /// address. A name, or an IPv4 form such as `0xa9.0xfe.0xa9.0xfe` that the
 /// parser does not take as a literal, is resolved first and each address it
 /// gives is checked, so none reaches a link-local or multicast address.
-/// Loopback is not refused: it reaches only this device, and same-device peers
-/// depend on it.
-Future<List<InternetAddress>> _dialable(String host) async {
+/// Loopback is refused only with [allowLoopback] false, and it is judged after
+/// the name is resolved, so a name that resolves to loopback is refused too.
+Future<List<InternetAddress>> _dialable(
+  String host, {
+  bool allowLoopback = true,
+}) async {
   final literal = InternetAddress.tryParse(host);
   final List<InternetAddress> found;
   try {
@@ -278,6 +287,11 @@ Future<List<InternetAddress>> _dialable(String host) async {
   }
   if (found.isEmpty || !found.every((a) => _routesToPeer(_judged(a)))) {
     throw PeerException('not a peer address: $host');
+  }
+  if (!allowLoopback && found.any((a) => _judged(a).isLoopback)) {
+    throw PeerException(
+      'loopback is not a peer address for this device: $host',
+    );
   }
   return [for (final a in found) _dialTarget(a)];
 }

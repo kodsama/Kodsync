@@ -1032,8 +1032,9 @@ bare DLL name is resolved in the working directory, so with no bundled library a
 library refuses to load (`OpenSslFailure`) and names what to set, rather than open a DLL from there.
 A process loads one pair of libraries: a second, different pair is refused.
 
-- Server and WebDAV connections verify the server's X.509 chain against `SyncConfig.trustAnchorsPem`,
-  or OpenSSL's default paths when none are given, and check the host name. Plain `http` is refused,
+- Server connections verify the server's X.509 chain against `SyncConfig.trustAnchorsPem`, and
+  WebDAV connections against the `trustAnchorsPem` their `WebDavStore` is built with. Both fall back
+  to OpenSSL's default paths when none are given, and both check the host name. Plain `http` is refused,
   loopback included. The server itself speaks plain HTTP; `server/proxy` is the bundled TLS
   front end with this same profile (nginx with `ssl_protocols TLSv1.3`, `ssl_ecdh_curve MLKEM1024`,
   `SignatureAlgorithms mldsa87`, `Ciphersuites TLS_AES_256_GCM_SHA384`, tickets and early data off).

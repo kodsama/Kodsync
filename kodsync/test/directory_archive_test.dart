@@ -30,6 +30,13 @@ void main() {
     expect(await after.highestSeq('CAROLAAAAAAAAAAAAAAAAA'), isNull);
   });
 
+  test('a stored segment is owner-only', () async {
+    final archive = DirectoryFeedArchive('${root.path}/archive');
+    await archive.store('BOBAAAAAAAAAAAAAAAAAAA', 0, _bytes('zero'));
+    final path = '${root.path}/archive/BOBAAAAAAAAAAAAAAAAAAA/0.seg';
+    expect(FileStat.statSync(path).mode & 0x1FF, 0x180);
+  }, skip: Platform.isWindows ? 'no file modes on Windows' : false);
+
   test('a rollback is visible: the archive keeps the higher seq', () async {
     // The feed layer refuses a folder that shows less than this. The archive
     // must not forget it, or a restart would accept the lower view.

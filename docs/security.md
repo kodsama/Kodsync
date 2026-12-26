@@ -785,7 +785,11 @@ does not carry one.
 
 A remembered endpoint comes from a session a member's key opened: the address that answered, or the listen
 endpoint the member sent first in that session. A member can therefore point others at any address it names,
-as it can through its presence.
+as it can through its presence. The one address class refused is loopback: an endpoint another member
+supplies, in a presence, a session or a recovery presence, is never dialed at a loopback address, so a member
+cannot make a device probe its own machine. A host name that resolves to loopback is refused the same way.
+Tests run their peers on loopback and are the only exception. A device on one machine therefore reaches
+another through its LAN address or the relay, not through loopback.
 
 ### The relay
 

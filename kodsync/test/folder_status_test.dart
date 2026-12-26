@@ -237,7 +237,7 @@ void main() {
       );
       final seen = <PoolChange>[];
       final listened = g.owner
-          .changes(pollEvery: const Duration(milliseconds: 1))
+          .changes(pollEvery: const Duration(milliseconds: 100))
           .listen(seen.add);
       addTearDown(listened.cancel);
       await _settle(() => seen.isNotEmpty, 'the first resync');
@@ -262,7 +262,7 @@ void main() {
       final errors = <Object>[];
       final first = store.feedListings;
       final listened = g.owner
-          .changes(pollEvery: const Duration(milliseconds: 1))
+          .changes(pollEvery: const Duration(milliseconds: 100))
           .listen(seen.add, onError: errors.add);
       addTearDown(listened.cancel);
       // Two listings mean the baseline read is done.
@@ -294,7 +294,7 @@ void main() {
       final errors = <Object>[];
       final done = Completer<void>();
       final listened = g.owner
-          .changes(pollEvery: const Duration(milliseconds: 1))
+          .changes(pollEvery: const Duration(milliseconds: 100))
           .listen((_) {}, onError: errors.add, onDone: done.complete);
       addTearDown(listened.cancel);
       await g.owner.deletePool();

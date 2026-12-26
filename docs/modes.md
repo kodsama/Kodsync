@@ -434,7 +434,8 @@ clock/<probe>.probe             a probe file the recovery clock writes and remov
   own store. Device ids are checked at admission: 22 canonical base64url characters, no
   case-insensitive collision with a known device.
 - **Change polling.** A folder route has no live notices. `changes({pollEvery})` reads the pool's
-  routes every `pollEvery` (30 seconds by default). It emits `resync` at once, then `records` and
+  routes every `pollEvery` (30 seconds by default, and never under 100 ms: a shorter one throws
+  `ArgumentError`, since each poll reads the routes under the app's lane). It emits `resync` at once, then `records` and
   `membership` when a read shows a change. `DirectoryStore` also re-lists on any OS file event.
 - **Blobs** use the chunk format and key derivation of [protocol.md](protocol.md#blobs-files-too-large-for-a-record),
   with the chunk files as storage (see Blobs per route).

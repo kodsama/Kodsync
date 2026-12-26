@@ -109,9 +109,19 @@ Future<void> dropStoredKit(SecretStore secrets) async {
 }
 
 class TestDevice {
-  TestDevice._(this.sync, this.adapter, this.secrets, this.deviceFolder);
+  TestDevice._(
+    this.sync,
+    this.adapter,
+    this.secrets,
+    this.deviceFolder,
+    this.peerHosts,
+  );
 
   final Kodsync sync;
+
+  /// The addresses this device listens on, kept across a restart. Non-empty
+  /// only for a device whose peers run on loopback in a test.
+  final List<String> peerHosts;
   final MemoryAdapter adapter;
   final SecretStore secrets;
 
@@ -164,7 +174,7 @@ class TestDevice {
       peerHosts: () async => peerHosts,
     );
     await sync.open();
-    final d = TestDevice._(sync, MemoryAdapter(), store, replica);
+    final d = TestDevice._(sync, MemoryAdapter(), store, replica, peerHosts);
     d.adapter.deviceId = sync.device.id;
     return d;
   }
@@ -184,9 +194,10 @@ class TestDevice {
       httpClient: env.client,
       sleep: (_) async {},
       deviceFolder: deviceFolder,
+      peerHosts: () async => peerHosts,
     );
     await again.open();
-    final d = TestDevice._(again, adapter, secrets, deviceFolder);
+    final d = TestDevice._(again, adapter, secrets, deviceFolder, peerHosts);
     return d;
   }
 

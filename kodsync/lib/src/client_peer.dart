@@ -14,9 +14,11 @@ const int kPeerWrapBytesMax = 64 * 1024;
 
 /// Most bytes a joiner takes from members' recovery snapshots, in all, and
 /// most it keeps under the pool's `recover/` folder. A snapshot is staged in
-/// memory until its responder is shown to be in the chain it carries, so a
-/// member outside the pool gets this much, not the sync's whole budget, and
-/// repeated snapshots cannot grow the folder without limit.
+/// memory until its responder is shown to be in the chain it carries, and the
+/// bytes of every endpoint tried in one recovery count against this together,
+/// so a responder that fails its check cannot be followed by another that
+/// takes the whole budget again. Repeated snapshots cannot grow the folder
+/// without limit either.
 const int kPeerRecoveryBytesMax = 64 * 1024 * 1024;
 
 /// How many times a joiner pushes its recovery files to the members before it
@@ -175,15 +177,46 @@ class PeerServer {
   /// Connections from each source address still in their TLS handshake.
   final Map<String, int> _unauthed = {};
 
-  Future<void> close() async {
+  /// Inbound connections still being served, queued or running. [close] waits
+  /// for them, and a session's own event is reported before the stream closes.
+  final Set<Future<void>> _running = {};
+
+  /// Stops listening at once and refuses connections not yet let in. Then waits
+  /// up to [kPeerServerDrainMax] for the connections already being served, so
+  /// the adapter is not called after this returns unless one runs past the
+  /// bound.
+  Future<void> close() => _close(drain: true);
+
+  /// [close]; with no [drain], it returns once the listening stops, for a
+  /// caller that may be a session itself and would otherwise wait on itself.
+  /// The event stream then closes when those sessions end.
+  Future<void> _close({required bool drain}) async {
     _closed = true;
+    final running = [..._running];
     await _waiting?.close();
     await _subscription?.cancel();
     await _listener.close();
-    await _sessions.close();
+    if (drain) {
+      await Future.wait(running)
+          .timeout(kPeerServerDrainMax, onTimeout: () => const <void>[]);
+      await _sessions.close();
+    } else {
+      unawaited(Future.wait(running).then((_) => _sessions.close()));
+    }
     _onClose(this);
   }
+
+  /// Holds [session] for [close] until it ends.
+  void _track(Future<void> session) {
+    final done = session.then<void>((_) {}, onError: (Object _) {});
+    _running.add(done);
+    unawaited(done.whenComplete(() => _running.remove(done)));
+  }
 }
+
+/// Longest a [PeerServer.close] waits for connections already being served. One
+/// that runs past it finishes after the close returns.
+const Duration kPeerServerDrainMax = Duration(seconds: 10);
 
 /// How long a relay listener waits after a failed listen before it tries again.
 const Duration kRelayRetryEvery = Duration(seconds: 5);
@@ -232,6 +265,11 @@ class _PeerOffer {
 
   /// The session of the member being served, closed when the offer ends.
   PeerSession? session;
+
+  /// Connections whose offer handshake is still running, with the handshake.
+  /// Ending the offer closes them and waits, so none uses the identity after
+  /// it is freed.
+  final Map<PeerChannel, Future<void>> handshaking = {};
 
   /// Why the member's session broke, which the join then reports instead of
   /// waiting out the offer.
@@ -296,12 +334,21 @@ extension _PeerOffers on Kodsync {
     final identity = TlsIdentity.fromSeed(
       randomBytes(_random, kMlDsaSeedBytes),
     );
-    final peer = _PeerOffer(listener, endpoints, identity);
-    _peerOffers[keys.offerId] = peer;
-    peer.localName = await _advertiseLocal(
+    final localName = await _advertiseLocal(
       await localOfferName(keys.peerTopic),
       listener.port,
     );
+    // Installed only after the last await, so close either finds the offer in
+    // _peerOffers and ends it, or this check finds the close first.
+    if (_closed) {
+      await _withdrawLocal(localName);
+      await listener.close();
+      identity.close();
+      throw const KodsyncException('this client is closed');
+    }
+    final peer = _PeerOffer(listener, endpoints, identity)
+      ..localName = localName;
+    _peerOffers[keys.offerId] = peer;
     // The QR carries the endpoints, so a member dials them with no server, and
     // the code is shown without waiting for the post. The post helps a member
     // that cannot reach them; a server that is down or runs without
@@ -375,7 +422,8 @@ extension _PeerOffers on Kodsync {
     final deadline = _clock().add(kInviteWindow);
     final admitted =
         Completer<({PeerSession session, DeadlineChannel bounded})?>();
-    var handshaking = 0;
+    // Handshakes held per source address, so one host cannot take every slot.
+    final bySource = <String, int>{};
     // The listen is cancelled in the microtask that follows admission, before
     // another socket event can reach the callback, so no connection arrives
     // after the offer is admitted.
@@ -390,22 +438,31 @@ extension _PeerOffers on Kodsync {
           if (!admitted.isCompleted) admitted.complete(null);
           return;
         }
-        if (handshaking >= kInboundQueueMax) {
+        final source = channel is StreamPeerChannel
+            ? inboundBucket(channel.remoteAddress ?? '')
+            : kRelayedBucket;
+        if (peer.handshaking.length >= kInboundQueueMax ||
+            (bySource[source] ?? 0) >= kInboundUnauthedPerSource) {
           unawaited(closeQuietly(channel));
           return;
         }
-        handshaking++;
-        unawaited(
-          _offerHandshake(peer, keys, channel).then((found) {
-            handshaking--;
-            if (found == null) return;
-            if (admitted.isCompleted) {
-              unawaited(found.session.close());
-            } else {
-              admitted.complete(found);
-            }
-          }),
-        );
+        bySource.update(source, (n) => n + 1, ifAbsent: () => 1);
+        final run = _offerHandshake(peer, keys, channel).then((found) {
+          peer.handshaking.remove(channel);
+          final left = bySource[source]! - 1;
+          if (left == 0) {
+            bySource.remove(source);
+          } else {
+            bySource[source] = left;
+          }
+          if (found == null) return;
+          if (admitted.isCompleted) {
+            unawaited(found.session.close());
+          } else {
+            admitted.complete(found);
+          }
+        });
+        peer.handshaking[channel] = run;
       },
       onDone: settle,
       onError: settle,
@@ -423,6 +480,16 @@ extension _PeerOffers on Kodsync {
       );
       await sub.cancel();
       if (found == null) return;
+      // The offer may have ended while its handshake completed: its session
+      // then never serves, and the identity it used is already being freed.
+      // coverage:ignore-start
+      // Only a handshake that completes as its offer ends reaches this, a
+      // timing no test can hold.
+      if (peer.ended.isCompleted) {
+        await found.session.close();
+        return;
+      }
+      // coverage:ignore-end
       peer.session = found.session;
       // The handshake proved the joiner holds the offer secret. The session
       // that follows waits for the member's snapshot and the reveal.
@@ -600,7 +667,14 @@ extension _PeerOffers on Kodsync {
       }
     }
     await peer.listener.close();
+    // A handshake still running holds the identity; closing its socket ends it.
+    final running = peer.handshaking.entries.toList();
+    for (final e in running) {
+      await closeQuietly(e.key);
+    }
+    await Future.wait([for (final e in running) e.value]);
     await peer.session?.close();
+    peer.identity.close();
   }
 
   /// Member: dials the QR's endpoints, then those the new device advertises on
@@ -838,6 +912,7 @@ extension _PeerServing on Kodsync {
     if (!p.peer) {
       throw const KodsyncException('only a peer pool serves peer sessions');
     }
+    if (_closed) throw const KodsyncException('this client is closed');
     if (_peerServer != null || _serving) {
       throw const KodsyncException('this device already serves peers');
     }
@@ -873,13 +948,20 @@ extension _PeerServing on Kodsync {
         await localMemberName(await p.keys.rendezvousTopic(), _dev.id),
         listener.port,
       );
+      // Checked after the last await and before the install, so a close during
+      // the start cannot miss what this installs.
+      if (_closed) {
+        await listener.close();
+        await _withdrawLocal(local);
+        throw const KodsyncException('this client is closed');
+      }
       final server = PeerServer._(endpoints, listener, (s) {
         if (_peerServer == s) _peerServer = null;
         unawaited(_withdrawLocal(local));
       }, token);
       _peerServer = server;
       server._subscription = listener.connections.listen((channel) {
-        unawaited(
+        server._track(
           _queueInbound(server, channel, adapter, endpoint: server.endpoint),
         );
       });
@@ -945,7 +1027,7 @@ extension _PeerServing on Kodsync {
       server._waiting = null;
       // The session runs apart, so the next listen is already open for a
       // second dialer. Its errors end the session, as on TCP.
-      unawaited(
+      server._track(
         _queueInbound(
           server,
           channel,
@@ -1004,7 +1086,8 @@ extension _PeerServing on Kodsync {
     final cap = source == kRelayedBucket
         ? kRelayedUnauthedMax
         : kInboundUnauthedPerSource;
-    if (server._inbound >= kInboundQueueMax ||
+    if (server._closed ||
+        server._inbound >= kInboundQueueMax ||
         (server._unauthed[source] ?? 0) >= cap) {
       await closeQuietly(channel);
       return;
@@ -1032,6 +1115,11 @@ extension _PeerServing on Kodsync {
       String? member;
       try {
         await _exclusive(() async {
+          // Closed while queued: the adapter is not called for this connection.
+          if (server._closed) {
+            await tls.close();
+            return;
+          }
           final id = _memberIdOf(_requirePool, tls.peerPublicKey);
           if (id == null) {
             await _serveRecovery(tls);
@@ -1290,6 +1378,11 @@ Future<int> _heldBytes(FolderStore store, List<String> roots) async {
   return total;
 }
 
+/// The bytes [staged] holds, all of them: a snapshot staged in memory.
+int _stagedBytes(MemoryFolderStore staged) =>
+    [for (final b in staged.files.values) b.length]
+        .fold(0, (total, n) => total + n);
+
 /// Every file under [dir], found by listing: a path with no children is a file.
 Future<List<String>> _filesUnder(FolderStore store, String dir) async {
   final out = <String>[];
@@ -1451,12 +1544,14 @@ extension _PeerRecovery on Kodsync {
     // The last endpoint's failure decides the error: an integrity refusal is
     // what the caller must see, not a silent "no member answers".
     Object? failure;
+    // Bytes staged so far from endpoints whose responder is not yet checked.
+    var unverified = 0;
     try {
       for (final e in endpoints) {
         try {
           final (host, port) = _splitEndpoint(e);
           final tls = await dialKitTls(
-            await dialPeer(host, port),
+            await dialPeer(host, port, allowLoopback: _loopbackPeers),
             identity: kitIdentity,
           );
           final session = PeerSession(tls, peerKey: tls.peerPublicKey);
@@ -1468,19 +1563,21 @@ extension _PeerRecovery on Kodsync {
             // What the folder already holds under recover/ counts against the
             // budget, so snapshots across syncs cannot grow it without limit.
             final held = await _heldBytes(folder.store, const ['recover']);
-            await _receiveFiles(
-              session,
-              staged,
-              _snapshotRoots,
-              FolderLimits(
-                filesPerFeed: folder.limits.filesPerFeed,
-                filesPerSync: folder.limits.filesPerSync,
-                bytesPerSync: min(
-                  folder.limits.bytesPerSync,
-                  max(0, kPeerRecoveryBytesMax - held),
+            final room = max(0, kPeerRecoveryBytesMax - held - unverified);
+            try {
+              await _receiveFiles(
+                session,
+                staged,
+                _snapshotRoots,
+                FolderLimits(
+                  filesPerFeed: folder.limits.filesPerFeed,
+                  filesPerSync: folder.limits.filesPerSync,
+                  bytesPerSync: min(folder.limits.bytesPerSync, room),
                 ),
-              ),
-            );
+              );
+            } finally {
+              unverified += _stagedBytes(staged);
+            }
             await _checkResponder(
               session,
               FolderMode(
