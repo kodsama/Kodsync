@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/client.dart' show kOfferRepostEvery;
+import 'package:kodsync/src/tls/identity.dart' show TlsIdentity;
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
@@ -162,6 +163,28 @@ void main() {
       throwsA(isA<DeviceUnreachableException>()),
     );
     await joiner.sync.cancelOffer(peerOffer);
+  });
+
+  test('ending a peer offer frees its TLS identity', () async {
+    final dir = Directory.systemTemp.createTempSync('kodsync-pair-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final joiner = await TestDevice.create(
+      env,
+      'J',
+      deviceFolder: FolderMode(
+        store: DirectoryStore(dir.path),
+        archive: MemoryFeedArchive(),
+      ),
+      peerHosts: const ['127.0.0.1'],
+    );
+    final before = TlsIdentity.openCount;
+    final cancelled = await joiner.sync.openOffer(adapter: joiner.adapter);
+    expect(TlsIdentity.openCount, before + 1);
+    await joiner.sync.cancelOffer(cancelled);
+    expect(TlsIdentity.openCount, before);
+    await joiner.sync.openOffer(adapter: joiner.adapter);
+    await joiner.sync.close();
+    expect(TlsIdentity.openCount, before);
   });
 
   test('approving the same preview again is a retry; a fresh read finds the '

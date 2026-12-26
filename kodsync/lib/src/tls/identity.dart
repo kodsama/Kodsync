@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+import 'package:meta/meta.dart';
 
 import 'openssl.dart';
 
@@ -24,6 +25,12 @@ final class TlsIdentity {
   TlsIdentity._(this._handles, this.publicKey) {
     _finalizer.attach(this, _handles, detach: this);
   }
+
+  /// Identities built and not yet freed. A native key left to the finalizer
+  /// stays held until a garbage collection that may never come, so tests check
+  /// that the code that owns an identity frees it.
+  @visibleForTesting
+  static int get openCount => _IdentityHandles._open;
 
   static final Finalizer<_IdentityHandles> _finalizer = Finalizer(
     (h) => h.free(),
@@ -86,7 +93,11 @@ final class TlsIdentity {
 }
 
 final class _IdentityHandles {
-  _IdentityHandles(this._lib, this.key, this.cert);
+  _IdentityHandles(this._lib, this.key, this.cert) {
+    _open++;
+  }
+
+  static int _open = 0;
 
   final OpenSsl _lib;
   final Handle key;
@@ -103,6 +114,7 @@ final class _IdentityHandles {
   void free() {
     if (_freed) return;
     _freed = true;
+    _open--;
     _lib.x509Free(cert);
     _lib.pkeyFree(key);
   }
