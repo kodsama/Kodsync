@@ -14,6 +14,9 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 - Server: a folder listing past 16384 names is refused with `413 listing_too_large`.
 - Server: a recovery start or completion names the device it recovers, and only that device
   attests it.
+- Server: a member's `delete` chain entry ends the pool. Later writes answer `410 pool_deleted`;
+  reads, listings, sign-in and file deletes still work, so devices read the tombstone. The pool is
+  purged 90 days after its delete. A recovery into a deleted pool is refused at its start.
 
 ### Added
 
