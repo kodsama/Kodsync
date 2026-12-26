@@ -4,6 +4,30 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Tags `v*` start the release
 workflow, which publishes the server image, its SBOM and checksums, signed with ML-DSA-87.
 
+## Unreleased
+
+### Security
+
+- Release: build provenance is signed in a job of its own that runs no build code. The image build
+  no longer holds the token that signs provenance. The bundle ships as a release file,
+  `kodsync-server-<tag>.intoto.jsonl`.
+- `SECURITY.md` sets the signing key in the `release` environment (`gh secret set --env release`),
+  says a repository secret of that name must not exist, and states the triage, fix and disclosure
+  steps for a report.
+
+### Changed
+
+- Release notes are the tag's changelog section; the release stops before building when the
+  section is missing. The notes of 1.0.0 to 1.5.0 now hold their changelog sections.
+- CI: advisories are checked for `server/Cargo.lock` and `server/fuzz/Cargo.lock` too; every job
+  has a time limit; the package tests also run on macOS; a run with no OpenSSL fails instead of
+  skipping the TLS and peer tests.
+- `tool/openssl/build.sh` honors `CC` and `LDFLAGS`.
+- `tool/coverage.sh` no longer misses an `Unreachable:` reason under `pipefail`.
+- New `CODE_OF_CONDUCT.md`, `GOVERNANCE.md` and `docs/roadmap.md`. `CONTRIBUTING.md` says how to
+  report a bug and names the coding standards; the README has a Support section.
+- `docs/security.md` lists the trust boundaries and says why TLS 1.2 is off.
+
 ## 1.5.0 - 2026-12-26
 
 Fixes from a second audit of the package, a security audit of the package, the server and the
