@@ -169,13 +169,6 @@ class _Pool {
   /// shared folder. Kept on this device alone.
   Map<PoolRoute, PoolRoute> standIns = const {};
 
-  /// Refusals from the last folder read this session. Not persisted: a fresh
-  /// session reports none until its first read.
-  List<FolderRefusal> folderRefusals = const [];
-
-  /// Silent members from the last folder read this session.
-  List<String> folderSilentMembers = const [];
-
   /// Bytes the last folder read took from the folder.
   int folderBytes = 0;
 

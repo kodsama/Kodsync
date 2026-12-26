@@ -628,8 +628,7 @@ extension _FolderPools on Kodsync {
             ),
       recoveryContested: asPeer ? null : folderWritesAfterStart(store),
     );
-    final lapsed = await _lapsedFolderInvites(folder, view);
-    final settled = await _settleFolderView(view, poolId, listed.bytes, lapsed);
+    final settled = await _settleFolderView(view, poolId, listed.bytes);
     if (store is PoolStore) await store.fillFrom(folder.archive, settled.seen);
     _settled = _SettledRead(
       poolId: poolId,
@@ -771,13 +770,12 @@ extension _FolderPools on Kodsync {
   }
 
   /// Settles a verified view: refuses a rollback, adopts the chain it proves,
-  /// and keeps the refusals for status. Folder reads and peer reads both end
+  /// and keeps the byte count for status. Folder reads and peer reads both end
   /// here, so a peer's segments meet the same checks as the folder's.
   Future<FeedView> _settleFolderView(
     FeedView view,
     String poolId,
-    int bytes,
-    Set<String> lapsed, {
+    int bytes, {
     bool folderRead = true,
   }) async {
     // Every refusal only drops that feed. A rollback of this device's own feed
@@ -789,8 +787,7 @@ extension _FolderPools on Kodsync {
         code: 'rolled_back',
       );
     }
-    // Status reads the last refusals this device saw, so it needs no read of
-    // its own. A read before the pool exists has nothing to report to.
+    // A read before the pool exists has no stored chain to adopt into.
     final pool = _pool;
     var result = view;
     if (pool != null && pool.keys.poolId == poolId) {
@@ -802,16 +799,9 @@ extension _FolderPools on Kodsync {
       }
       if (!pool.chain.sameAs(before)) await _persistPool();
     }
-    // A peer exchange sees only the peer's segments, so its refusals and byte
-    // count would overwrite the status of the last folder read.
-    if (folderRead) {
-      _pool?.folderRefusals = result.refusals;
-      _pool?.folderSilentMembers = [
-        for (final id in result.silentMembers)
-          if (!lapsed.contains(id)) id,
-      ];
-      _pool?.folderBytes = bytes;
-    }
+    // A peer exchange sees only the peer's segments, so its byte count would
+    // overwrite the status of the last folder read.
+    if (folderRead) _pool?.folderBytes = bytes;
     return result;
   }
 

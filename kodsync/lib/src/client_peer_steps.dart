@@ -212,14 +212,10 @@ extension KodsyncPeerSteps on Kodsync {
     final t = await _transferFeeds(session, p, folder);
 
     final view = await _peerFeedView(p, folder, t.local, t.received);
-    // An invite's receipt time is the shared folder's file time, which a peer
-    // exchange must not read. No invite counts as lapsed here: that only
-    // delays a key drop until the next folder read, never loses data.
     final settled = await _settleFolderView(
       view,
       p.keys.poolId,
       t.inBytes,
-      const {},
       folderRead: false,
     );
     // An exchange that brings this device's removal, or a delete by any member,
