@@ -401,7 +401,7 @@ class ChainBody {
       ChainKind.recoverCancel => ChainBody(deviceId: r.readLpStr()),
       ChainKind.recoverComplete => ChainBody(
         deviceId: r.readLpStr(),
-        attester: r.remaining == 0 ? '' : r.readLpStr(),
+        attester: r.remaining == 0 ? '' : _countersigner(r),
         attestSig: r.remaining == 0 ? Uint8List(0) : r.readLp(),
       ),
       ChainKind.rotate => ChainBody(
@@ -433,5 +433,15 @@ class ChainBody {
       throw const FormatException('recover-complete attester and signature');
     }
     return body;
+  }
+
+  /// The countersigning member's id. Without a member the field is left out
+  /// altogether, so an empty id here is a second encoding of the bare entry.
+  static String _countersigner(ByteReader r) {
+    final attester = r.readLpStr();
+    if (attester.isEmpty) {
+      throw const FormatException('recover-complete names an empty attester');
+    }
+    return attester;
   }
 }

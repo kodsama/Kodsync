@@ -276,6 +276,17 @@ void main() {
       expect(countersigned.attestSig, Uint8List(64));
     });
 
+    test('refuse a recover-complete whose countersign names no member', () {
+      // The bare entry is the only encoding of an entry with no countersign.
+      expect(
+        () => ChainBody.parse(
+          ChainKind.recoverComplete,
+          cat([lpStr('DEVAAAAAAAAAAAAAAAAAAA'), lpStr(''), lp(Uint8List(0))]),
+        ),
+        throwsFormatException,
+      );
+    });
+
     test('refuse trailing bytes and short payloads', () {
       expect(
         () => ChainBody.parse(
