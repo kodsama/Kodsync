@@ -463,8 +463,9 @@ paths:
         applies no chain entry stops at three quarters of the pool's byte limit
         (`507 quota_exceeded`), and the rest is kept for chain entries.
         `201` when written, `409 file_exists` when the path
-        holds a file already. Authority rules for the chain entries are in the description of
-        `/v1/pools/{poolId}/files` and `info`.
+        holds a file already. A pool a delete entry ended refuses every write with
+        `410 pool_deleted`; its reads, listings and file deletes still answer. Authority rules
+        for the chain entries are in the description of `/v1/pools/{poolId}/files` and `info`.
       security: [{ session: [] }]
       responses:
         "201": { description: The file is stored. }
@@ -472,6 +473,7 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "410": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -606,7 +608,7 @@ components:
         `challenge_invalid` (401), `chain_invalid` (400), `chain_conflict` (409),
         `device_not_found` (404), `device_not_member` (403, a registration whose
         device is not a member after its entries), `device_removed` (410, with
-        `removal`), `device_exists` (409), `pool_not_found` (404), `pool_exists`
+        `removal`), `pool_deleted` (410, a write to a pool a delete entry ended), `device_exists` (409), `pool_not_found` (404), `pool_exists`
         (409, a taken or retired pool id), `pool_mismatch` (400), `pool_creation_closed`
         (403), `entitlement_required` (403), `not_permitted` (403), `not_found` (404),
         `file_exists` (409), `file_too_large` (413), `body_too_large` (413),

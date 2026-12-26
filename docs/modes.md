@@ -822,7 +822,7 @@ On a server route, a removed device's session is refused with the signed removal
 
 A member's delete goes in the tombstone: a copy of every entry of the deleter's chain, genesis first, then the
 delete entry (chain kind 12), split over several segments when the chain needs more than one. The tombstone stays in
-the routes. Every other file is removed. A device that reads the tombstone forgets the pool and throws `DeviceRemovedException`;
+the routes. Every other file is removed. A route refuses new writes to the pool from then on (`410 pool_deleted`) and purges it 90 days after the delete. A device that reads the tombstone forgets the pool and throws `DeviceRemovedException`;
 the app decides whether to wipe, as after a removal. A route with the tombstone plus some files reads as deleted.
 A route with no feed left, while a device's archive holds one, is refused as `emptied`: nothing is wiped, and it
 is not a rollback. The tombstone is what lets deletion stand without emptying the route. `deletePool` first

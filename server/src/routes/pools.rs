@@ -20,6 +20,8 @@ pub struct PoolRow {
     pub last_write_on: String,
     pub last_session_on: String,
     pub bytes: i64,
+    /// The day a member's delete entry ended the pool. Null while it lives.
+    pub deleted_on: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -58,7 +60,7 @@ impl DeviceRow {
 pub async fn fetch_pool(conn: &mut AnyConnection, id: &str) -> Result<PoolRow, ApiError> {
     sqlx::query_as(
         "SELECT id, app, protocol, recovery_sign_pub, recovery_box_pub, created_on,
-                last_write_on, last_session_on, bytes
+                last_write_on, last_session_on, bytes, deleted_on
          FROM pools WHERE id = $1",
     )
     .bind(id)

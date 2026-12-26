@@ -284,6 +284,11 @@ pub async fn put(
     let mut tx = begin_write(&state, Scope::Pool(&pool_id)).await?;
     auth.recheck(&mut tx).await?;
     let pool = fetch_pool(&mut tx, &pool_id).await?;
+    // The write that carries a delete passes this check: the pool is marked only
+    // when that write applies it. Every write after it is refused.
+    if pool.deleted_on.is_some() {
+        return Err(ApiError::pool_deleted());
+    }
     check_not_retired(
         u16::try_from(pool.protocol).unwrap_or(u16::MAX),
         DEPRECATIONS,

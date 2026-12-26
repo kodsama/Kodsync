@@ -87,10 +87,34 @@ async fn sweep_all(state: &AppState, now: i64) -> Result<(), ApiError> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    purge_deleted_pools(state, now).await?;
     if state.backend == Backend::Postgres {
         purge_rate_windows(state, now).await?;
     }
     Ok(())
+}
+
+/// Purges a pool a delete entry ended, with its files, devices and keys, once
+/// its keep window has passed. Its id stays retired, as an admin's delete
+/// leaves it. One pool goes per transaction: a pool's files cascade with it, and
+/// a batch of pools would hold the write lock for all of them.
+async fn purge_deleted_pools(state: &AppState, now: i64) -> Result<(), ApiError> {
+    let gone = crate::day(now - REMOVED_KEEP_DAYS * 86_400);
+    loop {
+        let mut tx = begin_write(state, Scope::Rows).await?;
+        let purged = sqlx::query(
+            "DELETE FROM pools WHERE id IN
+             (SELECT id FROM pools WHERE deleted_on <= $1 LIMIT 1)",
+        )
+        .bind(&gone)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        if purged == 0 {
+            return Ok(());
+        }
+    }
 }
 
 /// Deletes rows of `table` whose `expires_at` is at or before `cutoff`, `BATCH`

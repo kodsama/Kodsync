@@ -413,6 +413,7 @@ backlog never holds the write lock for long. It removes:
 - expired challenges and sessions, and expired presences;
 - offer files at their expiry (an offer's four files expire together);
 - removed devices after 90 days;
+- deleted pools, with their files, devices and keys, 90 days after their delete entry;
 - on Postgres, rate counters past the longest window.
 
 ## What the server stores
@@ -433,6 +434,11 @@ changes nothing, and the segment that carries it is still stored. A removal name
 device the pool still holds; the kit's device is never removed by a chain entry.
 A device id the pool has held, removed ones included, cannot be added or recovered
 again, and neither can a public key a device of the pool has held, past keys included.
+
+Deleted pools. A delete entry from an active device sets the pool's deletion day. A file write to
+the pool then answers `410 pool_deleted`. Reads, listings, sign-in and file deletes still work, so
+devices read the tombstone and remove the rest. The sweep purges the pool and everything under it
+90 days after that day, and its id stays retired.
 
 Offer files. An `answer`, `reveal` or `welcome` file does not need the owner token.
 Every offer file is sealed and authenticated under keys derived from the QR secret,

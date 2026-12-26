@@ -755,9 +755,15 @@ void defineScenarios(Future<Env> Function() makeEnv) {
         words: kit.wordsText,
         adapter: c.adapter,
       ),
-      // The delete keeps the chain it extends, kit package included, but the
-      // wraps of the pool's keys went with the pool, so the words open nothing.
-      throwsA(isA<IntegrityException>()),
+      // The delete keeps the chain it extends, kit package included, but a
+      // deleted pool stores nothing new, so the recovery's start is refused.
+      throwsA(
+        isA<RouteUnavailableException>().having(
+          (e) => e.code,
+          'code',
+          'pool_deleted',
+        ),
+      ),
     );
   });
 

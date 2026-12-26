@@ -33,6 +33,7 @@ pub enum Kind {
     RecoverCancel = 8,
     RecoverComplete = 9,
     Rekey = 10,
+    Delete = 12,
 }
 
 impl Kind {
@@ -46,6 +47,7 @@ impl Kind {
             8 => Self::RecoverCancel,
             9 => Self::RecoverComplete,
             10 => Self::Rekey,
+            12 => Self::Delete,
             _ => return None,
         })
     }
@@ -275,6 +277,7 @@ pub enum Payload {
         from_seq: u64,
         new_signature: Vec<u8>,
     },
+    Delete,
 }
 
 /// A kit's id and its sealed package, both length-prefixed. The id is 32 raw
@@ -361,6 +364,7 @@ impl Payload {
                 from_seq: r.u64()?,
                 new_signature: r.lp()?.to_vec(),
             },
+            Kind::Delete => Self::Delete,
         };
         if !r.done() {
             return Err("trailing bytes in the payload");
@@ -392,7 +396,8 @@ fn keys_ok(payload: &Payload) -> bool {
         } => both(sign_pub, box_pub),
         Payload::Remove { .. }
         | Payload::RecoverCancel { .. }
-        | Payload::RecoverComplete { .. } => true,
+        | Payload::RecoverComplete { .. }
+        | Payload::Delete => true,
     }
 }
 
@@ -498,6 +503,27 @@ mod tests {
             Entry::parse(&sealed(&retired)).err(),
             Some("unknown entry type")
         );
+    }
+
+    /// Delete is kind 12 with an empty payload. Rotate (4) and upgrade (11) are
+    /// client-only and stay unknown to the server.
+    #[test]
+    fn a_delete_is_kind_twelve_with_an_empty_payload() {
+        let delete = body(1, [1; HASH_BYTES], 12, DEV, &[]);
+        let parsed = Entry::parse(&sealed(&delete)).unwrap();
+        assert_eq!(parsed.kind, Kind::Delete);
+        assert_eq!(Payload::parse(Kind::Delete, &[]), Ok(Payload::Delete));
+        assert_eq!(
+            Payload::parse(Kind::Delete, &[0]).err(),
+            Some("trailing bytes in the payload")
+        );
+        for client_only in [4u8, 11] {
+            let entry = body(1, [1; HASH_BYTES], client_only, DEV, &[]);
+            assert_eq!(
+                Entry::parse(&sealed(&entry)).err(),
+                Some("unknown entry type")
+            );
+        }
     }
 
     #[test]

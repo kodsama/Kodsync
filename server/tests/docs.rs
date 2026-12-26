@@ -163,6 +163,7 @@ const ERROR_CODES: &[&str] = &[
     "device_not_found",
     "device_not_member",
     "device_removed",
+    "pool_deleted",
     "entitlement_required",
     "file_exists",
     "file_too_large",

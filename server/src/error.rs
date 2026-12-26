@@ -112,6 +112,16 @@ impl ApiError {
         )
     }
 
+    /// The pool was deleted by a member's delete entry. Its files stay readable
+    /// and deletable until the sweep purges it, but nothing new is stored.
+    pub fn pool_deleted() -> Self {
+        Self::new(
+            StatusCode::GONE,
+            "pool_deleted",
+            "This pool was deleted. Its files can be read and removed, and nothing new is stored.",
+        )
+    }
+
     pub fn protocol_unsupported(pool_protocol: u16) -> Self {
         use crate::protocol::{PROTOCOL_MAX, PROTOCOL_MIN};
         Self::new(

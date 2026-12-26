@@ -68,9 +68,10 @@ Write checks the server runs:
 - A chain entry in a stored segment changes the server's rows only when its actor is a device that
   is not removed (the kit, for recover-start and recover-complete alone). Any active member's `add`,
   `remove` of a device, `kit` and `rekey` apply, and the server's rows follow them; a `rekey` applies
-  only when its new key signed it, and changes the actor's own keys. `rotate`, `upgrade` and `delete`
-  entries change no server row: the server stores their segments and the devices apply them. A
-  refused entry changes nothing, and the segment is still stored: devices judge the chain. An add or a recovery start for a
+  only when its new key signed it, and changes the actor's own keys. A `delete` applies when its
+  actor is an active device, and it ends the pool. `rotate` and `upgrade` change no server row: the
+  server stores their segments and the devices apply them. A refused entry changes nothing, and the
+  segment is still stored: devices judge the chain. An add or a recovery start for a
   device id the pool has held, removed ones included, or for a public key a device of the pool has
   held, is refused. A recovery complete admits the device it names and changes nothing else.
 - `POST /v1/feed-pools` applies the `entries` it carries by the same rules. The registering device
@@ -94,6 +95,9 @@ Write checks the server runs:
   case in one directory, so an id that differs from a known one only in case is refused, as the
   devices refuse it.
 - A member's add is refused while a recovery of that device is open, as the devices refuse it.
+- A deleted pool stores nothing new: a file write answers `410 pool_deleted`. Reads, listings,
+  sign-in and file deletes still work, so a device reads the tombstone and removes the rest. The
+  sweep purges the pool 90 days after its delete entry.
 - Writes are checked again inside the write transaction, so a device removed while its request
   waited for the lock cannot write.
 
@@ -121,7 +125,7 @@ side acts on it.
   [Fork detection](#fork-detection)).
 - **Network to server**: every request. The server checks the session token or the signed
   challenge, the device's status in the pool, rate limits and body sizes before it touches the
-  database. It parses chain entries only to apply removals and deletes, and checks their
+  database. It parses chain entries to apply membership changes and deletes, and checks their
   signatures first.
 - **Proxy to server**: the client address. The server reads `X-Forwarded-For` only when
   `KODSYNC_TRUST_PROXY` is set, and then only its rightmost entry, which the proxy writes.

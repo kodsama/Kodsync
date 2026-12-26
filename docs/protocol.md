@@ -422,11 +422,17 @@ entry in a stored segment:
 - `kit` applies from any member, and `add` from any member, unless its device id or one of its keys
   has been held by a device of the pool, removed ones included. A `rekey` changes the actor's own
   keys only.
-- `rotate`, `upgrade` and `delete` change nothing on the server.
+- `delete` ends the pool when its actor is an active device and not the kit. See "A deleted pool".
+- `rotate` and `upgrade` change nothing on the server.
 
 An entry that fails a check changes nothing and is not an error. The segment is still stored, and
 the devices judge the chain. The server's rows only decide who may write; they do not decide
 membership.
+
+A deleted pool. A delete entry sets the pool's deletion day. From then on a file write answers
+`410 pool_deleted`, and nothing new is stored. Reads, listings, sign-in and file deletes still work,
+so a device reads the tombstone and removes the rest of the folder. The sweep purges the pool, with
+its files, devices and keys, 90 days after that day (`REMOVED_KEEP_DAYS`). Its id stays retired.
 
 Who may sign each type. Clients refuse any other signer:
 
@@ -925,8 +931,9 @@ signature = b64u(P1(message)) by the device's key
   the creator's genesis key, or the key of the device's add entry. The genesis entry alone is
   public and proves nothing about who holds the key.
 - An invited device activates on its first sign-in.
-- A server has no route that deletes a pool. A pool is deleted by a `delete` chain entry and the
-  removal of its files, which any member may do; the operator's admin route deletes a pool's row.
+- A server has no route that deletes a pool on request. A pool is deleted by a `delete` chain entry
+  from an active member, then the removal of its files by any member. The operator's admin route
+  deletes a pool's row at once. The server purges a deleted pool 90 days after its delete entry.
 - A session token is 64 random bytes, `b64u`, valid one hour. The server stores its SHA-512 only.
   A device holds at most 8 live sessions; a sign-in past that ends its oldest. A removed device's
   sessions end when its removal is applied.
@@ -1125,6 +1132,7 @@ ledger, and the sync server never sees who bought what. Checked before the chall
 | 409 | `file_exists` | The path already holds a file. Read it and compare. |
 | 409 | (no body) | An offer file of that name already exists. |
 | 410 | `device_removed` | The device was removed from the pool. Has `removal`, the signed chain entry that removed it (base64url). A client forgets the pool only when that entry checks against its verified chain. Otherwise it keeps the pool and reports a server fault. |
+| 410 | `pool_deleted` | A delete entry ended the pool. A file write answers this; reads, listings, sign-in and file deletes still work. |
 | 410 | `offer_gone` | The offer is unknown, expired or ended. A write of a later offer file answers it when no hello is live. |
 | 413 | `body_too_large` | A JSON body is over 1 MiB. |
 | 413 | `file_too_large` | A pool file is over 8 MiB, or an offer file is over its size. |
@@ -1324,7 +1332,7 @@ refused and reported, and it is never applied.
 | `POST /v1/sessions` | signed `session` | Body `{"poolId", "deviceId", "challenge", "signature", "client", "library", "protocolMin", "protocolMax"}`. Activates an invited device and updates its versions. `200 {"session", "status", "poolProtocol"}`. An unknown pool or device answers `401 signature_invalid`, as a bad signature does. |
 | `GET /v1/pools/{poolId}/files?dir=<path>` | token | `{"names": [...]}`: the names one level below `dir`, files and folders alike, each once and sorted. Charged to the device's read budget. |
 | `GET /v1/pools/{poolId}/files/{path}` | token | The file's bytes as `application/octet-stream`, with `x-kodsync-written-ms`: the time the route stored the file. `404` when absent. Charged to the device's read budget. |
-| `PUT /v1/pools/{poolId}/files/{path}` | token | Writes a file once. `201`. `409 file_exists` when the path holds a file. `413 file_too_large` above 8 MiB, or above 20 KB under `recover/`. `507 quota_exceeded` or `507 device_quota_exceeded`. Feed segments are checked (see Feed files). |
+| `PUT /v1/pools/{poolId}/files/{path}` | token | Writes a file once. `201`. `409 file_exists` when the path holds a file. `413 file_too_large` above 8 MiB, or above 20 KB under `recover/`. `507 quota_exceeded` or `507 device_quota_exceeded`. `410 pool_deleted` once a delete entry ended the pool. Feed segments are checked (see Feed files). |
 | `DELETE /v1/pools/{poolId}/files/{path}` | token | Removes a file, or a folder with everything in it. `204`. Any member removes any file or folder, another device's feed included. The kit device removes only under `clock/`. |
 | `GET /v1/kits/{kitId}` | none | `200 {"package"}`, the sealed kit package of the pool whose current kit has this id. `kitId` is 32 bytes of canonical base64url. `404 kit_not_found` for an unknown or retired id. Rate limited per address. |
 | `PUT /v1/offers/{offerId}/hello` | owner token (`Authorization: Bearer`) | The raw sealed hello, at most 16 KiB. `201`. `409` with no body when a hello is already live under the id. `401 token_invalid` without a valid token. The offer lives 15 minutes. The first hello sets the owner token, so whoever holds the offer id, the QR holder included, can post it first. The joiner's digits, not this token, bind the pairing. |
@@ -1388,7 +1396,7 @@ their own listener, which the public listener then never serves.
 
 | Data | Why | Kept until |
 | --- | --- | --- |
-| Pool id, app, protocol, created day, last write day, byte count | Ordering, limits, versions, the admin view | Pool deletion |
+| Pool id, app, protocol, created day, last write day, byte count, deletion day | Ordering, limits, versions, the admin view | The admin delete, or 90 days after a delete entry |
 | Devices: id, public keys, status, client and library strings, protocol range, join versions, last-seen day, removal day | Sessions, rotation, version gates | Removal, then 90 days as `removed` so the device learns it was removed |
 | Removal entries: the signed remove entry for each removed device | Proof for `device_removed` | Pool deletion |
 | Recovery kit: its public keys, its kit id and its sealed package | Letting a device with the words fetch its kit keys. The server cannot open it. | Replaced by a new kit, or pool deletion |

@@ -113,7 +113,7 @@ may do everything a member can:
 | Add a device | `addDevice` on a member, `joinPool` on the new device | The member signs an add entry once the person confirms the six digits on both screens |
 | Remove a device | `removeDevice(id)` | The member signs the removal and the pool's epoch key rotates, so the removed device reads nothing written after it |
 | Leave | `leavePool` | The device signs its own removal and the pool goes on with the others. The last device deletes the pool instead when `deletePoolIfLast` is set |
-| Delete the pool | `deletePool` | A delete entry ends the pool on every device that reads it, and the pool's files go from each route |
+| Delete the pool | `deletePool` | A delete entry ends the pool on every device that reads it, and the pool's files go from each route. Each route then refuses new writes to the pool |
 | Make or replace the recovery kit | `newRecoveryKit`, then `confirmRecoveryKit` | New words; the old words stop working once the new kit is confirmed |
 | Veto a recovery | `vetoRecoveryAndReplaceKit(id)` | Cancels a recovery in progress and replaces the spent kit |
 

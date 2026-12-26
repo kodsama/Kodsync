@@ -249,7 +249,7 @@ pub(crate) async fn apply_entry(
     // A signed entry stays valid forever and snapshots carry old ones again:
     // an older kit entry must not undo a later one.
     let seq = i64::try_from(entry.seq).unwrap_or(i64::MAX);
-    if !authorized(conn, pool, &payload).await? {
+    if !authorized(conn, pool, &entry.actor, &payload).await? {
         return Ok(());
     }
     if let Payload::Rekey {
@@ -362,6 +362,13 @@ pub(crate) async fn apply_entry(
                 .execute(&mut *conn)
                 .await?;
         }
+        Payload::Delete => {
+            sqlx::query("UPDATE pools SET deleted_on = $1 WHERE id = $2")
+                .bind(crate::day(now))
+                .bind(&pool.id)
+                .execute(&mut *conn)
+                .await?;
+        }
         Payload::Rekey {
             sign_pub, box_pub, ..
         } => {
@@ -424,11 +431,14 @@ pub(crate) async fn apply_entry(
 
 /// The authority each kind needs. Every active member holds the same: any
 /// member may add a member, replace the kit, remove a device (itself included),
-/// rekey its own keys or cancel a recovery. `entry_key` already refused an actor
-/// that is not a member. Recovery entries came from the kit already.
+/// rekey its own keys or cancel a recovery. A delete needs the actor active,
+/// not merely known: a device still invited has not signed in yet. `entry_key`
+/// already refused an actor that is not a member. Recovery entries came from the
+/// kit already.
 async fn authorized(
     conn: &mut AnyConnection,
     pool: &PoolRow,
+    actor: &str,
     payload: &Payload,
 ) -> Result<bool, ApiError> {
     Ok(match payload {
@@ -436,7 +446,27 @@ async fn authorized(
         Payload::RecoverStart { .. } | Payload::RecoverComplete { .. } => true,
         Payload::RecoverCancel { .. } => true,
         Payload::Remove { device_id } => removable(conn, &pool.id, device_id).await?,
+        Payload::Delete => active_member(conn, &pool.id, actor).await?,
     })
+}
+
+/// Whether `device_id` is an active device of the pool. The kit's row is no
+/// member, and a removed device is none.
+async fn active_member(
+    conn: &mut AnyConnection,
+    pool_id: &str,
+    device_id: &str,
+) -> Result<bool, ApiError> {
+    if device_id == KIT_DEVICE {
+        return Ok(false);
+    }
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM devices WHERE pool_id = $1 AND id = $2")
+            .bind(pool_id)
+            .bind(device_id)
+            .fetch_optional(conn)
+            .await?;
+    Ok(status.as_deref() == Some("active"))
 }
 
 /// Whether the new key of a rekey signed the rekey's position in the chain. A
