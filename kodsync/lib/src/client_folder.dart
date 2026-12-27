@@ -1576,8 +1576,9 @@ extension _FolderPools on Kodsync {
       keys: p.keys,
       view: view,
       adapter: adapter,
+      isWriter: stale ? p.chain.isActive : null,
     );
-    if (await _adoptRoutes(merged.routes)) _routesMoved = true;
+    if (!stale && await _adoptRoutes(merged.routes)) _routesMoved = true;
     if (!stale) _members = await _folderMembers(view);
     await _persistPool();
     // From the moment the chain says a rotation is due until the rotate entry

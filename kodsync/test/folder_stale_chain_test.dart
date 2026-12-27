@@ -133,6 +133,54 @@ void main() {
       expect(member.pool, isNotNull);
     });
 
+    test('applies no record of a device the adopted chain removed, from a '
+        'read older than that chain', () async {
+      final folder = _RacingFolder();
+      final g = await folderGroup(3, folder: folder);
+      await g.syncAll();
+      final removedId = g.devices[2].device.id;
+      // The removed device writes after the owner's last read of its feed, so
+      // the removal's cut does not reach this record. The removal's rotation
+      // never lands, so the member keeps the epoch the record is sealed under.
+      folder.dropWraps = true;
+      folder.prefix = 'feeds/${g.owner.device.id}/';
+      folder.beforeWrite = () async {
+        g.adapters[2].put(
+          'notes',
+          'n1',
+          'written after the owner read it',
+          modifiedMs: 1,
+        );
+        await g.devices[2].sync(g.adapters[2]);
+      };
+      await expectLater(g.owner.removeDevice(removedId), throwsStateError);
+      await g.devices[1].sync(g.adapters[1]);
+      expect(g.adapters[1].text('notes', 'n1'), isNull);
+      final ownerId = g.owner.device.id;
+      // The route shows the folder as it was before the removal: the owner's
+      // newest segment, with the removal, is hidden.
+      final withheld = 'feeds/$ownerId/${highestSeqOf(folder, ownerId)}.seg';
+      final member = folderDevice(
+        'member1',
+        2,
+        secrets: g.secrets[1],
+        openFolder: (_) => FolderMode(
+          store: _WithholdingFolder(folder, withheld),
+          archive: MemoryFeedArchive(),
+        ),
+      );
+      await member.open();
+      final adapter = MemoryAdapter();
+
+      final report = await member.sync(adapter);
+
+      expect(
+        report.refusals.map((r) => r.kind),
+        contains(FolderRefusalKind.staleChain),
+      );
+      expect(adapter.text('notes', 'n1'), isNull);
+    });
+
     test('keeps the pool keys when the read lacks the entry that admitted the '
         'device', () async {
       final folder = MemoryFolderStore();
@@ -296,7 +344,7 @@ void main() {
 
 /// A store that runs [beforeWrite] once, before the first write under [prefix],
 /// as a provider does when another device writes into the same seq meanwhile.
-class _RacingFolder extends MemoryFolderStore {
+class _RacingFolder extends _WrapDroppingFolder {
   Future<void> Function()? beforeWrite;
   String prefix = '';
 

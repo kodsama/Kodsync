@@ -232,6 +232,7 @@ extension KodsyncPeerSteps on Kodsync {
       keys: p.keys,
       view: settled,
       adapter: adapter,
+      isWriter: _staleRead(settled) ? p.chain.isActive : null,
     );
     final byId = <String, MergedRecord>{};
     for (final m in merged.records) {

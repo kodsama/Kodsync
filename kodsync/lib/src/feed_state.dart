@@ -2156,6 +2156,10 @@ bool sealedUnderMissingEpoch(
 /// [routes] holds each route record by its id, with its body, or null once
 /// deleted. Concurrent heads settle on the newest write, a delete winning a
 /// tie, so every device lands on the same list without the app's resolve.
+///
+/// [isWriter] keeps only the heads whose writer it accepts. A read older than
+/// the chain a device holds passes the chain's own membership, so the caller
+/// passes the held chain's here to drop the records of a device it removed.
 Future<
   ({List<MergedRecord> records, int unreadable, Map<String, Uint8List?> routes})
 >
@@ -2163,12 +2167,16 @@ mergeFeedRecords({
   required PoolKeys keys,
   required FeedView view,
   required SyncAdapter adapter,
+  bool Function(String deviceId)? isWriter,
 }) async {
   final out = <MergedRecord>[];
   final routes = <String, Uint8List?>{};
   var unreadable = 0;
   for (final entry in view.heads.entries) {
-    final heads = [...entry.value]..sort((a, b) => _compare(a.id, b.id));
+    final heads = [
+      for (final h in entry.value)
+        if (isWriter == null || isWriter(h.deviceId)) h,
+    ]..sort((a, b) => _compare(a.id, b.id));
     final opened = <({VersionNode node, OpenedRecord rec})>[];
     var held = false;
     for (final h in heads) {
