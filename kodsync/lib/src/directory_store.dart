@@ -89,7 +89,11 @@ class DirectoryStore implements FolderStore {
     try {
       await target.create(exclusive: true);
     } on FileSystemException {
-      if (await target.exists()) return false;
+      // Any entity holds the name, a directory included, so the claim fails.
+      if (await FileSystemEntity.type(target.path, followLinks: false) !=
+          FileSystemEntityType.notFound) {
+        return false;
+      }
       rethrow;
     }
     final tmp = File('${target.path}.${_random.nextInt(1 << 32)}.tmp');
@@ -135,17 +139,16 @@ class DirectoryStore implements FolderStore {
 
 /// Owner-only access where the platform has file modes, so another local user
 /// cannot read the metadata of a folder's files. Windows has no such mode and
-/// is skipped. The libc call replaces a process spawn per write.
-void makeOwnerOnly(String path) {
+/// is skipped. A file system that refuses the mode, such as exFAT or some
+/// network mounts, keeps its default one: every file is sealed or signed, so
+/// the mode only hides metadata, and the store works there all the same.
+void makeOwnerOnly(
+  String path, {
+  int Function(String path, int mode) chmod = _chmodPath,
+}) {
   if (Platform.isWindows) return;
-  final rc = using(
-    (arena) => _chmod(path.toNativeUtf8(allocator: arena), 0x180),
-  );
-  // Unreachable: chmod fails only when the temp file vanishes between its write
-  // and this call, a race that another process must win; no test can stage it.
-  // coverage:ignore-start
-  if (rc != 0) {
-    throw KodsyncException('could not make $path owner-only');
-  }
-  // coverage:ignore-end
+  chmod(path, 0x180);
 }
+
+int _chmodPath(String path, int mode) =>
+    using((arena) => _chmod(path.toNativeUtf8(allocator: arena), mode));

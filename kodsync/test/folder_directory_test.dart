@@ -90,6 +90,34 @@ void main() {
     ]);
   }, skip: Platform.isWindows ? 'no file modes on Windows' : false);
 
+  test(
+    'a name held by a directory is not written, and the directory stays',
+    () async {
+      Directory('${root.path}/feeds/dev1/0.seg').createSync(recursive: true);
+      expect(await store.writeOnce('feeds/dev1/0.seg', _bytes('x')), isFalse);
+      expect(
+        FileSystemEntity.typeSync('${root.path}/feeds/dev1/0.seg'),
+        FileSystemEntityType.directory,
+      );
+    },
+  );
+
+  test('the owner-only mode is 0600, and a file system that refuses it is not '
+      'an error', () async {
+    final modes = <int>[];
+    expect(
+      () => makeOwnerOnly(
+        '${root.path}/a.tmp',
+        chmod: (path, mode) {
+          modes.add(mode);
+          return -1;
+        },
+      ),
+      returnsNormally,
+    );
+    expect(modes, [0x180]);
+  }, skip: Platform.isWindows ? 'no file modes on Windows' : false);
+
   test('delete removes a directory with what it holds', () async {
     await store.writeOnce('feeds/dev1/0.seg', _bytes('a'));
     await store.delete('feeds/dev1');
