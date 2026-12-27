@@ -366,6 +366,12 @@ fn socket_peer(parts: &Parts) -> Option<IpAddr> {
 /// Names the limiter an `Admit` extractor charges.
 pub trait Bucket: 'static {
     fn limiter(limits: &Limits) -> &RateLimiter;
+    /// A limiter that also counts the caller's whole site (IPv6: /48), checked
+    /// after the caller's own budget. A site's /64s then share a larger budget
+    /// without one /64 spending it: a refused attempt charges nothing here.
+    fn site_limiter(_limits: &Limits) -> Option<&RateLimiter> {
+        None
+    }
     /// Counts the caller under its site (IPv6: /48), not its /64, so one site
     /// cannot make more attempts by moving between its /64s.
     const BY_SITE: bool = false;
@@ -411,9 +417,30 @@ impl Bucket for CreatePoolDay {
     }
 }
 
+/// Challenges count per /64 and per site: a /48 holds ten times a /64's budget
+/// however many /64s it spreads over.
+pub struct Challenges;
+impl Bucket for Challenges {
+    fn limiter(limits: &Limits) -> &RateLimiter {
+        &limits.challenges
+    }
+    fn site_limiter(limits: &Limits) -> Option<&RateLimiter> {
+        Some(&limits.challenges_site)
+    }
+}
+
+/// Sign-ins count per /64 and per site, as challenges do.
+pub struct Sessions;
+impl Bucket for Sessions {
+    fn limiter(limits: &Limits) -> &RateLimiter {
+        &limits.sessions
+    }
+    fn site_limiter(limits: &Limits) -> Option<&RateLimiter> {
+        Some(&limits.sessions_site)
+    }
+}
+
 buckets! {
-    Challenges => challenges,
-    Sessions => sessions,
     OfferPut => offer_put,
     OfferGet => offer_get,
     KitGet => kit_get,
@@ -434,8 +461,12 @@ impl<B: Bucket> FromRequestParts<AppState> for Admit<B> {
         let ClientIp(ip) = ClientIp::from_request_parts(parts, state)
             .await
             .unwrap_or_else(|never| match never {});
-        let key = if B::BY_SITE { site_key(&ip) } else { ip };
+        let site = site_key(&ip);
+        let key = if B::BY_SITE { site.clone() } else { ip };
         B::limiter(&state.limits).check(&key).await?;
+        if let Some(limiter) = B::site_limiter(&state.limits) {
+            limiter.check(&site).await?;
+        }
         Ok(Self(PhantomData))
     }
 }

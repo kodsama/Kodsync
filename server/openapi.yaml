@@ -88,7 +88,7 @@ paths:
     post:
       tags: [Sessions]
       summary: Get a single-use challenge (60 seconds)
-      description: "60 a minute per /64. IPv6 share: 200 live per /48."
+      description: "60 a minute per /64, and 600 a minute per /48. IPv6 share: 200 live per /48."
       responses:
         "201":
           description: A challenge to sign.
@@ -108,7 +108,7 @@ paths:
         removed, carrying `removal`: the signed chain entry that removed it,
         base64url. An unknown pool
         or device answers `401 signature_invalid`, as a bad signature does. 30 a
-        minute per address.
+        minute per address, and 300 a minute per /48 for IPv6.
       requestBody:
         required: true
         content:

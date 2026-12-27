@@ -111,9 +111,10 @@ chain entry of a segment, so each one counts as a write too. A device past it an
 `429 rate_limited`. An address may write 40 offer files an hour (one
 pairing writes four) and make 60 relay connects a minute (per /48 for IPv6).
 
-Rate limits are per address, with IPv6 clients counted by their /64. The challenge
-and offer tables share their per-source cap by /48, so one site's /64s cannot take a
-share each. The app reads a request body (up to 1 MiB, or 8 MiB for a pool file, within 10
+Rate limits are per address, with IPv6 clients counted by their /64. Challenges and
+sign-ins also count per /48, at ten times a /64's budget, so one site's /64s cannot
+multiply theirs. The challenge and offer tables share their per-source cap by /48, so one
+site's /64s cannot take a share each. The app reads a request body (up to 1 MiB, or 8 MiB for a pool file, within 10
 seconds) before it checks these limits, so a refused request has already cost its body.
 The bundled proxy also limits sign-in and recovery requests to 5 a second per address,
 with bursts of 30, and every other route to 50 a second, with bursts of 100. Refused

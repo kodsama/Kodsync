@@ -23,11 +23,15 @@ const DAY: Duration = Duration::from_secs(86_400);
 /// shared by all processes; on SQLite each process counts its own requests.
 pub struct Limits {
     pub challenges: RateLimiter,
+    /// Challenges per site, beside the per-/64 budget: see `Bucket::site_limiter`.
+    pub challenges_site: RateLimiter,
     pub create: RateLimiter,
     /// Pool creation per address over a day, so a source cannot keep the
     /// hourly budget spent for a whole day of pools.
     pub create_day: RateLimiter,
     pub sessions: RateLimiter,
+    /// Sign-ins per site, beside the per-/64 budget: see `Bucket::site_limiter`.
+    pub sessions_site: RateLimiter,
     /// Offer writes per address. One pairing writes four files, and a home
     /// behind one NAT pairs several devices in an evening.
     pub offer_put: RateLimiter,
@@ -66,9 +70,11 @@ impl Limits {
         };
         Self {
             challenges: limiter("challenges", 60, MINUTE),
+            challenges_site: limiter("challenges_site", 600, MINUTE),
             create: limiter("create", 10, HOUR),
             create_day: limiter("create_day", 20, DAY),
             sessions: limiter("sessions", 30, MINUTE),
+            sessions_site: limiter("sessions_site", 300, MINUTE),
             offer_put: limiter("offer_put", 40, HOUR),
             offer_get: limiter("offer_get", 120, MINUTE),
             kit_get: limiter("kit_get", 120, MINUTE),

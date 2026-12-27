@@ -288,6 +288,89 @@ async fn one_site_cannot_take_every_challenge_slot() {
     .expect(201);
 }
 
+/// A site's /64s share one challenge budget beyond each /64's own: ten /64s of
+/// one /48 make ten times a /64's challenges, then none of its /64s gets one.
+/// Another site is not touched.
+#[tokio::test]
+async fn one_site_shares_its_challenge_budget_across_its_slash_64s() {
+    let h = Harness::with_config(|c| c.max_challenges_per_address = 10_000).await;
+    for host in 0..10 {
+        for _ in 0..60 {
+            h.send(
+                Method::POST,
+                "/v1/challenges",
+                None,
+                &from(&format!("2001:db8:b:{host:x}::1")),
+                Some(json!({})),
+            )
+            .await
+            .expect(201);
+        }
+    }
+    h.send(
+        Method::POST,
+        "/v1/challenges",
+        None,
+        &from("2001:db8:b:ff::1"),
+        Some(json!({})),
+    )
+    .await
+    .expect_error(429, "rate_limited");
+    h.send(
+        Method::POST,
+        "/v1/challenges",
+        None,
+        &from("2001:db8:c::1"),
+        Some(json!({})),
+    )
+    .await
+    .expect(201);
+}
+
+/// A site's /64s share one sign-in budget beyond each /64's own, as challenges
+/// do. Attempts a /64 refuses itself charge nothing to the site, so the site's
+/// 300 are the 300 admitted, whichever /64 admitted them.
+#[tokio::test]
+async fn one_site_shares_its_sign_in_budget_across_its_slash_64s() {
+    let h = Harness::new().await;
+    let sign_in = |host: &str| {
+        let h = &h;
+        let address = format!("2001:db8:d:{host}::1");
+        async move {
+            h.send(
+                Method::POST,
+                "/v1/sessions",
+                None,
+                &[("x-forwarded-for", address.as_str())],
+                Some(json!({})),
+            )
+            .await
+        }
+    };
+    for host in 0..9 {
+        for _ in 0..30 {
+            sign_in(&format!("{host:x}")).await;
+        }
+    }
+    for _ in 0..100 {
+        sign_in("0").await.expect_error(429, "rate_limited");
+    }
+    for _ in 0..30 {
+        let reply = sign_in("9").await;
+        assert_ne!(reply.status.as_u16(), 429, "the site has budget left");
+    }
+    sign_in("a").await.expect_error(429, "rate_limited");
+    h.send(
+        Method::POST,
+        "/v1/sessions",
+        None,
+        &from("2001:db8:e::1"),
+        Some(json!({})),
+    )
+    .await
+    .expect_error(400, "invalid_request");
+}
+
 #[tokio::test]
 async fn one_address_cannot_take_every_offer_slot() {
     let h = Harness::with_config(|c| c.max_offers_per_address = 2).await;

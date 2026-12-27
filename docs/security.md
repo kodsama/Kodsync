@@ -380,7 +380,9 @@ side acts on it.
   certificate against the Mozilla root set. A private CA needs `sslrootcert=<pem file>` added to the
   URL. The bundled Postgres container serves no TLS, so `sslmode=require` fails there. Keep that
   container on the private compose network.
-- Rate limits key IPv6 clients by /64. The intake layer reads a request body before the limits check,
+- Rate limits key IPv6 clients by /64. Challenges and sign-ins also count per /48, at ten times a
+  /64's budget, so one site's /64s cannot multiply theirs; a /64's own refusal charges the site
+  nothing. The intake layer reads a request body before the limits check,
   so a refused request has already cost its body, within the budget below. It refuses a body that
   declares more than the route takes. It reads the rest as it arrives, within a per-site memory
   budget (IPv6: per /48), and stops one byte past the route's size cap. A client that has not sent a

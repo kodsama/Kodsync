@@ -22,6 +22,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   minute), so a segment of many entries can answer `429 rate_limited`.
 - Server: a registration carries at most 1024 chain entries after its genesis. More answers
   `400 invalid_request`.
+- Server: challenges and sign-ins count per /48 (IPv6) as well as per /64, at ten times a /64's
+  budget: 600 challenges and 300 sign-ins a minute per site, past which the site answers
+  `429 rate_limited`.
 - Server: a rekey to a public key another device of the pool holds or has held is refused, so a
   removed device's keys cannot sign in under an active id. A rekey to a key recorded before this
   version, with no owner, is refused too, the device's own earlier keys included.
