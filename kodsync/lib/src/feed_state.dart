@@ -1772,12 +1772,16 @@ class _FeedRead {
               c.key: c.value,
         },
     };
+    // Only the entries the chain holds place a seq: a fork loser or a refused
+    // entry carried by an accepted segment must not date the chain's entry.
     final chainAt = <int, ({String device, int seq})>{};
     for (final feed in accepted.values) {
       for (final c in feed.values) {
         for (final e in c.segment.entries) {
           if (e.kind != FeedKind.chain) continue;
           final seq = ChainEntry.parse(e.bytes).seq;
+          if (chainAt.containsKey(seq)) continue;
+          if (!chain.hasEntry(seq, await sha512(e.bytes))) continue;
           chainAt[seq] = (device: c.segment.deviceId, seq: c.segment.seq);
         }
       }
