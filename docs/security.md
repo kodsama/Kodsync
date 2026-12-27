@@ -549,7 +549,9 @@ detect is listed under the last section below.
 - **Refused reads.** A read that drops a stored chain entry no fork in that read settled (`staleChain`) is
   not acted on for membership, keys or rotation, and its rotation and countersign writes are not
   made. The sync holds its writes, as with a due rotation, and `writesHeld` says so. Only the adopted
-  chain or a verified removal takes a device's keys away.
+  chain or a verified removal takes a device's keys away. The read adopts none of its routes, and
+  applies no record from a device the held chain removed, since the read's older chain still counts
+  that device as a writer.
 
 What is closed: a rolled-back answer is refused for the device's own feed. A device holds writes it
 would seal under a key a removed device may hold. A route that shows a shorter chain than the device

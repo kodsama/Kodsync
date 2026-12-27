@@ -84,7 +84,9 @@ A reader builds the chain from the entries it can verify, whichever segment carr
   acks, whatever order it read them in:
   1. Adds by different members, each for a different new device, commute. Every one is applied, in
      ascending SHA-512 order, each on the state the others left: its actor must still be active and
-     its device still new. The smallest hash is the head that the next entry names.
+     its device still new. The smallest hash is the head that the next entry names. The stored chain
+     keeps every add applied at the seq, not only the head: a later read finds each one by its hash,
+     and a fork that settles on one of the others is admitted.
   2. Acknowledged. A member's ack is the head named in the newest seen entry of its feed. Only a
      member whose feed this read accepts votes: a stored ack of a member whose feed the read refuses
      (equivocation, rollback, broken) counts for nothing, as its fresh ack would not. Each
@@ -673,7 +675,7 @@ with them. A folder the device reached with its own login stays with the device 
 folder route, so the person does not retype credentials. The library keeps the route descriptors with
 the pool's keys and opens each route on every start.
 
-An invite that never completes lapses on a folder route after the 15-minute window, and the most senior active member removes it. The server does not lapse an invite. A device that
+An invite that never completes lapses on a folder route after the 15-minute window, and the most senior active member removes it. The server does not lapse an invite. A device whose feed the folder no longer holds or refuses is not lapsed while this device's archive holds one of its segments, since the archive proves the device joined. A device that
 has written any segment is proven and never lapses; its own member record is one such segment.
 
 ## Compaction by generation

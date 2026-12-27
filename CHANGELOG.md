@@ -68,6 +68,8 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 - a rekey cannot move a device onto keys another device holds, removed devices included.
 - a stored fork ack votes only while its member's feed is accepted in the read, so a
   device that stored an equivocating member's ack settles the fork as one that never stored it.
+- Security: a read older than the chain a device holds adopts no routes from that read and applies
+  no record from a device that chain removed.
 
 ### Changed
 
@@ -113,8 +115,10 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
   epoch the pool has moved past.
 - Chain seqs are dated from the entries the chain holds, not from a fork loser an accepted segment
   carries.
-- An invite whose device's feed the folder no longer holds is not lapsed while the archive proves
-  the device's segments.
+- An invite whose device's feed the folder no longer holds, or refuses, is not lapsed while the
+  archive proves the device's segments.
+- Commuted adds at one seq are all kept by the stored chain. A later read finds each of them: an
+  ack, a welcome or a fork that settles on the add that did not head the seq is no longer lost.
 
 ## 1.5.0 - 2026-12-26
 
