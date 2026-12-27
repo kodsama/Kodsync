@@ -70,9 +70,26 @@ final class ProfileHttpClient extends http.BaseClient {
   /// Largest request and response body.
   final int maxBodyBytes;
 
+  /// Connections of requests in flight, or of live streams the caller still
+  /// reads. [close] ends them, so a closed client leaves no exchange running.
+  final Set<PeerChannel> _open = {};
+  bool _closed = false;
+
+  @override
+  void close() {
+    _closed = true;
+    final open = [..._open];
+    _open.clear();
+    for (final link in open) {
+      unawaited(closeQuietly(link));
+    }
+    super.close();
+  }
+
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     final uri = request.url;
+    if (_closed) throw http.ClientException('the client is closed', uri);
     final body = await _collect(request.finalize());
     // Built before the dial, so a refused header costs no connection.
     final wire = _requestBytes(request, uri, body);
@@ -83,6 +100,12 @@ final class ProfileHttpClient extends http.BaseClient {
       await _dial(uri, sourcePort: sourcePort, timeout: timeout),
       timeout,
     );
+    // A close during the dial would miss this connection, so it is checked here.
+    if (_closed) {
+      await closeQuietly(link);
+      throw http.ClientException('the client is closed', uri);
+    }
+    _open.add(link);
     PeerChannel? conn;
     try {
       conn = await _secure(uri, link, anchorsPem: anchorsPem, timeout: timeout);
@@ -92,6 +115,7 @@ final class ProfileHttpClient extends http.BaseClient {
       final live = _isEventStream(head);
       if (live) link.reset(kHttpStreamMax);
       if (_bodiless(request.method, head)) {
+        _open.remove(link);
         await closeQuietly(conn);
         return http.StreamedResponse(
           const Stream.empty(),
@@ -112,12 +136,16 @@ final class ProfileHttpClient extends http.BaseClient {
           kHttpStreamMax,
           () => unawaited(closeQuietly(conn!)),
         );
-        body = _body(conn, kHttpStreamIdle, length, chunked, abandoned);
+        body = _untracked(
+          _body(conn, kHttpStreamIdle, length, chunked, abandoned),
+          () => _open.remove(link),
+        );
       } else {
         final all = BytesBuilder(copy: false);
         await for (final chunk in _body(conn, timeout, length, chunked)) {
           all.add(chunk);
         }
+        _open.remove(link);
         body = Stream.value(all.takeBytes());
       }
       return http.StreamedResponse(
@@ -129,8 +157,21 @@ final class ProfileHttpClient extends http.BaseClient {
         request: request,
       );
     } catch (_) {
+      _open.remove(link);
       await closeQuietly(conn ?? link);
       rethrow;
+    }
+  }
+
+  /// [stream], with [done] run once it ends, fails or is cancelled.
+  Stream<List<int>> _untracked(
+    Stream<List<int>> stream,
+    void Function() done,
+  ) async* {
+    try {
+      yield* stream;
+    } finally {
+      done();
     }
   }
 

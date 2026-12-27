@@ -287,6 +287,35 @@ void main() {
       skip: openSslSkip,
     );
 
+    test('a close ends an exchange in flight at once', () async {
+      final reached = Completer<void>();
+      final server = await _Server.start(identity, (session, _) async {
+        reached.complete();
+        await Future<void>.delayed(const Duration(seconds: 30));
+      });
+      addTearDown(server.close);
+      final client = clientOf(timeout: const Duration(minutes: 1));
+      final pending = client.get(server.url);
+      await reached.future;
+      client.close();
+      await expectLater(pending, throwsA(isA<PeerException>())).timeout(_wait);
+    }, skip: openSslSkip);
+
+    test('a request after close is refused', () async {
+      final server = await _Server.start(
+        identity,
+        (session, _) =>
+            _answer(session, 'HTTP/1.1 200 OK\r\nContent-Length: 2', 'hi'),
+      );
+      addTearDown(server.close);
+      final client = clientOf();
+      client.close();
+      await expectLater(
+        client.get(server.url),
+        throwsA(isA<http.ClientException>()),
+      );
+    }, skip: openSslSkip);
+
     test('cuts off an event stream nobody listens to', () async {
       final ended = Completer<Uint8List?>();
       final server = await _Server.start(identity, (session, _) async {
