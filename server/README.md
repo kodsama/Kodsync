@@ -60,8 +60,8 @@ All from the environment. A bad value stops the server at start.
 | `KODSYNC_MAX_CHALLENGES_PER_ADDRESS` | `200` | Live challenges per address (IPv6: per /48, so one site's /64s share it). Past it that source's `POST /v1/challenges` answers `503 server_busy`. |
 | `KODSYNC_MAX_OFFERS_PER_ADDRESS` | `200` | Live offers per address (IPv6: per /48). Past it that source's new offer answers `503 server_busy`. |
 | `KODSYNC_MAX_DEVICES_PER_POOL` | `32` | Devices a pool holds at once: its members, the invited and the kit. Removed devices do not count. Past it the chain's adds are not admitted, so the device gets no key and cannot sign in. The default leaves room for a family or team pool with invitations pending. A recovery is not capped: each kit admits one device. |
-| `KODSYNC_ADMIN_ADDR` | unset | Listen address for the admin routes alone, for example `127.0.0.1:8082`. A non-loopback address refuses to start unless `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND=true`. The public listener never serves `/admin`. Unset, the admin routes do not run at all, and a token in `KODSYNC_ADMIN_TOKEN_FILE` is then ignored, with a warning in the log. The compose file sets `0.0.0.0:8082` with that opt-in, and publishes no host port for it. |
-| `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND` | `false` | `true` lets `KODSYNC_ADMIN_ADDR` name a non-loopback address. The admin routes take their token over plain http, so without this the server refuses to start with such an address. Set it only when a proxy on another host reaches the admin port, and keep that network private. |
+| `KODSYNC_ADMIN_ADDR` | unset | Listen address for the admin routes alone, for example `127.0.0.1:8082`. A non-loopback address refuses to start unless `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND=true`. The public listener never serves `/admin`. Unset, the admin routes do not run at all, and a token in `KODSYNC_ADMIN_TOKEN_FILE` is then ignored, with a warning in the log. The compose file sets `172.30.250.2:8082`, the sync service's address on the `front` network, with that opt-in, and publishes no host port for it. |
+| `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND` | `false` | `true` lets `KODSYNC_ADMIN_ADDR` name a non-loopback address. The admin routes take their token over plain http, so without this the server refuses to start with such an address. Set it only for an address that no peer but the proxy can reach, as the compose file does. A wildcard address also answers on every network the container joins, so do not use one. |
 | `KODSYNC_MAX_BODY_BYTES` | `268435456` | Request body bytes held at once, across all requests (256 MiB). A request past it answers `503 server_busy`. Keep it, with the pool and database memory, under the container limit. |
 | `KODSYNC_MAX_BODY_BYTES_PER_ADDRESS` | `8388608` | Request body bytes held at once per site (IPv6: per /48), 8 MiB by default. A body holds budget only for the bytes it has sent. Past it that source's new request answers `503 server_busy`. |
 
@@ -227,7 +227,8 @@ CI cannot pass with the Postgres leg unrun. The multi-instance tests in
 `docker-compose.yml` runs the server behind nginx, which terminates TLS, and a Postgres 19
 service the server stores its data in. A public server runs Postgres; SQLite is for local,
 test and small private use. Compose puts the server on two internal networks: `front`, shared
-with the proxy alone, and `data`, shared with Postgres. Neither has a route out, so the server
+with the proxy alone, and `data`, shared with Postgres. The `front` subnet is `172.30.250.0/24`, fixed
+so the admin listener can bind the server's address on it; change both if that subnet is taken on the host. Neither has a route out, so the server
 cannot make outbound connections. Compose sets `KODSYNC_TRUST_PROXY=true` because nginx sets
 `X-Forwarded-For` to the client address it sees. The server defaults to `false`, so a
 deployment without a proxy in front never trusts that header. Do not publish port 8080
@@ -377,8 +378,8 @@ ssh -N -L 8081:127.0.0.1:8081 you.example.com   # on your machine, keep it open
 # then open http://localhost:8081/admin
 ```
 
-The admin routes listen on `KODSYNC_ADMIN_ADDR` (`8082` in the compose file), which only the
-proxy reaches. The public port never serves an admin route, so a client that reaches
+The admin routes listen on `KODSYNC_ADMIN_ADDR` (`172.30.250.2:8082` in the compose file), an address
+on the `front` network, which only the proxy reaches. Postgres, on `data`, cannot. The public port never serves an admin route, so a client that reaches
 port 8080 directly gets `404`, and without `KODSYNC_ADMIN_ADDR` no admin route runs at all.
 The shell (`/admin` and `/admin/app.js`) is served on that listener without a token: it holds
 no data, and the JSON API under `/admin/v1/` needs the token. The loopback listener serves `/admin`, the health route

@@ -35,6 +35,8 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 
 ### Security
 
+- Compose: the admin listener binds the sync service's `front` address, so the Postgres container on
+  `data` cannot reach it.
 - Dependabot waits seven days after a release before it proposes a version update.
 - CI: the build hook probe resolves the bundled OpenSSL check against the package's lockfile, so
   a new dependency release cannot change what the check loads.

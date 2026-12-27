@@ -28,11 +28,11 @@ services:
       # The file holds postgres://kodsync:<password>@postgres:5432/kodsync; see README.md, "Secrets".
       KODSYNC_DATABASE_URL_FILE: /run/secrets/database_url
       # KODSYNC_ADMIN_TOKEN_FILE: /run/secrets/admin_token
-      # The admin routes get a port of their own, which only the proxy reaches. The bind is
-      # a wildcard, which the server refuses without the opt-in below. The opt-in is safe
-      # here: the sync service publishes no host port for 8082, and its only peer on the
-      # internal front network is the proxy, which serves /admin on loopback alone.
-      KODSYNC_ADMIN_ADDR: 0.0.0.0:8082
+      # The admin routes get a port of their own. They bind the sync service's address on the
+      # front network, not a wildcard: a wildcard would also answer on the data network, where
+      # Postgres runs. That address must equal the front ipv4_address below. It is not loopback,
+      # so the server needs the opt-in; the sync service publishes no host port for 8082.
+      KODSYNC_ADMIN_ADDR: 172.30.250.2:8082
       KODSYNC_ADMIN_ALLOW_PUBLIC_BIND: "true"
       # A public server gates pool creation. One app=key per app backend.
       KODSYNC_ENTITLEMENT_KEYS: ${KODSYNC_ENTITLEMENT_KEYS:-}
@@ -58,8 +58,9 @@ services:
     # Front carries the proxy's traffic to sync; data carries the database. Sync joins
     # neither the edge network nor any route out.
     networks:
-      - front
-      - data
+      front:
+        ipv4_address: 172.30.250.2
+      data: {}
     expose:
       - "8080"
       - "8082"
@@ -165,6 +166,10 @@ networks:
   edge:
   front:
     internal: true
+    # Fixed, so the sync service can bind its admin listener to its own address here.
+    ipam:
+      config:
+        - subnet: 172.30.250.0/24
   data:
     internal: true
 

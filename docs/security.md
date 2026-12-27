@@ -140,7 +140,8 @@ side acts on it.
   `KODSYNC_TRUST_PROXY` is set, and then only its rightmost entry, which the proxy writes.
 - **Operator to admin listener**: the admin token. The admin routes run only on their own
   listener (`KODSYNC_ADMIN_ADDR`), never on the public one, and that listener refuses a
-  non-loopback address unless the operator opts in to a public bind.
+  non-loopback address unless the operator opts in to a public bind. The compose file binds it to
+  the sync service's `front` address, so only the proxy reaches it, not the Postgres container.
 - **Peer to peer**: mutual TLS with pinned ML-DSA-87 keys. A listener admits only an active
   member's key, or the chain's kit key for a recovery session.
 - **Repository to release**: the release workflow. Build jobs hold no secret or write token, the
