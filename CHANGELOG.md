@@ -31,6 +31,8 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 - `SECURITY.md` sets the signing key in the `release` environment (`gh secret set --env release`),
   says a repository secret of that name must not exist, and states the triage, fix and disclosure
   steps for a report.
+- Release: the signing step takes the key out of its environment before it runs any program, so
+  only the signing call receives it.
 - A folder path with a control character in a segment is refused.
 - `close()` is final: `serve` and offers refuse after it, and running peer sessions stop.
   Forgetting the device stops the peer server too. `PeerServer.close` waits up to 10 s for the
