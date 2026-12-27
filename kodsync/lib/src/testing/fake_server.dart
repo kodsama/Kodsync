@@ -55,6 +55,10 @@ class FakePool {
   /// The entry that removed each device, as the feeds carried it.
   final Map<String, Uint8List> removals = {};
 
+  /// Set by an active member's delete entry. Like the server, the pool then
+  /// stores nothing new and applies no later entry.
+  bool deleted = false;
+
   int get bytes => files.values.fold(0, (n, f) => n + f.bytes.length);
 }
 
@@ -307,6 +311,7 @@ class FakeServer {
           },
         );
       case 'PUT':
+        if (pool.deleted) return _err(410, 'pool_deleted');
         if (device.id == kKitDevice && root != 'recover' && root != 'clock') {
           return _err(403, 'not_permitted');
         }
@@ -552,6 +557,8 @@ class FakeServer {
     } on FormatException {
       return;
     }
+    // The kit's row holds the kit key, but the kit acts only as kKitActor.
+    if (pool.deleted || entry.actor == kKitDevice) return;
     final actor = entry.actor == kKitActor
         ? pool.devices[kKitDevice]
         : pool.devices[entry.actor];
@@ -567,6 +574,8 @@ class FakeServer {
         entry.kind == ChainKind.recoverStart ||
         entry.kind == ChainKind.recoverComplete;
     if (kit && !recovering) return;
+    // An invited device has not signed in, so it cannot end the pool.
+    if (entry.kind == ChainKind.delete && actor.status != 'active') return;
     if (entry.kind == ChainKind.remove) {
       final target = pool.devices[body.deviceId!];
       if (target == null ||
@@ -615,6 +624,8 @@ class FakeServer {
         _tokens.removeWhere(
           (_, t) => t.pool == pool.id && t.device == kKitDevice,
         );
+      case ChainKind.delete:
+        pool.deleted = true;
       default:
         break;
     }
