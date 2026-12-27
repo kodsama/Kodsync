@@ -106,7 +106,10 @@ struct Cached {
 }
 
 /// A slot an admission took. Only the refresh it was taken under can return it.
-pub struct Slot(u64);
+pub struct Slot {
+    generation: u64,
+    weight: i64,
+}
 
 const GAUGE_TTL: Duration = Duration::from_secs(1);
 
@@ -126,6 +129,19 @@ impl Gauge {
     /// Refuses with `server_busy` once the count reaches `cap`. An admission
     /// counts toward the next check, so a burst cannot overshoot by much.
     pub async fn admit(&self, db: &AnyPool, cap: i64) -> Result<Slot, ApiError> {
+        self.admit_weighted(db, cap, 1, || ApiError::server_busy(BUSY_RETRY_SECS))
+            .await
+    }
+
+    /// Admits `weight` units, such as the bytes of a write. Refuses with `full`
+    /// once the count plus `weight` passes `cap`.
+    pub async fn admit_weighted(
+        &self,
+        db: &AnyPool,
+        cap: i64,
+        weight: i64,
+        full: impl FnOnce() -> ApiError,
+    ) -> Result<Slot, ApiError> {
         let mut cached = self.cached.lock().await;
         if !cached.at.is_some_and(|t| t.elapsed() < GAUGE_TTL) {
             let query = sqlx::query_scalar(self.sql);
@@ -137,11 +153,14 @@ impl Gauge {
             cached.at = Some(Instant::now());
             cached.generation += 1;
         }
-        if cached.count >= cap {
-            return Err(ApiError::server_busy(BUSY_RETRY_SECS));
+        if cached.count + weight > cap {
+            return Err(full());
         }
-        cached.count += 1;
-        Ok(Slot(cached.generation))
+        cached.count += weight;
+        Ok(Slot {
+            generation: cached.generation,
+            weight,
+        })
     }
 
     /// Gives back the slot an admission took, for a write that did not happen.
@@ -149,8 +168,8 @@ impl Gauge {
     /// the slot, so the give-back then changes nothing.
     pub async fn release(&self, slot: Slot) {
         let mut cached = self.cached.lock().await;
-        if slot.0 == cached.generation {
-            cached.count -= 1;
+        if slot.generation == cached.generation {
+            cached.count -= slot.weight;
         }
     }
 }
@@ -173,6 +192,29 @@ pub async fn check_share<'c>(
         .await?;
     if held >= cap {
         return Err(ApiError::server_busy(BUSY_RETRY_SECS));
+    }
+    Ok(())
+}
+
+/// Refuses with `full` once `source`'s live rows hold `cap` bytes or more, with
+/// `bytes` more counted. `sql` sums the bytes of one source's rows that have not
+/// expired, taking the source and the current time. As `check_share`, concurrent
+/// requests from one source can overshoot by the bytes in flight.
+pub async fn check_share_bytes<'c>(
+    db: impl sqlx::Executor<'c, Database = sqlx::Any>,
+    sql: &'static str,
+    source: &str,
+    bytes: i64,
+    cap: i64,
+    full: impl FnOnce() -> ApiError,
+) -> Result<(), ApiError> {
+    let held: i64 = sqlx::query_scalar(sql)
+        .bind(source)
+        .bind(crate::now())
+        .fetch_one(db)
+        .await?;
+    if held + bytes > cap {
+        return Err(full());
     }
     Ok(())
 }
@@ -201,6 +243,8 @@ impl DbHealth {
 pub struct Gauges {
     pub challenges: Gauge,
     pub offers: Gauge,
+    /// Bytes of live offer files, counted in `admit_weighted`.
+    pub offer_bytes: Gauge,
     pub pools: Gauge,
     pub presences: Gauge,
 }
@@ -301,6 +345,10 @@ impl AppState {
             ),
             offers: Gauge::new(
                 "SELECT COUNT(*) FROM offer_files WHERE name = 'hello' AND expires_at > $1",
+                true,
+            ),
+            offer_bytes: Gauge::new(
+                "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM offer_files WHERE expires_at > $1",
                 true,
             ),
             pools: Gauge::new("SELECT COUNT(*) FROM pools", false),

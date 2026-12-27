@@ -100,6 +100,16 @@ impl ApiError {
         .with("limit", limit)
     }
 
+    /// The offers' byte limit, the server's or an address's share of it, is reached.
+    pub fn offer_quota(limit: i64) -> Self {
+        Self::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "quota_exceeded",
+            "The offers' byte limit is reached.",
+        )
+        .with("limit", limit)
+    }
+
     pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, code, message)
     }

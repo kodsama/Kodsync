@@ -521,7 +521,8 @@ paths:
         past the file's size (hello 16 KiB, answer 16 KiB, reveal 1 KiB, welcome
         64 KiB), `401 token_invalid` for a hello without the owner token, and
         `429` past the address budget. A live offer is capped per server
-        (`503 server_busy`) and per address.
+        (`503 server_busy`) and per address. Every file's bytes count against the
+        offers' byte limit, per server and per address: past it `507 quota_exceeded`.
       responses:
         "201": { description: The file is stored. }
         "400": { $ref: "#/components/responses/Error" }
@@ -532,6 +533,7 @@ paths:
         "413": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+        "507": { $ref: "#/components/responses/Error" }
     get:
       tags: [Offers]
       summary: Read one file of an offer
@@ -616,7 +618,8 @@ components:
         `file_exists` (409), `file_too_large` (413), `body_too_large` (413),
         `listing_too_large` (413, a folder past 16384 names),
         `quota_exceeded` (507, the pool's byte limit, three quarters of it for writes
-        that apply no chain entry; an entry that verifies but changes nothing does not count), `device_quota_exceeded` (507, a device's half of it),
+        that apply no chain entry; an entry that verifies but changes nothing does not count;
+        or the offers' byte limit), `device_quota_exceeded` (507, a device's half of it),
         `offer_gone` (410),
         `protocol_unsupported` (426), `protocol_retired` (426),
         `kit_exists` (409), `kit_not_found` (404), `rate_limited` (429, with

@@ -22,6 +22,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   minute), so a segment of many entries can answer `429 rate_limited`.
 - Server: a registration carries at most 1024 chain entries after its genesis. More answers
   `400 invalid_request`.
+- Server: offer files count their bytes against `KODSYNC_MAX_OFFER_BYTES` (256 MiB) and against
+  `KODSYNC_MAX_OFFER_BYTES_PER_ADDRESS` (16 MiB) per address or /48. Past either, a file write
+  answers `507 quota_exceeded`.
 - Server: challenges and sign-ins count per /48 (IPv6) as well as per /64, at ten times a /64's
   budget: 600 challenges and 300 sign-ins a minute per site, past which the site answers
   `429 rate_limited`.

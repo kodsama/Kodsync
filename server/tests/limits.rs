@@ -371,6 +371,118 @@ async fn one_site_shares_its_sign_in_budget_across_its_slash_64s() {
     .expect_error(400, "invalid_request");
 }
 
+/// Writes one offer file of `bytes` from `address`, with `token` as the bearer.
+async fn put_from(
+    h: &Harness,
+    address: &str,
+    offer: &str,
+    name: &str,
+    token: Option<&str>,
+    bytes: usize,
+) -> Reply {
+    h.send_bytes(
+        Method::PUT,
+        &format!("/v1/offers/{offer}/{name}"),
+        token,
+        &from(address),
+        vec![1; bytes],
+    )
+    .await
+}
+
+/// A site's offer bytes are capped beyond its /64s' own budgets, and every file
+/// of its offers counts, answer included. Another site keeps its share.
+#[tokio::test]
+async fn one_site_shares_its_offer_bytes_across_its_slash_64s() {
+    let h = Harness::with_config(|c| c.max_offer_bytes_per_address = 32 * 1024).await;
+    let (a, b, c) = (offer_id(), offer_id(), offer_id());
+    let (first, second) = ("2001:db8:f:1::1", "2001:db8:f:2::1");
+    put_from(&h, first, &a, "hello", Some(&owner_token(&a)), 8192)
+        .await
+        .expect(201);
+    put_from(&h, second, &a, "answer", None, 8192)
+        .await
+        .expect(201);
+    put_from(&h, first, &b, "hello", Some(&owner_token(&b)), 8192)
+        .await
+        .expect(201);
+    put_from(&h, second, &b, "answer", None, 8192)
+        .await
+        .expect(201);
+    put_from(&h, first, &c, "hello", Some(&owner_token(&c)), 1024)
+        .await
+        .expect_error(507, "quota_exceeded");
+    put_from(
+        &h,
+        "2001:db8:10::1",
+        &c,
+        "hello",
+        Some(&owner_token(&c)),
+        1024,
+    )
+    .await
+    .expect(201);
+}
+
+/// The server's offer bytes are one total: a site that fills it leaves none for
+/// another site.
+#[tokio::test]
+async fn the_offer_bytes_are_one_total_across_sites() {
+    let h = Harness::with_config(|c| c.max_offer_bytes = 16 * 1024).await;
+    let (a, b) = (offer_id(), offer_id());
+    put_from(
+        &h,
+        "2001:db8:11::1",
+        &a,
+        "hello",
+        Some(&owner_token(&a)),
+        8192,
+    )
+    .await
+    .expect(201);
+    put_from(
+        &h,
+        "2001:db8:11::1",
+        &b,
+        "hello",
+        Some(&owner_token(&b)),
+        8192,
+    )
+    .await
+    .expect(201);
+    put_from(
+        &h,
+        "2001:db8:12::1",
+        &offer_id(),
+        "hello",
+        Some(&owner_token(&a)),
+        1024,
+    )
+    .await
+    .expect_error(507, "quota_exceeded");
+}
+
+/// A hello the offer cap refuses gives back the bytes it took, so the bytes
+/// are still free for the answer of a live offer.
+#[tokio::test]
+async fn a_refused_hello_gives_its_offer_bytes_back() {
+    let h = Harness::with_config(|c| {
+        c.max_offers = 1;
+        c.max_offer_bytes = 16 * 1024;
+    })
+    .await;
+    let (a, b) = (offer_id(), offer_id());
+    put_from(&h, ADDRESS, &a, "hello", Some(&owner_token(&a)), 1024)
+        .await
+        .expect(201);
+    put_from(&h, ADDRESS, &b, "hello", Some(&owner_token(&b)), 8192)
+        .await
+        .expect_error(503, "server_busy");
+    put_from(&h, ADDRESS, &a, "answer", None, 15 * 1024)
+        .await
+        .expect(201);
+}
+
 #[tokio::test]
 async fn one_address_cannot_take_every_offer_slot() {
     let h = Harness::with_config(|c| c.max_offers_per_address = 2).await;

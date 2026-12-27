@@ -14,12 +14,16 @@ use crate::db::{Scope, begin_write};
 use crate::error::ApiError;
 use crate::protocol::{HELLO_MAX_BYTES, INVITE_TTL_SECS, REVEAL_MAX_BYTES, WELCOME_MAX_BYTES};
 use crate::ratelimit::{Admit, ClientIp, OfferGet, OfferPut};
-use crate::state::{AppState, check_share};
+use crate::state::{AppState, check_share, check_share_bytes};
 use crate::wire::check_id22;
 
 /// Live offers one source may hold. See `CHALLENGES_HELD`.
 const OFFERS_HELD: &str =
     "SELECT COUNT(*) FROM offer_files WHERE name = 'hello' AND source = $1 AND expires_at > $2";
+
+/// Bytes of the live offer files one source holds.
+const OFFER_BYTES_HELD: &str =
+    "SELECT COALESCE(SUM(LENGTH(data)), 0) FROM offer_files WHERE source = $1 AND expires_at > $2";
 
 /// The largest file of each name.
 fn max_bytes(name: &str) -> Option<usize> {
@@ -75,15 +79,42 @@ pub async fn put(
             state.config.max_offers_per_address,
         )
         .await?;
-        // Nothing a client sends fails after this point, only a database fault
-        // does, so the slot is not given back as a presence's is.
-        state
+    }
+    // Every file costs its bytes, whichever name it has: an offer's four files
+    // fill the table as much as its hello does. The share is checked first, so
+    // a refused write takes no slot of the server's total.
+    let bytes = data.len() as i64;
+    let share = state.config.max_offer_bytes_per_address;
+    check_share_bytes(&state.db, OFFER_BYTES_HELD, &source, bytes, share, || {
+        ApiError::offer_quota(share)
+    })
+    .await?;
+    let total = state.config.max_offer_bytes;
+    let bytes_slot = state
+        .gauges
+        .offer_bytes
+        .admit_weighted(&state.db, total, bytes, || ApiError::offer_quota(total))
+        .await?;
+    if owner.is_some() {
+        // A refused hello gives its bytes back: the write never happens.
+        if let Err(refused) = state
             .gauges
             .offers
             .admit(&state.db, state.config.max_offers)
-            .await?;
+            .await
+        {
+            state.gauges.offer_bytes.release(bytes_slot).await;
+            return Err(refused);
+        }
     }
-    store_file(&state, &offer_id, &name, &data, owner, &source, now).await
+    // Nothing a client sends fails after this point, only a database fault
+    // does, so an offer slot is not given back as a presence's is. The bytes
+    // are given back unless the file was written.
+    let stored = store_file(&state, &offer_id, &name, &data, owner, &source, now).await;
+    if !matches!(stored, Ok(StatusCode::CREATED)) {
+        state.gauges.offer_bytes.release(bytes_slot).await;
+    }
+    stored
 }
 
 /// Writes one offer file in a write transaction. `owner` is the digest of a

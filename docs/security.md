@@ -370,7 +370,8 @@ side acts on it.
 - Joining stores the new keys before erasing old data. It finishes an interrupted erase before
   anything else syncs.
 - Load shedding on the server: live challenges and offers are capped per source (IPv6: per /48) and
-  in all. Requests past `KODSYNC_MAX_CONCURRENCY` in flight are refused at once. Connections past
+  in all, and offer files are capped in bytes per source and in all, past which a write answers
+  `507 quota_exceeded`. Requests past `KODSYNC_MAX_CONCURRENCY` in flight are refused at once. Connections past
   `KODSYNC_MAX_CONNECTIONS` (1024) wait in the kernel's backlog until one closes, so a server with no
   proxy in front keeps its descriptors. Expiry sweeps delete in short batches.
 - Several server processes on one Postgres database share their state through the database alone.

@@ -44,6 +44,12 @@ pub struct Config {
     pub max_challenges_per_address: i64,
     /// Live offers one address or /48 may hold. See `max_challenges_per_address`.
     pub max_offers_per_address: i64,
+    /// Bytes of live offer files the server holds. Past it a write answers
+    /// `507 quota_exceeded`. Each offer is at most about 97 KiB.
+    pub max_offer_bytes: i64,
+    /// Bytes of live offer files one address or /48 may hold. Past it that
+    /// source's writes answer `507 quota_exceeded`.
+    pub max_offer_bytes_per_address: i64,
     /// Devices one pool holds at once: its members, the invited, and the kit.
     /// Removed devices do not count. Past it the chain's adds are not admitted,
     /// so the device gets no key. A recovery is not capped: its kit admits one device.
@@ -99,6 +105,8 @@ impl Default for Config {
             max_pools: 1_000,
             max_challenges_per_address: 200,
             max_offers_per_address: 200,
+            max_offer_bytes: 256 * 1024 * 1024,
+            max_offer_bytes_per_address: 16 * 1024 * 1024,
             max_devices_per_pool: 32,
             max_body_bytes: 256 * 1024 * 1024,
             max_body_bytes_per_address: 8 * 1024 * 1024,
@@ -308,6 +316,11 @@ impl Config {
             max_offers_per_address: positive(
                 "KODSYNC_MAX_OFFERS_PER_ADDRESS",
                 defaults.max_offers_per_address,
+            )?,
+            max_offer_bytes: positive("KODSYNC_MAX_OFFER_BYTES", defaults.max_offer_bytes)?,
+            max_offer_bytes_per_address: positive(
+                "KODSYNC_MAX_OFFER_BYTES_PER_ADDRESS",
+                defaults.max_offer_bytes_per_address,
             )?,
             max_devices_per_pool: positive(
                 "KODSYNC_MAX_DEVICES_PER_POOL",
@@ -781,6 +794,16 @@ mod tests {
             (100_000, 20_000, 1_000, 512)
         );
         assert_eq!(config.max_devices_per_pool, 32);
+        assert_eq!(
+            (config.max_offer_bytes, config.max_offer_bytes_per_address),
+            (256 * 1024 * 1024, 16 * 1024 * 1024)
+        );
+        assert_eq!(
+            load(&[("KODSYNC_MAX_OFFER_BYTES_PER_ADDRESS", "1024")], "")
+                .unwrap()
+                .max_offer_bytes_per_address,
+            1024
+        );
         assert_eq!(
             load(&[("KODSYNC_MAX_DEVICES_PER_POOL", "8")], "")
                 .unwrap()
