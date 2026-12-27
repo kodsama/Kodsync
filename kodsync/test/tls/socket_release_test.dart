@@ -301,6 +301,46 @@ void main() {
       await expectLater(pending, throwsA(isA<PeerException>())).timeout(_wait);
     }, skip: openSslSkip);
 
+    test(
+      'a close during the dial drops the connection the dial makes',
+      () async {
+        final listener = await ServerSocket.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        addTearDown(listener.close);
+        final accepted = <Socket>[];
+        final peerClosed = Completer<void>();
+        listener.listen((s) {
+          accepted.add(s);
+          s.listen((_) {}, onDone: peerClosed.complete);
+        });
+        final dialing = Completer<void>();
+        final release = Completer<void>();
+        final client = ProfileHttpClient(
+          anchorsPem: [pem],
+          timeout: _wait,
+          dial: (uri) async {
+            dialing.complete();
+            await release.future;
+            return dialPeer('127.0.0.1', listener.port, timeout: _wait);
+          },
+        );
+        final pending = client.get(
+          Uri.parse('https://127.0.0.1:${listener.port}/'),
+        );
+        await dialing.future;
+        client.close();
+        release.complete();
+        await expectLater(pending, throwsA(isA<http.ClientException>()));
+        await peerClosed.future.timeout(_wait);
+        for (final s in accepted) {
+          s.destroy();
+        }
+      },
+      skip: openSslSkip,
+    );
+
     test('a request after close is refused', () async {
       final server = await _Server.start(
         identity,

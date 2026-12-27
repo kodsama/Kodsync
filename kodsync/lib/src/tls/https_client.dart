@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:meta/meta.dart';
 
 import '../errors.dart';
 import '../peer_session.dart';
@@ -51,7 +52,11 @@ final class ProfileHttpClient extends http.BaseClient {
     this.timeout = kPeerTimeout,
     this.exchangeMax = kHttpExchangeMax,
     this.maxBodyBytes = kDefaultMaxHttpBodyBytes,
-  });
+    @visibleForTesting Future<PeerChannel> Function(Uri uri)? dial,
+  }) : _dialFor = dial;
+
+  /// Replaces the TCP dial, so a test can hold a dial open.
+  final Future<PeerChannel> Function(Uri uri)? _dialFor;
 
   /// PEM trust anchors for server certificates. Null uses OpenSSL's default
   /// verify paths.
@@ -97,7 +102,8 @@ final class ProfileHttpClient extends http.BaseClient {
     // open socket; the reset after it covers the request, the answer and, for a
     // live stream, the stream.
     final link = DeadlineChannel(
-      await _dial(uri, sourcePort: sourcePort, timeout: timeout),
+      await (_dialFor?.call(uri) ??
+          _dial(uri, sourcePort: sourcePort, timeout: timeout)),
       timeout,
     );
     // A close during the dial would miss this connection, so it is checked here.

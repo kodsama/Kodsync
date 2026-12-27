@@ -1,3 +1,6 @@
+import 'dart:ffi';
+import 'dart:io';
+
 import 'package:kodsync/src/tls/bundled.dart';
 import 'package:test/test.dart';
 
@@ -14,4 +17,20 @@ void main() {
     },
     skip: openSslSkip,
   );
+
+  test('only kodsync\'s own library file counts as the bundled OpenSSL', () {
+    expect(isBundledOpenSsl(null), isFalse);
+    expect(isBundledOpenSsl('/usr/lib/libcrypto.so.3'), isFalse);
+    expect(
+      isBundledOpenSsl('/app/Frameworks/kodsync_openssl.framework/x'),
+      isTrue,
+    );
+  });
+
+  test('the library file that holds an address is found', () {
+    final malloc = DynamicLibrary.process().lookup<Void>('malloc');
+    expect(libraryPathOf(malloc), isNotEmpty);
+    expect(libraryPathOf(nullptr), isNull);
+    expect(libraryPathOf(null), isNull);
+  }, skip: Platform.isWindows ? 'dladdr is not on Windows' : false);
 }

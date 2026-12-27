@@ -2,6 +2,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
+import 'package:meta/meta.dart';
 
 /// The OpenSSL the build hook bundled, as (libssl, libcrypto) file paths, or
 /// null when the app bundles none. Both are the one combined library.
@@ -13,13 +14,20 @@ import 'package:ffi/ffi.dart';
   final address = _addressOf(
     () => Native.addressOf<NativeFunction<Uint32 Function()>>(_openSslVersion),
   );
-  final path = (Platform.isWindows ? _windowsModulePath : _dlPath)(address);
-  // With no asset bundled, the runtime resolves the symbol in the process
-  // instead, which may find another libcrypto. Only kodsync's own file counts;
-  // Apple packaging renames it kodsync_openssl.framework.
-  if (path == null || !path.contains('kodsync_openssl')) return null;
-  return (path, path);
+  final path = (Platform.isWindows ? _windowsModulePath : libraryPathOf)(
+    address,
+  );
+  if (!isBundledOpenSsl(path)) return null;
+  return (path!, path);
 }
+
+/// Whether [path] is kodsync's own OpenSSL. With no asset bundled, the runtime
+/// resolves the probe symbol in the process instead, which may find another
+/// libcrypto. Only kodsync's own file counts; Apple packaging renames it
+/// kodsync_openssl.framework.
+@visibleForTesting
+bool isBundledOpenSsl(String? path) =>
+    path != null && path.contains('kodsync_openssl');
 
 @Native<Uint32 Function()>(
   symbol: 'OpenSSL_version_num',
@@ -46,7 +54,9 @@ final class _DlInfo extends Struct {
   external Pointer<Void> symbolAddress;
 }
 
-String? _dlPath(Pointer<Void>? address) {
+/// The file of the loaded library that holds [address], or null.
+@visibleForTesting
+String? libraryPathOf(Pointer<Void>? address) {
   if (address == null) return null;
   final dladdr = DynamicLibrary.process()
       .lookupFunction<
