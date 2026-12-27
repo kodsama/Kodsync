@@ -61,6 +61,13 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 - Server: an entry after an applied `delete` in the same segment applies nothing.
 - Server: a chain entry whose seq is past 2^63 - 1 is refused at parse, so it cannot block later kit
   entries.
+- a second signed copy of an archived segment in the folder is equivocation on every
+  device, not only on devices without the archive. The feed is refused.
+- a recover-complete whose countersign names no member is refused, so each recovery has
+  one encoding.
+- a rekey cannot move a device onto keys another device holds, removed devices included.
+- a stored fork ack votes only while its member's feed is accepted in the read, so a
+  device that stored an equivocating member's ack settles the fork as one that never stored it.
 
 ### Changed
 
@@ -94,6 +101,20 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
   server never sends.
 - Docs: a deleted pool is purged 90 days after the server applies its delete entry. The invited
   devices' authority is in `docs/security.md`. `server/migrations/README.md` lists 0013 to 0021.
+
+### Fixed
+
+- A wrap copy that opens under another naming key no longer blocks the honest copy behind it.
+- A recovery listing over a cap, or one the store cannot read, is reported as a refusal. It is not
+  read as no recovery open, and a countersign is not skipped without a word.
+- A device behind the pool's epoch does not admit a new device or make a recovery kit; a kit made
+  behind the chain would not open after the next rotation.
+- Folder writes wait while this device's keys lag the chain epoch, so no record is sealed under an
+  epoch the pool has moved past.
+- Chain seqs are dated from the entries the chain holds, not from a fork loser an accepted segment
+  carries.
+- An invite whose device's feed the folder no longer holds is not lapsed while the archive proves
+  the device's segments.
 
 ## 1.5.0 - 2026-12-26
 
