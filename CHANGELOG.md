@@ -27,6 +27,9 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 
 ### Added
 
+- `MemberView.lastSeen`: when this device first read a member's newest segment, on its own
+  clock, kept across restarts. `PoolStatus.recoveryKitPending`: a new kit waits for
+  `confirmRecoveryKit()`. (#40)
 - `WebDavStore(trustAnchorsPem:)` for a WebDAV server under a private CA.
 - Server: `kodsync healthcheck` probes a running server. The image and the compose file use it.
 

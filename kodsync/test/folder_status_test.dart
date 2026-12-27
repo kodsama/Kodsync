@@ -47,6 +47,46 @@ class _WrapFailingStore extends MemoryFolderStore {
 }
 
 void main() {
+  test('a member is last seen when its newest segment first reached this '
+      'device, and that survives a restart', () async {
+    final clock = TestClock();
+    final g = await folderGroup(2, clock: clock.call);
+    await g.syncAll();
+    final member = g.devices[1].device.id;
+    clock.ms += 60000;
+    g.adapters[1].put('notes', 'n1', 'new', modifiedMs: 1);
+    await g.devices[1].sync(g.adapters[1]);
+    final reached = clock.ms += 60000;
+    await g.owner.sync(g.ownerAdapter);
+    MemberView seen(PoolStatus s) =>
+        s.members.singleWhere((m) => m.id == member);
+    expect(
+      seen(await g.owner.status()).lastSeen,
+      DateTime.fromMillisecondsSinceEpoch(reached),
+    );
+    // A later sync that brings nothing new from the member keeps the time.
+    clock.ms += 60000;
+    await g.owner.sync(g.ownerAdapter);
+    expect(
+      seen(await g.owner.status()).lastSeen,
+      DateTime.fromMillisecondsSinceEpoch(reached),
+    );
+    final stored =
+        (await storedPoolJson(g.secrets[0]))['memberSeen']!
+            as Map<String, Object?>;
+    expect((stored[member]! as List<Object?>)[1], reached);
+  });
+
+  test('a replacement kit is pending until it is confirmed', () async {
+    final g = await folderGroup(2);
+    await g.syncAll();
+    expect((await g.owner.status()).recoveryKitPending, isFalse);
+    await g.owner.newRecoveryKit();
+    expect((await g.owner.status()).recoveryKitPending, isTrue);
+    await g.owner.confirmRecoveryKit();
+    expect((await g.owner.status()).recoveryKitPending, isFalse);
+  });
+
   group('status on a folder pool', () {
     test('lists the chain members with the owner verified', () async {
       final g = await folderGroup(3);

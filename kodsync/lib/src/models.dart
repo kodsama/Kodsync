@@ -378,6 +378,7 @@ class MemberView {
     required this.joinedLibrary,
     required this.verified,
     required this.isThisDevice,
+    this.lastSeen,
   });
 
   /// The device id.
@@ -416,6 +417,13 @@ class MemberView {
 
   /// True for the entry that describes this device.
   final bool isThisDevice;
+
+  /// When this device first read the newest segment it holds of the member's
+  /// feed, on this device's clock. Null when it holds none. A segment carries
+  /// no time of its own, so this is when the member's last write reached this
+  /// device, not when it was made; a device that has not synced for a while
+  /// shows every member as seen no later than its own last sync.
+  final DateTime? lastSeen;
 }
 
 class PoolStatus {
@@ -435,6 +443,7 @@ class PoolStatus {
     this.silentMembers = const [],
     required this.recoveryKitOld,
     required this.recoveryKitSpent,
+    this.recoveryKitPending = false,
     this.serverWarnings = const [],
   });
 
@@ -502,6 +511,11 @@ class PoolStatus {
   /// live. A device that just recovered holds the new words in
   /// [Kodsync.pendingRecoveryKit].
   final bool recoveryKitSpent;
+
+  /// True while a kit made by [Kodsync.newRecoveryKit] waits for
+  /// [Kodsync.confirmRecoveryKit]. The live kit is still the old one until
+  /// then; [Kodsync.pendingRecoveryKit] shows the new words again.
+  final bool recoveryKitPending;
 }
 
 /// What made the read refuse or flag part of the folder. Reported, never

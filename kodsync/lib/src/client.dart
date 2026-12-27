@@ -199,6 +199,10 @@ class _Pool {
   /// When this device last read the pool to its end, in epoch milliseconds.
   int? lastFullSyncMs;
 
+  /// Per member, the highest feed seq this device verified and when it first
+  /// did, in epoch milliseconds: the source of [MemberView.lastSeen].
+  final Map<String, ({int seq, int ms})> memberSeen = {};
+
   /// When the last full check of the folder ended, in epoch milliseconds. Null
   /// for a pool stored before full checks existed, which checks on its next sync.
   int? lastFullCheckMs;
@@ -551,6 +555,11 @@ class Kodsync {
           ..lastFullCheckMs = j['lastFullCheckMs'] as int?
           ..folderSnapshotSeq = j['folderSnapshotSeq']! as int;
     for (final e
+        in ((j['memberSeen'] as Map<String, Object?>?) ?? const {}).entries) {
+      final v = e.value! as List<Object?>;
+      _pool!.memberSeen[e.key] = (seq: v[0]! as int, ms: v[1]! as int);
+    }
+    for (final e
         in ((j['peerEndpoints'] as Map<String, Object?>?) ?? const {})
             .entries) {
       _pool!.peerEndpoints[e.key] = List<String>.from(
@@ -782,6 +791,11 @@ class Kodsync {
         if (p.wipePending) 'wipePending': true,
         if (p.lastFullSyncMs != null) 'lastFullSyncMs': p.lastFullSyncMs,
         if (p.lastFullCheckMs != null) 'lastFullCheckMs': p.lastFullCheckMs,
+        if (p.memberSeen.isNotEmpty)
+          'memberSeen': {
+            for (final e in p.memberSeen.entries)
+              e.key: [e.value.seq, e.value.ms],
+          },
         'members': {for (final e in _members.entries) e.key: e.value.toJson()},
         if (_recoveryKit case final k?) 'recovery': _kitToJson(k),
         if (_recoveryUnsent) 'recoveryUnsent': true,

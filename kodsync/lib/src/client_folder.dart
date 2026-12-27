@@ -869,6 +869,7 @@ extension _FolderPools on Kodsync {
     return PoolStatus(
       recoveryKitOld: _recoveryKitOld(p),
       recoveryKitSpent: chain.kitSpent,
+      recoveryKitPending: _pendingKit != null,
       poolId: p.keys.poolId,
       protocol: p.protocol,
       currentEpoch: min(chain.epoch, p.keys.currentEpoch),
@@ -891,6 +892,17 @@ extension _FolderPools on Kodsync {
     );
   }
 
+  /// Dates each member feed whose verified seq grew in [view] with now, and
+  /// forgets devices the chain no longer names.
+  void _noteMemberSeen(_Pool p, FeedView view) {
+    for (final MapEntry(key: id, value: seq) in view.seen.entries) {
+      if (seq > (p.memberSeen[id]?.seq ?? -1)) {
+        p.memberSeen[id] = (seq: seq, ms: _nowMs);
+      }
+    }
+    p.memberSeen.removeWhere((id, _) => !view.chain.members.containsKey(id));
+  }
+
   /// A member the chain admitted. Only the chain's keys verify a member, so a
   /// removed device is never shown as verified.
   MemberView _folderMember(String id, FeedMember m) {
@@ -908,6 +920,10 @@ extension _FolderPools on Kodsync {
       joinedLibrary: null,
       verified: m.active,
       isThisDevice: id == _dev.id,
+      lastSeen: switch (_requirePool.memberSeen[id]) {
+        final s? => DateTime.fromMillisecondsSinceEpoch(s.ms),
+        null => null,
+      },
     );
   }
 
@@ -1596,6 +1612,7 @@ extension _FolderPools on Kodsync {
       await _dropOrphanKeys(view);
       await _compactFolder();
       p.lastFullSyncMs = _nowMs;
+      _noteMemberSeen(p, view);
       await _persistPool();
     }
     return SyncReport(
