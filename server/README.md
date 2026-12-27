@@ -85,8 +85,9 @@ Two more limits apply inside it:
   pays like any other write, so a sybil cannot exempt itself.
 - A write that applies no chain entry stops at three quarters of the limit. The last quarter
   is kept for chain entries, so a removal is not refused for quota while other writes fill
-  the pool. Only verified chain entries count: a junk entry earns no more room than no entry.
-  Writes that apply chain entries, and recovery starts and completes, may use the whole limit.
+  the pool. Only chain entries that apply count: an entry that verifies but changes nothing earns
+  no more room than no entry, and so does a recovery file that is not a start or complete the
+  pool applies. Writes that apply chain entries, recovery files included, may use the whole limit.
 
 The budgets are per device id, and `KODSYNC_MAX_DEVICES_PER_POOL` bounds how many ids a pool
 holds, so a pool hands out at most that many budgets. A delete

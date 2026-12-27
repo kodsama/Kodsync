@@ -1726,6 +1726,101 @@ async fn a_junk_chain_entry_earns_no_chain_limit() {
     .expect_error(507, "quota_exceeded");
 }
 
+/// An entry that verifies but changes nothing earns no chain limit, nor does a
+/// junk recovery file. Past the plain limit both are refused, while a removal
+/// that applies still gets the pool's last quarter.
+#[tokio::test]
+async fn an_entry_that_changes_nothing_earns_no_chain_limit() {
+    let h = Harness::with_config(|c| c.pool_bytes = 64 * 1024).await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let carol = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    let carol_token = add_member(&h, &pool, 2, &carol).await;
+    // Carol adds dave, so the owner's budget, spent on the first two adds, is not the one
+    // that refuses him.
+    let dave = Dev::new();
+    h.write_segment(
+        &pool,
+        &carol_token,
+        &carol,
+        1,
+        &[chain(&pool, &carol, 101, Kind::Add, &device_payload(&dave))],
+    )
+    .await
+    .expect(201);
+    let dave_token = h.token(&pool.id, &dave).await;
+    // Each member fills until a refusal: its own budget or the pool's plain limit,
+    // whichever the pool's size reaches first.
+    for (token, tag) in [(&bob_token, "b"), (&carol_token, "c")] {
+        let mut i = 0;
+        loop {
+            let reply = h
+                .put_file(&pool.id, token, &format!("wraps/{tag}{i}"), vec![0; 1024])
+                .await;
+            if reply.status.as_u16() == 201 {
+                i += 1;
+                continue;
+            }
+            assert!(
+                matches!(reply.code(), "device_quota_exceeded" | "quota_exceeded"),
+                "body: {}",
+                reply.body
+            );
+            break;
+        }
+    }
+    let bytes = h
+        .sql_i64("SELECT bytes FROM pools WHERE id = $1", &pool.id)
+        .await;
+    assert!(
+        bytes + 1024 > 48 * 1024,
+        "the pool is filled past its plain limit"
+    );
+    // Dave writes with a budget of his own left, so only the pool's limit can refuse.
+    let ghost = Dev::new().id;
+    h.write_segment(
+        &pool,
+        &dave_token,
+        &dave,
+        1,
+        &[chain(
+            &pool,
+            &dave,
+            201,
+            Kind::Remove,
+            &remove_payload(&ghost),
+        )],
+    )
+    .await
+    .expect_error(507, "quota_exceeded");
+    h.write_recovery(&pool, "junk.start", b"junk".to_vec())
+        .await
+        .expect_error(507, "quota_exceeded");
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        4,
+        &[chain(
+            &pool,
+            &pool.owner,
+            104,
+            Kind::Remove,
+            &remove_payload(&bob.id),
+        )],
+    )
+    .await
+    .expect(201);
+    let removed = h
+        .sql_i64(
+            "SELECT COUNT(*) FROM devices WHERE id = $1 AND status = 'removed'",
+            &bob.id,
+        )
+        .await;
+    assert_eq!(removed, 1, "the removal that applies still goes through");
+}
+
 /// Members may add devices only up to the pool's cap. A device past it gets
 /// no key, so it cannot sign in and holds no budget.
 #[tokio::test]

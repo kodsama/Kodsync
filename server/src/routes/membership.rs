@@ -171,14 +171,15 @@ pub(crate) async fn apply_segment(
     checked: Checked,
     now_ms: i64,
     max_devices: i64,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     let segment = Segment::parse(data).map_err(|why| ApiError::invalid("body", why))?;
     let key = device_key(conn, &pool.id, &segment.device_id)
         .await?
         .ok_or_else(chain::not_permitted)?;
     still_signed(&checked.writer_key, &key, |key| segment.verify(key))?;
+    let mut applied = false;
     for (raw, verified) in segment.chain_entries().zip(checked.entry_keys) {
-        let ended = apply_entry(
+        match apply_entry(
             conn,
             pool,
             raw,
@@ -187,12 +188,17 @@ pub(crate) async fn apply_segment(
             false,
             max_devices,
         )
-        .await?;
-        if ended {
-            break;
+        .await?
+        {
+            Outcome::Ignored => {}
+            Outcome::Applied => applied = true,
+            Outcome::Ended => {
+                applied = true;
+                break;
+            }
         }
     }
-    Ok(())
+    Ok(applied)
 }
 
 /// A recovery the pool has open: the recovering device's keys, and the store
@@ -272,6 +278,16 @@ async fn entry_key(
     }
 }
 
+/// What applying a chain entry did. Only `Applied` and `Ended` changed the
+/// pool; the write that carried the entry earns the pool's last quarter only
+/// for those.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    Ignored,
+    Applied,
+    Ended,
+}
+
 /// Applies one chain entry to the devices the server lets write. Entries are
 /// taken in any order and forks are not settled here: the devices decide the
 /// chain. An entry that does not parse, verify or hold the authority its kind
@@ -291,18 +307,18 @@ pub(crate) async fn apply_entry(
     now_ms: i64,
     anchored: bool,
     max_devices: i64,
-) -> Result<bool, ApiError> {
+) -> Result<Outcome, ApiError> {
     let Ok(entry) = Entry::parse(raw) else {
-        return Ok(false);
+        return Ok(Outcome::Ignored);
     };
     let Ok(payload) = Payload::parse(entry.kind, &entry.payload) else {
-        return Ok(false);
+        return Ok(Outcome::Ignored);
     };
     let Some(key) = entry_key(conn, pool, &entry).await? else {
-        return Ok(false);
+        return Ok(Outcome::Ignored);
     };
     if verified != Some(key.as_slice()) && !chain::verify_entry(&entry, &pool.app, &pool.id, &key) {
-        return Ok(false);
+        return Ok(Outcome::Ignored);
     }
     let (kit_seq, kit_spent): (i64, i64) =
         sqlx::query_as("SELECT kit_seq, kit_spent FROM pools WHERE id = $1")
@@ -314,7 +330,7 @@ pub(crate) async fn apply_entry(
     // seq past i64::MAX, so the cast keeps the value.
     let seq = entry.seq as i64;
     if !authorized(conn, pool, &entry.actor, &payload).await? {
-        return Ok(false);
+        return Ok(Outcome::Ignored);
     }
     if let Payload::Rekey {
         sign_pub,
@@ -324,14 +340,13 @@ pub(crate) async fn apply_entry(
     } = &payload
         && !rekey_proven(pool, &entry, sign_pub, box_pub, *from_seq, new_signature)
     {
-        return Ok(false);
+        return Ok(Outcome::Ignored);
     }
-    match payload {
-        Payload::Kit { .. } if seq <= kit_seq => return Ok(false),
-        _ => {}
+    if matches!(payload, Payload::Kit { .. }) && seq <= kit_seq {
+        return Ok(Outcome::Ignored);
     }
     let now = crate::now();
-    match payload {
+    let applied = match payload {
         Payload::Add {
             device_id,
             sign_pub,
@@ -345,7 +360,9 @@ pub(crate) async fn apply_entry(
                 .await?
                 .is_some_and(|open| open.device_id == device_id);
             if !recovering && live_devices(conn, &pool.id).await? < max_devices {
-                invite(conn, pool, &device_id, &sign_pub, &box_pub, now).await?;
+                invite(conn, pool, &device_id, &sign_pub, &box_pub, now).await?
+            } else {
+                false
             }
         }
         Payload::RecoverStart {
@@ -356,11 +373,11 @@ pub(crate) async fn apply_entry(
             // Refused while the kit is spent or another recovery is open: the
             // pool holds one recovery at a time, and a spent kit starts none.
             // A device the pool knows, or whose keys it has held, starts none either.
-            if anchored
+            let starts = anchored
                 && kit_spent == 0
                 && open_recovery(conn, &pool.id).await?.is_none()
-                && admissible(conn, &pool.id, &device_id, &sign_pub, &box_pub).await?
-            {
+                && admissible(conn, &pool.id, &device_id, &sign_pub, &box_pub).await?;
+            if starts {
                 sqlx::query(
                     "INSERT INTO recovering (pool_id, device_id, sign_pub, box_pub, started_ms)
                      VALUES ($1, $2, $3, $4, $5)",
@@ -373,14 +390,16 @@ pub(crate) async fn apply_entry(
                 .execute(&mut *conn)
                 .await?;
             }
+            starts
         }
         Payload::RecoverCancel { device_id } => {
-            if open_recovery(conn, &pool.id)
+            let cancels = open_recovery(conn, &pool.id)
                 .await?
-                .is_some_and(|open| open.device_id == device_id)
-            {
+                .is_some_and(|open| open.device_id == device_id);
+            if cancels {
                 spend_kit(conn, &pool.id).await?;
             }
+            cancels
         }
         Payload::RecoverComplete { device_id } => {
             // The wait runs from the start's store time to this complete's
@@ -399,6 +418,9 @@ pub(crate) async fn apply_entry(
                 )
                 .await?;
                 spend_kit(conn, &pool.id).await?;
+                true
+            } else {
+                false
             }
         }
         Payload::Remove { device_id } => {
@@ -425,6 +447,7 @@ pub(crate) async fn apply_entry(
                 .bind(&device_id)
                 .execute(&mut *conn)
                 .await?;
+            true
         }
         Payload::Delete => {
             sqlx::query("UPDATE pools SET deleted_on = $1 WHERE id = $2")
@@ -432,7 +455,7 @@ pub(crate) async fn apply_entry(
                 .bind(&pool.id)
                 .execute(&mut *conn)
                 .await?;
-            return Ok(true);
+            return Ok(Outcome::Ended);
         }
         Payload::Rekey {
             sign_pub, box_pub, ..
@@ -447,6 +470,7 @@ pub(crate) async fn apply_entry(
             .bind(&entry.actor)
             .execute(&mut *conn)
             .await?;
+            true
         }
         Payload::Kit {
             sign_pub,
@@ -464,7 +488,7 @@ pub(crate) async fn apply_entry(
             )
             .await?
             {
-                return Ok(false);
+                return Ok(Outcome::Ignored);
             }
             remember_keys(conn, &pool.id, &sign_pub, &box_pub).await?;
             sqlx::query(
@@ -498,9 +522,14 @@ pub(crate) async fn apply_entry(
                 .bind(KIT_DEVICE)
                 .execute(&mut *conn)
                 .await?;
+            true
         }
-    }
-    Ok(false)
+    };
+    Ok(if applied {
+        Outcome::Applied
+    } else {
+        Outcome::Ignored
+    })
 }
 
 /// The authority each kind needs. Every active member holds the same: any
@@ -605,9 +634,9 @@ async fn invite(
     sign_pub: &[u8],
     box_pub: &[u8],
     now: i64,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     if !admissible(conn, &pool.id, device_id, sign_pub, box_pub).await? {
-        return Ok(());
+        return Ok(false);
     }
     sqlx::query(
         "INSERT INTO devices
@@ -625,7 +654,7 @@ async fn invite(
     .execute(&mut *conn)
     .await?;
     remember_keys(conn, &pool.id, sign_pub, box_pub).await?;
-    Ok(())
+    Ok(true)
 }
 
 /// Whether the pool may admit a device under these keys: its id is new to the

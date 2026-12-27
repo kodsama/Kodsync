@@ -21,7 +21,7 @@ use crate::db::{Backend, Scope, begin_write};
 use crate::error::ApiError;
 use crate::feed::{SEGMENT_MAX_BYTES, Segment};
 use crate::protocol::{CHAIN_ENTRY_MAX_BYTES, DEPRECATIONS, check_not_retired};
-use crate::routes::membership::{apply_entry, apply_segment, precheck_segment};
+use crate::routes::membership::{Outcome, apply_entry, apply_segment, precheck_segment};
 use crate::routes::pools::fetch_pool;
 use crate::state::AppState;
 use crate::wire;
@@ -313,26 +313,26 @@ pub async fn put(
         && parts
             .last()
             .is_some_and(|n| n.ends_with(".start") || n.ends_with(".complete"));
-    // Writes that apply chain entries may use the whole pool limit. Only
-    // entries that verified count: a junk entry earns the same limit as no
-    // entry. A member's removal of another device is also exempt from the
-    // device budget, so a member can remove a device while others fill the pool.
-    let chained = recovery_entry
-        || checked
-            .as_ref()
-            .is_some_and(|c| c.entry_keys.iter().any(Option::is_some));
+    // Writes that change the chain may use the whole pool limit. Only entries
+    // that applied count: an entry that verifies but changes nothing earns the
+    // same limit as no entry. A member's removal of another device is also
+    // exempt from the device budget, so a member can remove a device while
+    // others fill the pool.
     let removes = checked.as_ref().is_some_and(|c| c.removes);
-    if let Some(checked) = checked {
-        apply_segment(
-            &mut tx,
-            &pool,
-            &data,
-            checked,
-            now_ms,
-            state.config.max_devices_per_pool,
-        )
-        .await?;
-    }
+    let segment_applied = match checked {
+        Some(checked) => {
+            apply_segment(
+                &mut tx,
+                &pool,
+                &data,
+                checked,
+                now_ms,
+                state.config.max_devices_per_pool,
+            )
+            .await?
+        }
+        None => false,
+    };
     if is_blob_chunk(&parts) && !crate::cms::check_p3(&data, BLOB_CHUNK_CONTENT_BYTES) {
         return Err(ApiError::invalid(
             "body",
@@ -341,8 +341,8 @@ pub async fn put(
     }
     // A recovery's start and complete are kit-signed chain entries kept as
     // files: the start names the recovering device, the complete lets it in.
-    if recovery_entry {
-        apply_entry(
+    let recovery_applied = recovery_entry
+        && apply_entry(
             &mut tx,
             &pool,
             &data,
@@ -351,10 +351,10 @@ pub async fn put(
             true,
             state.config.max_devices_per_pool,
         )
-        .await?;
-    }
+        .await?
+            != Outcome::Ignored;
     let size = (data.len() as i64).max(FILE_CHARGE_MIN);
-    let limit = if chained {
+    let limit = if segment_applied || recovery_applied {
         state.config.pool_bytes
     } else {
         plain_limit(state.config.pool_bytes)

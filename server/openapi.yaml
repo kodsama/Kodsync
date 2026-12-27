@@ -616,7 +616,7 @@ components:
         `file_exists` (409), `file_too_large` (413), `body_too_large` (413),
         `listing_too_large` (413, a folder past 16384 names),
         `quota_exceeded` (507, the pool's byte limit, three quarters of it for writes
-        that apply no chain entry), `device_quota_exceeded` (507, a device's half of it),
+        that apply no chain entry; an entry that verifies but changes nothing does not count), `device_quota_exceeded` (507, a device's half of it),
         `offer_gone` (410),
         `protocol_unsupported` (426), `protocol_retired` (426),
         `kit_exists` (409), `kit_not_found` (404), `rate_limited` (429, with

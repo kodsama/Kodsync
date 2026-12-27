@@ -660,8 +660,9 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
   others fill the pool; a device removing itself pays like any write. The budget is per device id, and a pool
   holds at most `KODSYNC_MAX_DEVICES_PER_POOL` devices (32 by default), so a member cannot multiply its budget
   with devices past that cap: the chain's adds past it are not admitted. Writes that apply no chain entry stop
-  at three quarters of the limit (`507 quota_exceeded`), so the rest stays free for chain entries; only verified
-  entries count as applying one. A member relaying another device's segment does not move its cost.
+  at three quarters of the limit (`507 quota_exceeded`), so the rest stays free for chain entries. Only entries that apply count: an entry that verifies
+  but changes nothing earns no more room than no entry, and a recovery file counts only when it
+  applies as a start or complete. A member relaying another device's segment does not move its cost.
   Files written before these budgets count against nobody. A recovery file is at most one chain entry, 20 KB.
 - **Read budget on a server route**: each device may make 20,000 file reads a minute, listing and
   reading alike, and past it answers `429 rate_limited`. Writes have their own budget.
