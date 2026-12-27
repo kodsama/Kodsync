@@ -1452,7 +1452,12 @@ class Kodsync {
     final store = _requireFolder.store;
     final byHash = <String, ChainEntry>{};
     for (final device in await store.list('feeds')) {
-      for (final name in await store.list('feeds/$device')) {
+      if (!isFolderDeviceName(device)) continue;
+      // A feed the store refuses is skipped, as the sync refuses it; the
+      // entries of the feeds that do read still reach the server.
+      final names = await listReadable(store, 'feeds/$device');
+      if (names == null) continue;
+      for (final name in names) {
         if (!name.endsWith('.seg')) continue;
         // The server verifies each entry, so every copy that parses goes up:
         // a copy a route garbled must not stop the honest one from being sent.

@@ -9,7 +9,8 @@ import 'package:kodsync/src/crypto.dart'
     show SignKey, kKemPubBytes, kSignPubBytes;
 import 'package:kodsync/src/feed.dart';
 import 'package:kodsync/src/feed_writer.dart' show segmentSeqOf;
-import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
+import 'package:kodsync/src/folder_store.dart'
+    show MemoryFolderStore, checkFolderPath;
 import 'package:kodsync/testing.dart'
     show FakeServer, MemoryAdapter, MemorySecretStore;
 import 'package:test/test.dart';
@@ -23,6 +24,9 @@ import 'support/webdav_fake.dart';
 class _Share extends MemoryFolderStore {
   bool down = false;
 
+  /// Directories the share refuses to list, as a store refuses a link.
+  final Set<String> links = {};
+
   void _reach() {
     if (down) throw const SocketException('the share is offline');
   }
@@ -30,6 +34,10 @@ class _Share extends MemoryFolderStore {
   @override
   Future<List<String>> list(String dir) async {
     _reach();
+    if (links.contains(dir)) {
+      throw KodsyncException('a link in the folder is refused: $dir');
+    }
+    checkFolderPath(dir);
     return super.list(dir);
   }
 
@@ -292,6 +300,44 @@ void main() {
         g.owner.removeRoute(PoolRoute.folder(folderDescriptor(second))),
         throwsA(isA<KodsyncException>()),
       );
+    });
+
+    test(
+      'a folder entry that is not one name does not stop a server route',
+      () async {
+        final fake = FakeServer();
+        final share = _Share();
+        final g = await folderGroup(1, folder: share);
+        share.files['feeds/a:b/0.seg'] = Uint8List.fromList([1]);
+        final bridge = folderDevice(
+          'bridge',
+          1,
+          secrets: g.secrets[0],
+          folder: share,
+          httpClient: fake.client,
+        );
+        await bridge.open();
+        await bridge.addRoute(const PoolRoute.server());
+        expect(fake.pools, hasLength(1), reason: 'the server took the pool');
+      },
+    );
+
+    test('a member feed the folder refuses to list does not stop a server '
+        'route', () async {
+      final fake = FakeServer();
+      final share = _Share();
+      final g = await folderGroup(2, folder: share);
+      share.links.add('feeds/${g.devices[1].device.id}');
+      final bridge = folderDevice(
+        'bridge',
+        1,
+        secrets: g.secrets[0],
+        folder: share,
+        httpClient: fake.client,
+      );
+      await bridge.open();
+      await bridge.addRoute(const PoolRoute.server());
+      expect(fake.pools, hasLength(1), reason: 'the server took the pool');
     });
 
     test('a pool mixes routes: a device on the folder alone and one on the '

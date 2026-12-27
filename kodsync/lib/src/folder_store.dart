@@ -226,3 +226,38 @@ bool isSafeEntryName(String name) => _isPortableSegment(name);
 /// before it reaches one.
 bool isFolderDeviceName(String name) =>
     isSafeEntryName(name) && isValidDeviceId(name);
+
+/// The names one level below [dir] that a reader may follow. A name that is not
+/// one entry on every OS is dropped: the feeds refuse it as malformed, and no
+/// store can open a directory of that name. Null when the store refuses to list
+/// [dir], as it does for a link or a listing over its cap; the caller decides
+/// what that means. A route failure is the route's, so it passes through.
+Future<List<String>?> listReadable(FolderStore store, String dir) async {
+  final List<String> names;
+  try {
+    names = await store.list(dir);
+  } on RouteUnavailableException {
+    rethrow;
+  } on KodsyncException {
+    return null;
+  }
+  return names.where(isSafeEntryName).toList();
+}
+
+/// Every file under [dir], found by listing: a path with no children is a file.
+/// A folder the store refuses to list is left out, as a reader leaves out a
+/// feed it refuses.
+Future<List<String>> filesUnder(FolderStore store, String dir) async {
+  final out = <String>[];
+  for (final name in await listReadable(store, dir) ?? const <String>[]) {
+    final path = '$dir/$name';
+    final children = await listReadable(store, path);
+    if (children == null) continue;
+    if (children.isEmpty) {
+      out.add(path);
+    } else {
+      out.addAll(await filesUnder(store, path));
+    }
+  }
+  return out;
+}

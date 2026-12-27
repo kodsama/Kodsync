@@ -871,7 +871,7 @@ extension _PeerOffers on Kodsync {
       );
       // Otherwise the new device reads the pool from its routes.
       final files = _requirePool.peer
-          ? await _filesUnder(store, 'feeds')
+          ? await filesUnder(store, 'feeds')
           : const <String>[];
       for (final path in files) {
         final bytes = await store.read(path);
@@ -1381,25 +1381,11 @@ Uint8List encodeBlobFetch(String blobId, List<int> indices) => cat([
 Future<int> _heldBytes(FolderStore store, List<String> roots) async {
   var total = 0;
   for (final root in roots) {
-    for (final path in await _filesUnder(store, root)) {
+    for (final path in await filesUnder(store, root)) {
       total += (await store.read(path))?.length ?? 0;
     }
   }
   return total;
-}
-
-/// Every file under [dir], found by listing: a path with no children is a file.
-Future<List<String>> _filesUnder(FolderStore store, String dir) async {
-  final out = <String>[];
-  for (final name in await store.list(dir)) {
-    final path = '$dir/$name';
-    if ((await store.list(path)).isEmpty) {
-      out.add(path);
-    } else {
-      out.addAll(await _filesUnder(store, path));
-    }
-  }
-  return out;
 }
 
 extension _PeerRecovery on Kodsync {
@@ -1650,7 +1636,7 @@ extension _PeerRecovery on Kodsync {
     String? recipient,
   }) async {
     for (final root in roots) {
-      for (final path in await _filesUnder(store, root)) {
+      for (final path in await filesUnder(store, root)) {
         if (recipient != null && !_isWrapFor(path, recipient)) continue;
         final bytes = await store.read(path);
         if (bytes == null) continue;

@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:kodsync/src/directory_store.dart';
 import 'package:kodsync/src/folder_store.dart';
 import 'package:kodsync/src/webdav_store.dart';
 import 'package:test/test.dart';
@@ -120,4 +122,59 @@ void main() {
       );
     });
   });
+
+  group('nested listings a reader follows', () {
+    late Directory tmp;
+    late String root;
+    late DirectoryStore store;
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('kodsync-listing-');
+      root = '${tmp.path}/folder';
+      Directory(root).createSync();
+      store = DirectoryStore(root);
+    });
+    tearDown(() => tmp.deleteSync(recursive: true));
+
+    void file(String path) {
+      Directory(path).parent.createSync(recursive: true);
+      File(path).writeAsBytesSync([1]);
+    }
+
+    test('a name that is not one entry is left out of the walk', () async {
+      file('$root/feeds/a:b/0.seg');
+      file('$root/feeds/dev1/0.seg');
+      expect(await filesUnder(store, 'feeds'), ['feeds/dev1/0.seg']);
+    });
+
+    test('a link the store refuses to list is left out of the walk', () async {
+      final outside = Directory('${tmp.path}/outside')..createSync();
+      file('$root/feeds/dev1/0.seg');
+      Link('$root/feeds/dev2').createSync(outside.path);
+      expect(await filesUnder(store, 'feeds'), ['feeds/dev1/0.seg']);
+      expect(await listReadable(store, 'feeds/dev2'), isNull);
+    });
+
+    test('a listing over its cap reads as refused, not as empty', () async {
+      final capped = DirectoryStore(root, maxEntries: 1);
+      file('$root/feeds/dev1/0.seg');
+      file('$root/feeds/dev2/0.seg');
+      expect(await listReadable(capped, 'feeds'), isNull);
+      expect(await filesUnder(capped, 'feeds'), isEmpty);
+    });
+
+    test('a route failure passes through the listing', () async {
+      await expectLater(
+        listReadable(_OfflineFolder(), 'feeds'),
+        throwsA(isA<RouteUnavailableException>()),
+      );
+    });
+  });
+}
+
+/// A folder whose provider cannot be reached.
+class _OfflineFolder extends MemoryFolderStore {
+  @override
+  Future<List<String>> list(String dir) async =>
+      throw const RouteUnavailableException('the folder is offline');
 }

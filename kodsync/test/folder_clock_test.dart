@@ -137,11 +137,14 @@ void main() {
       );
       final plantedHash = await sha512(planted);
       await store.writeOnce(recoverCompletePath(plantedHash), planted);
-      await store.writeOnce('feeds/member/0.seg', Uint8List.fromList([1]));
+      await store.writeOnce(
+        'feeds/AAAAAAAAAAAAAAAAAAAAAA/0.seg',
+        Uint8List.fromList([1]),
+      );
       final now = DateTime.now();
       await File('$root/${recoverStartPath(hash)}')
           .setLastModified(now.subtract(const Duration(hours: 100)));
-      await File('$root/feeds/member/0.seg')
+      await File('$root/feeds/AAAAAAAAAAAAAAAAAAAAAA/0.seg')
           .setLastModified(now.subtract(const Duration(hours: 3)));
       await File('$root/${recoverCompletePath(plantedHash)}')
           .setLastModified(now.subtract(const Duration(hours: 4)));
@@ -192,19 +195,22 @@ void main() {
       final completion = Uint8List.fromList(List.filled(40, 8));
       final completeHash = await sha512(completion);
       await store.writeOnce(recoverCompletePath(completeHash), completion);
-      await store.writeOnce('feeds/member/notes.txt', Uint8List.fromList([1]));
+      await store.writeOnce(
+        'feeds/AAAAAAAAAAAAAAAAAAAAAA/notes.txt',
+        Uint8List.fromList([1]),
+      );
       final now = DateTime.now();
       for (var seq = 0; seq < 4; seq++) {
         await store.writeOnce(
-          'feeds/member/$seq.seg',
+          'feeds/AAAAAAAAAAAAAAAAAAAAAA/$seq.seg',
           Uint8List.fromList([seq]),
         );
-        await File('$root/feeds/member/$seq.seg')
+        await File('$root/feeds/AAAAAAAAAAAAAAAAAAAAAA/$seq.seg')
             .setLastModified(now.subtract(Duration(hours: 10 - seq)));
       }
       await File('$root/${recoverStartPath(hash)}')
           .setLastModified(now.subtract(const Duration(hours: 100)));
-      await File('$root/feeds/member/0.seg')
+      await File('$root/feeds/AAAAAAAAAAAAAAAAAAAAAA/0.seg')
           .setLastModified(now.subtract(const Duration(hours: 1)));
       await File('$root/${recoverCompletePath(completeHash)}')
           .setLastModified(now);
@@ -219,7 +225,14 @@ void main() {
 
       // Anchors a start at [base] and a completion [after] it, with no member
       // write, on a local folder.
-      Future<({DirectoryStore store, Uint8List hash, Uint8List completeHash})>
+      Future<
+        ({
+          String root,
+          DirectoryStore store,
+          Uint8List hash,
+          Uint8List completeHash,
+        })
+      >
       recoveryCompletedAfter(Duration after) async {
         final tmp = Directory.systemTemp.createTempSync('kodsync-clock-');
         addTearDown(() => tmp.deleteSync(recursive: true));
@@ -233,7 +246,12 @@ void main() {
         await File('$root/${recoverStartPath(hash)}').setLastModified(base);
         await File('$root/${recoverCompletePath(completeHash)}')
             .setLastModified(base.add(after));
-        return (store: store, hash: hash, completeHash: completeHash);
+        return (
+          store: store,
+          root: root,
+          hash: hash,
+          completeHash: completeHash,
+        );
       }
 
       test('a completion written a second after the start is contested, '
@@ -269,6 +287,62 @@ void main() {
           isFalse,
         );
       });
+
+      // A segment timed inside the contest window, so only the feed's name or
+      // its link decides whether it contests.
+      void segmentInWindow(String root, String device) {
+        final dir = Directory('$root/feeds/$device')
+          ..createSync(recursive: true);
+        File('${dir.path}/0.seg')
+          ..writeAsBytesSync([1])
+          ..setLastModifiedSync(base.add(const Duration(hours: 1)));
+      }
+
+      const member = 'AAAAAAAAAAAAAAAAAAAAAA';
+
+      test(
+        'a feed name that is not a device id is not a member write',
+        () async {
+          final r = await recoveryCompletedAfter(kRecoveryMinWait);
+          segmentInWindow(r.root, 'a:b');
+          expect(
+            await folderWritesAfterStart(r.store)(
+              r.hash,
+              'dev',
+              r.completeHash,
+            ),
+            isFalse,
+          );
+        },
+      );
+
+      test('a member write inside the window still contests', () async {
+        final r = await recoveryCompletedAfter(kRecoveryMinWait);
+        segmentInWindow(r.root, member);
+        expect(
+          await folderWritesAfterStart(r.store)(r.hash, 'dev', r.completeHash),
+          isTrue,
+        );
+      });
+
+      test(
+        'a member feed the store refuses to list keeps the contest open',
+        () async {
+          final r = await recoveryCompletedAfter(kRecoveryMinWait);
+          final outside = Directory('${Directory(r.root).parent.path}/outside')
+            ..createSync();
+          Directory('${r.root}/feeds').createSync(recursive: true);
+          Link('${r.root}/feeds/$member').createSync(outside.path);
+          expect(
+            await folderWritesAfterStart(r.store)(
+              r.hash,
+              'dev',
+              r.completeHash,
+            ),
+            isTrue,
+          );
+        },
+      );
     });
   });
 }

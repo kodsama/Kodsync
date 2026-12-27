@@ -166,6 +166,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 ### Fixed
 
+- A folder entry whose name is not one entry on every OS, or a feed a folder refuses to list (a
+  link), no longer stops a recovery's wait or a route add. The sync already refused them.
 - `completeRecovery` on a recovery a member still contests throws `KodsyncException` with code
   `recovery_waiting`, not an uncoded `IntegrityException`; a retry after the member countersigns
   completes. A chain that does not admit the device for another reason throws `IntegrityException`

@@ -74,11 +74,15 @@ RecoveryContested folderWritesAfterStart(FolderStore store) =>
         return true;
       }
       for (final device in await store.list('feeds')) {
-        if (device == deviceId) continue;
+        if (device == deviceId || !isFolderDeviceName(device)) continue;
+        final names = await listReadable(store, 'feeds/$device');
+        // A feed the store refuses may hold a write the wait must see, so the
+        // contest stands until the feed can be read.
+        if (names == null) return true;
         // Every segment is read, not only the newest: a provider may keep the
         // time of a segment that was re-stored after the start, which is not
         // in seq order.
-        for (final name in await store.list('feeds/$device')) {
+        for (final name in names) {
           final seq = segmentSeqOf(name);
           if (seq == null) continue;
           final t = await store.modifiedMs(segmentPath(device, seq));
