@@ -656,7 +656,9 @@ member takes the route the pool uses (see [integration.md](integration.md#3-new-
   unless the constructor's `directJoin` is false. A member that reaches the device directly dials it.
   With the constructor's `localDiscovery`, the listener is also advertised on the local network
   under a tag of the offer topic, and a member dials what it finds there after the QR's addresses
-  and before the server's address post. See Peers route for the session.
+  and before the server's address post. See Peers route for the session. The listener takes the same
+  inbound bounds: its first read within one second, its TLS handshake within 10 seconds, and at most
+  two handshakes per source address and eight in all.
 
 The member answers on the first route that gives it a hello. Its answer fixes the route, and the other
 routes close. A route that fails is left out, so an unreachable server still leaves the other routes

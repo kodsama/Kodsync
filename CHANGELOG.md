@@ -81,7 +81,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - `close()` is final: `serve` and offers refuse after it, and running peer sessions stop.
   Forgetting the device stops the peer server too. `PeerServer.close` waits up to 10 s for the
   connections it serves.
-- The offer listener holds a capped number of handshakes per source address.
+- The offer listener holds a capped number of handshakes per source address. Its TLS handshake has
+  the inbound bound of 10 s, not 30 s, so a QR holder that trickles bytes frees its slot sooner.
 - The OpenSSL the app bundles wins over `KODSYNC_OPENSSL_DIR`. Without a bundled library or that
   variable, loading fails with `OpenSslFailure`; no system loader path is searched for a bare name.
 - Archived segment files are readable by their owner only.

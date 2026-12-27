@@ -514,13 +514,15 @@ extension _PeerOffers on Kodsync {
     OfferKeys keys,
     PeerChannel channel,
   ) async {
-    final bounded = boundInbound(channel, kPeerHandshakeMax);
+    // Bounded like an inbound handshake: a stalled QR holder holds its slot for
+    // this long, not for the joiner's longer window.
+    final bounded = boundInbound(channel, kInboundHandshakeMax);
     try {
       final tls = await acceptOfferTls(
         bounded,
         identity: peer.identity,
         secret: keys.secret,
-        timeout: kPeerHandshakeMax,
+        timeout: kInboundHandshakeMax,
       );
       return (
         session: PeerSession(tls, peerKey: tls.peerPublicKey),

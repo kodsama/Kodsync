@@ -119,4 +119,44 @@ void main() {
       );
     }
   });
+
+  test('an offer handshake that trickles bytes is cut at the inbound bound', () async {
+    // A QR holder that keeps one slot by sending a byte at a time is cut at the
+    // inbound handshake bound, which is well under the joiner's window.
+    final newcomer = folderDevice(
+      'newcomer',
+      7,
+      peerHosts: const ['127.0.0.1'],
+    );
+    addTearDown(newcomer.close);
+    await newcomer.open();
+    final offer = await newcomer.openOffer(
+      adapter: MemoryAdapter(),
+      viaServer: false,
+    );
+    final port = int.parse(
+      parseQrText(
+        offer.qrText,
+        expectedApp: 'notes',
+      ).endpoints.single.split(':').last,
+    );
+    final socket = await Socket.connect('127.0.0.1', port);
+    addTearDown(socket.destroy);
+    // A handshake record header that promises a 16 KiB body, so the listener
+    // keeps reading while each byte that follows arrives late.
+    socket.add([0x16, 0x03, 0x03, 0x40, 0x00]);
+    final trickle = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      try {
+        socket.add([0]);
+      } on Object {
+        // The listener has closed the socket; the drain below reports it.
+      }
+    });
+    addTearDown(trickle.cancel);
+    await expectLater(
+      socket.drain<void>().timeout(const Duration(seconds: 20)),
+      completes,
+      reason: 'the handshake is cut at the inbound bound, before 30 s',
+    );
+  }, timeout: const Timeout(Duration(seconds: 30)));
 }
