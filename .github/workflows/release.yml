@@ -8,11 +8,10 @@ name: Release
 # secret of the `release` environment; SECURITY.md, "Release signing", says how to set it.
 # The workflow file comes from main, so a tag cannot change the gate. The gate refuses a
 # tag that is not on main, then runs CI on the tag, and the release needs both to pass.
-# The build and openssl jobs hold no secret and no write token, and they run the
-# third-party build tools and the OpenSSL build. The attest job runs no build code; it
-# holds the token that signs the provenance. The release job runs none of that code: it
-# checks the files' hashes, unpacks the OpenSSL archive and runs that OpenSSL only in the
-# signing step, the one step that has the key.
+# The build job holds no secret and no write token, and it runs the third-party build
+# tools. The attest job runs no build code; it holds the token that signs the provenance.
+# The release job runs none of that code. Its signing step runs OpenSSL in a container of
+# an image pinned by digest, with no network, and that step alone has the key.
 
 on:
   workflow_dispatch:
@@ -212,51 +211,20 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  openssl:
-    # Builds the OpenSSL that signs, in a job that holds no secret, so the build's code
-    # never runs on the runner that holds the key. The hash in the output is computed here
-    # and read back by the release job, so the release job's check covers transit between
-    # the jobs only; it says nothing about how this job built the archive.
-    needs: gate
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    outputs:
-      sha256: ${{ steps.pack.outputs.sha256 }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.gate.outputs.sha }}
-          persist-credentials: false
-      # Never restored from the cache: a cache another run wrote could hold a different build.
-      - uses: ./.github/actions/openssl
-        with:
-          cache: "false"
-      - name: Pack the build
-        id: pack
-        run: |
-          set -euo pipefail
-          tarball="$RUNNER_TEMP/openssl.tar.gz"
-          tar --create --gzip --file "$tarball" --directory "$RUNNER_TEMP" openssl-4.1.1
-          echo "sha256=$(sha256sum "$tarball" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: openssl
-          path: ${{ runner.temp }}/openssl.tar.gz
-          if-no-files-found: error
-          retention-days: 1
-
   release:
-    needs: [gate, build, attest, openssl]
+    needs: [gate, build, attest]
     # Holds the signing key in one step's environment only, the Sign step. The secret is
-    # readable only here, after the reviewer approves, and only for a v* tag.
+    # readable only here, after the reviewer approves, and only for a run from main.
     environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       # SHA-256 of .github/release-signing.pub.pem; SECURITY.md, "Release signing", prints it.
       RELEASE_KEY_SHA256: 84dd74bb84c1f386af2aca6c24ef7ee373e3cab43236c053252dbb098bbfc03e
+      # The OpenSSL that signs, as a container image pinned by digest. Dependabot does not
+      # update it: a new digest is a reviewed commit here. SECURITY.md, "Release signing",
+      # says how. The tag is the one current when the digest was taken, with OpenSSL 3.5.10.
+      RELEASE_SIGNER_IMAGE: alpine/openssl@sha256:f401ae0371b85a817461243aed367f9381e71189c284c8939d6f0addd97ab002
     permissions:
       contents: write
     steps:
@@ -279,24 +247,6 @@ jobs:
         # The copies here match the build job's SHA512SUMS. That is a transit check: the
         # signature covers the list as the build job wrote it, not a rebuild of the files.
         run: (cd "$RUNNER_TEMP/release" && sha512sum --check --quiet SHA512SUMS)
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: openssl
-          path: ${{ runner.temp }}/openssl
-      - name: Unpack OpenSSL
-        # Runs no program from the archive. The key is not in this step's environment, and
-        # the first program from the archive runs in the Sign step.
-        env:
-          EXPECTED_SHA256: ${{ needs.openssl.outputs.sha256 }}
-        run: |
-          set -euo pipefail
-          tarball="$RUNNER_TEMP/openssl/openssl.tar.gz"
-          # An empty or malformed expectation fails the check, so nothing unpacks unverified.
-          printf '%s  %s\n' "$EXPECTED_SHA256" "$tarball" | sha256sum --check --quiet
-          tar --extract --gzip --file "$tarball" --directory "$RUNNER_TEMP"
-          prefix="$RUNNER_TEMP/openssl-4.1.1"
-          echo "KODSYNC_OPENSSL_DIR=$prefix/lib" >> "$GITHUB_ENV"
-          echo "OPENSSL_BIN=$prefix/bin/openssl" >> "$GITHUB_ENV"
       - name: Check the public key
         # The key comes from main, not from the tag's tree, and must match the fingerprint
         # SECURITY.md publishes. A key changed on main without that fingerprint stops the release.
@@ -307,9 +257,11 @@ jobs:
           printf '%s  %s\n' "$RELEASE_KEY_SHA256" "$public_key" | sha256sum --check --quiet
       - name: Sign the checksums
         # Runs before publishing, so a missing or wrong key stops the release. This is the only
-        # step whose environment holds the key. The OpenSSL it runs is the archive from the
-        # openssl job, trusted only as far as that job's build and the hash it reported.
-        # The private key goes to openssl through a file descriptor, never to disk.
+        # step whose environment holds the key. The signer is a container with no network, a
+        # read-only root, no capabilities and no new privileges. The key comes in on stdin and
+        # sits in the container's tmpfs until the run ends, so it is in no argument, variable
+        # or mount that `docker inspect` shows. The private key goes to openssl as a file in
+        # that tmpfs, never on the runner's disk.
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
@@ -322,14 +274,25 @@ jobs:
           # Kept in an unexported variable, so only the signing call below receives the key.
           signing_key="$RELEASE_SIGNING_KEY"
           unset RELEASE_SIGNING_KEY
-          export LD_LIBRARY_PATH="$KODSYNC_OPENSSL_DIR"
-          grep --quiet '^OpenSSL 4\.1\.' <<< "$("$OPENSSL_BIN" version)"
-          sums="$RUNNER_TEMP/release/SHA512SUMS"
-          "$OPENSSL_BIN" pkeyutl -sign -inkey <(printf '%s\n' "$signing_key") \
-            -rawin -in "$sums" -out "$sums.sig"
-          "$OPENSSL_BIN" pkeyutl -verify -pubin -inkey "$public_key" \
-            -rawin -in "$sums" -sigfile "$sums.sig"
-          cat "$sums"
+          docker pull --quiet "$RELEASE_SIGNER_IMAGE" > /dev/null
+          mkdir -m 700 "$RUNNER_TEMP/signature"
+          printf '%s\n' "$signing_key" | docker run --rm --interactive --pull never \
+            --network none --read-only --tmpfs /tmp:rw,mode=1777,size=1m \
+            --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+            --env OPENSSL_CONF=/dev/null \
+            --volume "$RUNNER_TEMP/release/SHA512SUMS:/release/SHA512SUMS:ro" \
+            --volume "$RUNNER_TEMP/signature:/signature" \
+            --volume "$public_key:/release-signing.pub.pem:ro" \
+            --entrypoint sh "$RELEASE_SIGNER_IMAGE" -c '
+              (umask 077 && cat > /tmp/key.pem) &&
+              openssl version | grep -q "^OpenSSL \(3\.[5-9]\|[4-9]\)" &&
+              openssl pkeyutl -sign -inkey /tmp/key.pem -rawin -in /release/SHA512SUMS -out /signature/SHA512SUMS.sig &&
+              openssl pkeyutl -verify -pubin -inkey /release-signing.pub.pem -rawin -in /release/SHA512SUMS -sigfile /signature/SHA512SUMS.sig'
+          # The signer sees the checksums read-only and writes only the signature, and the
+          # files are checked against the checksums again after it ran.
+          mv "$RUNNER_TEMP/signature/SHA512SUMS.sig" "$RUNNER_TEMP/release/SHA512SUMS.sig"
+          (cd "$RUNNER_TEMP/release" && sha512sum --check --quiet SHA512SUMS)
+          cat "$RUNNER_TEMP/release/SHA512SUMS"
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

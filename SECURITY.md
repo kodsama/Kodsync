@@ -70,18 +70,30 @@ A release starts when someone dispatches the release workflow on `main` with the
 them. Before anything is built or signed, the workflow checks that the tagged commit is on `main`. It
 runs CI on the tag and publishes only when that run passes on the tagged commit.
 
-The image, the SBOM and the OpenSSL that signs are built in jobs that hold neither the key, the
-write token nor the token that signs provenance. Those jobs run the tagged code's build steps and the third-party build tools.
-The OpenSSL is built from the source whose SHA-256 is pinned in `.github/actions/openssl`, on
-GitHub's runner image. The release job checks each file against `SHA512SUMS`, and the OpenSSL
-archive against the hash its build job reported. Those checks catch a change between the jobs.
-They do not show how the build was done: a compromised build job could report a matching hash.
+The image and the SBOM are built in a job that holds neither the key, the write token nor the token
+that signs provenance. That job runs the tagged code's build steps and the third-party build tools.
+
+The signature is made in a container of `alpine/openssl`, an OpenSSL 3.5 CLI image named by digest in
+`RELEASE_SIGNER_IMAGE` in `release.yml`. The container has no network, a read-only root, no
+capabilities and no new privileges. The key arrives on stdin and sits in the container's tmpfs until
+the run ends. It is in no argument, environment variable or mount, so `docker inspect` does not show
+it. The signer reads no configuration file, runs as the runner's user, sees `SHA512SUMS` read-only and
+can write only the signature. Before signing, the release job checks each file against `SHA512SUMS`.
+The signing step then verifies the new signature with the public key from `main` and checks the files
+against `SHA512SUMS` again.
+
 The signature shows that the key was used on `SHA512SUMS`. It does not show that the files came
 from the tagged code. The gate and CI on the tag are what tie the files to it. The public key is
 checked against the fingerprint below. Each release also carries a build provenance attestation
 for the image archive, the SBOM and `SHA512SUMS`, signed in a job of its own that runs no build
 code. It is published as `kodsync-server-<tag>.intoto.jsonl` and in the repository's
 attestations; `gh attestation verify` checks it, and it names the workflow run that built them.
+
+The signer image is updated by hand. Dependabot does not change it: its docker ecosystem reads
+Dockerfiles and compose files, not workflow files. To update it, pull the new tag, check that its
+OpenSSL is 3.5 or later and that a sign and verify round trip works with a throwaway key, then set
+`RELEASE_SIGNER_IMAGE` to the new digest in a commit to `main`, with the tag and OpenSSL version in
+the comment. The digest is what the release trusts, so that commit is what gets reviewed.
 
 The maintainer makes the key pair once, with OpenSSL 3.5 or later. Check with
 `openssl version`. macOS's own `openssl` is too old; use Homebrew's `openssl@4`.

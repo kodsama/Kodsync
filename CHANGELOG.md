@@ -40,6 +40,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - OpenSSL binaries: each bundled file has a build provenance attestation, checked with `gh attestation
   verify`.
 - Release: every job has a time limit, so a stalled build cannot hold the signing job open.
+- Release: the signature is made in a container of an OpenSSL 3.5 image pinned by digest, with no
+  network, and the key is sent on stdin.
 - Release: started by dispatching the workflow on `main` with the tag as input. The workflow file,
   the gate and the signing key come from `main`, so a tag cannot change them.
 - Dependabot waits seven days after a release before it proposes a version update.
