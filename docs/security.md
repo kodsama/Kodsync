@@ -877,6 +877,13 @@ them. The punch connects the devices directly, so the server never sees its pack
 reveals its public address and port to the other member only. A member's key is still needed to open the
 session that carries them.
 
+A punch dials the address the other member reports for itself inside that session, so a member can name any
+public address as a punch target. The rule is kept as it is. The same member can already name any public
+address as an endpoint in its presence, which the device dials directly, so a punch adds no reach. A device
+that cannot punch to a target waits an hour (`kPunchRetryAfter`) before it tries that peer again, so one
+target costs one punch window of 10 seconds per hour per peer. A narrower rule would have to match the
+address the relay saw, and no device learns that address.
+
 Endpoints come from other members, so a hostile member chooses where a device dials. Name lookups are bounded by
 the dial's own timeout, so a resolver that never answers holds a dial for no longer than the dial itself. The dial refuses
 unspecified, link-local and multicast addresses. An IPv6 form that carries an IPv4 address (IPv4-mapped,
