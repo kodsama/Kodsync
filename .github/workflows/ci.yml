@@ -176,7 +176,7 @@ jobs:
         with:
           sdk: ${{ env.DART_VERSION }}
       - uses: ./.github/actions/openssl
-      - run: dart pub get
+      - run: dart pub get --enforce-lockfile
       - run: dart format --output=none --set-exit-if-changed .
       - run: dart analyze --fatal-infos
 
@@ -200,7 +200,7 @@ jobs:
         with:
           sdk: ${{ env.DART_VERSION }}
       - uses: ./.github/actions/openssl
-      - run: dart pub get
+      - run: dart pub get --enforce-lockfile
         working-directory: kodsync
       - run: bash tool/e2e.sh
 
@@ -247,7 +247,7 @@ jobs:
         run: |
           brew install openssl@4
           echo "KODSYNC_OPENSSL_DIR=$(brew --prefix openssl@4)/lib" >> "$GITHUB_ENV"
-      - run: dart pub get
+      - run: dart pub get --enforce-lockfile
       - run: dart test
 
   coverage:
@@ -287,7 +287,7 @@ jobs:
         with:
           sdk: ${{ env.DART_VERSION }}
       - uses: ./.github/actions/openssl
-      - run: dart pub get
+      - run: dart pub get --enforce-lockfile
         working-directory: kodsync
       - run: bash tool/coverage.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

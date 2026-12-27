@@ -57,7 +57,7 @@ if [[ "$quick" == false ]]; then
   step "server: test on Postgres" "$root" server/tool/test-postgres.sh
 fi
 
-step "package: pub get" "$root/kodsync" dart pub get
+step "package: pub get" "$root/kodsync" dart pub get --enforce-lockfile
 step "package: format" "$root/kodsync" dart format --output=none --set-exit-if-changed lib test tool
 step "package: analyze" "$root/kodsync" dart analyze --fatal-infos
 step "package: test" "$root/kodsync" dart test

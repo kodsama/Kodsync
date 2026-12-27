@@ -51,5 +51,5 @@ EOF
 # package is tested with, not whatever pub resolves to on the day the check runs.
 cp "$root/kodsync/pubspec.lock" "$app/pubspec.lock"
 cd "$app"
-dart pub get >/dev/null
+dart pub get --enforce-lockfile >/dev/null
 env -u KODSYNC_OPENSSL_DIR dart run bin/probe.dart
