@@ -822,6 +822,73 @@ void main() {
       }
     });
 
+    test('a push whose only other answer fails its chain check is an integrity '
+        'failure, not a retry that ends in a wraps fetch', () async {
+      final r = await started();
+      try {
+        r.a.adapter.put('notes', 'n1', 'hello', modifiedMs: 1);
+        await r.a.sync.sync(r.a.adapter);
+        await waitAndCountersign(r);
+
+        // The member's snapshot is the complete's first connection. Its push is
+        // the second, and it drops, so the member never applies the complete.
+        // The member re-posts its presence before the responder's, so the
+        // member is listed first and the responder is the push's last word.
+        fake.advanceClock(const Duration(minutes: 3));
+        await r.a.sync.exchangePresences([r.relay.endpoint]);
+        r.relay.dropAt(2);
+
+        // A responder that is no member answers after the member, so the push's
+        // last word is its failed chain check.
+        final identity = TlsIdentity.fromSeed(
+          Uint8List.fromList(List.filled(kMlDsaSeedBytes, 7)),
+        );
+        addTearDown(identity.close);
+        final listener = await listenPeer('127.0.0.1', 0);
+        addTearDown(listener.close);
+        listener.connections.listen((channel) async {
+          final tls = await acceptPeerTls(
+            channel,
+            identity: identity,
+            admit: (_) => true,
+          );
+          final session = PeerSession(tls, peerKey: tls.peerPublicKey);
+          await session.send(Uint8List.fromList([0x03]));
+        });
+        final kitId = await kitIdOf(await decodeBip39(r.words));
+        final topic = await recoveryTopic(
+          kitId: kitId,
+          app: 'notes',
+          poolId: normalizePoolId(r.kit.poolId)!,
+        );
+        final presence = await sealRecoveryPresence(
+          kitId: kitId,
+          app: 'notes',
+          poolId: normalizePoolId(r.kit.poolId)!,
+          topic: topic,
+          deviceId: 'FAKERESPONDER0000000',
+          endpoints: ['127.0.0.1:${listener.port}'],
+          random: Random(12),
+        );
+        await SyncApi(
+          env.server,
+          client: env.client,
+        ).putPresence(topic, presence);
+
+        await expectLater(
+          r.b.sync.completeRecovery(
+            poolId: r.kit.poolId,
+            words: r.words,
+            adapter: r.b.adapter,
+            route: const PoolRoute.peers(),
+          ),
+          throwsA(isA<IntegrityException>()),
+        );
+      } finally {
+        await r.serve.close();
+      }
+    });
+
     test('a recovery completes with no outside clock: the countersign is the '
         'whole wait', () async {
       final r = await started(serverDown: true);
