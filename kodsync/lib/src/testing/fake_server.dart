@@ -1,3 +1,7 @@
+// Test double: the fake server and adapter that apps and this package's tests
+// drive. Its lines are the double itself, not behaviour under test.
+// coverage:ignore-file
+
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
