@@ -317,6 +317,28 @@ jobs:
           again="$(docker image inspect --format '{{.Id}}' kodsync:again)"
           echo "first $first, again $again"
           test "$first" = "$again"
+      - name: Show what differs between the two builds
+        if: failure()
+        run: |
+          set -euo pipefail
+          docker version --format '{{.Server.Version}}'
+          for tag in ci again; do
+            echo "== $tag"
+            docker image inspect --format '{{json .RootFS.Layers}}' "kodsync:$tag"
+            docker image inspect --format '{{.Created}}' "kodsync:$tag"
+            docker history --no-trunc --format '{{.CreatedAt}} {{.CreatedBy}}' "kodsync:$tag" | cut -c1-160
+            dir="$RUNNER_TEMP/$tag"
+            mkdir -p "$dir"
+            docker save "kodsync:$tag" | tar -x -C "$dir"
+            find "$dir" -type f | while read -r f; do
+              if tar -tf "$f" >/dev/null 2>&1; then
+                tar -tvf "$f" | grep -E 'kodsync$|data/?$|usr/local/bin/?$|out/?$' || true
+                if grep -qx 'usr/local/bin/kodsync' <<< "$(tar -tf "$f")"; then
+                  tar -xOf "$f" usr/local/bin/kodsync | sha256sum
+                fi
+              fi
+            done
+          done
       # The deployment job runs this same image, so it is built once.
       - name: Save the image
         run: |
