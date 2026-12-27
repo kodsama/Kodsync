@@ -18,10 +18,11 @@ the pull request or the [changelog](CHANGELOG.md), so they can be found later.
 
 ## Releases
 
-A release is a `v*` tag on `main`. The tag itself is not signed; the release's checksums are,
+A release is a `v*` tag on a commit of `main`, published by a run of the release workflow started
+from `main` with the tag as its input. The tag itself is not signed; the release's checksums are,
 with ML-DSA-87. The release workflow and the checks it runs are in [SECURITY.md](SECURITY.md),
 "Release signing". Each release's notes are its changelog section. Publishing waits for approval
-in the `release` environment; while the project has one maintainer, the person who pushes the tag
+in the `release` environment; while the project has one maintainer, the person who starts the run
 also approves it.
 
 ## Continuity

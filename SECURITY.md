@@ -60,11 +60,15 @@ it publishes, and fails if the key does not match, so no unsigned release goes o
 
 `RELEASE_SIGNING_KEY` must be a secret of the `release` environment only. A repository
 secret of that name is readable by every workflow of the repository, so none may exist. The
-environment requires a reviewer's approval before the release job runs, and it accepts only
-`v*` tags. Only the Sign step of that job has the secret in its environment. No other step of
-the job, and no other job, has it. Before anything is built or signed, the workflow checks that
-the tagged commit is on `main`. It runs CI on the tag and publishes only when that run passes on
-the tagged commit.
+environment requires a reviewer's approval before the release job runs, and its deployment
+branches are `main` only. Only the Sign step of that job has the secret in its environment. No
+other step of the job, and no other job, has it.
+
+A release starts when someone dispatches the release workflow on `main` with the tag as its input:
+`gh workflow run release.yml -R kodsama/Kodsync --ref main -f tag=vX.Y.Z`. The input must match
+`vX.Y.Z`. The workflow file, the gate and the public key are read from `main`, so a tag cannot change
+them. Before anything is built or signed, the workflow checks that the tagged commit is on `main`. It
+runs CI on the tag and publishes only when that run passes on the tagged commit.
 
 The image, the SBOM and the OpenSSL that signs are built in jobs that hold neither the key, the
 write token nor the token that signs provenance. Those jobs run the tagged code's build steps and the third-party build tools.

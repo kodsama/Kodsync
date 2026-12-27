@@ -288,7 +288,8 @@ The threat model, what each actor can and cannot do, and the known limits are in
   [changelog](CHANGELOG.md) says when. Each pool records
   the protocol it is on; each device reports the range it supports. See
   [Versioning rules](docs/protocol.md#versioning-rules).
-- Each release is a `v*` tag. Its GitHub release carries the server image, an SBOM and SHA-512
+- Each release is a `v*` tag on `main`, published by a run of the release workflow started on `main`.
+  Its GitHub release carries the server image, an SBOM and SHA-512
   checksums signed with ML-DSA-87, and, after 1.5.0, a build provenance bundle. Its notes are the version's
   [changelog](CHANGELOG.md) section. [SECURITY.md](SECURITY.md) shows how to verify the files.
 

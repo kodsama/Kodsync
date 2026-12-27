@@ -25,6 +25,11 @@ Everyone here follows the [code of conduct](CODE_OF_CONDUCT.md). How decisions a
 - `shellcheck`, and Docker for the Postgres tests (`server/tool/test-postgres.sh`) and the image.
 - `tool/check.sh` runs every gate; `tool/coverage.sh` adds the coverage floors.
 
+## Releases
+
+Maintainers cut releases; contributors do not need to. The steps are in
+[GOVERNANCE.md](GOVERNANCE.md), "Releases", and [SECURITY.md](SECURITY.md), "Release signing".
+
 ## Reporting a bug
 
 Open a [GitHub issue](https://github.com/kodsama/Kodsync/issues) with the Kodsync version, the

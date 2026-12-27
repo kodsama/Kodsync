@@ -1,8 +1,8 @@
 # Changelog
 
 Changes to the Dart package (`kodsync/`) and the server (`server/`). The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Tags `v*` start the release
-workflow, which publishes the server image, its SBOM and checksums, signed with ML-DSA-87.
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dispatching the release workflow on
+`main` with a `v*` tag publishes the server image, its SBOM and checksums, signed with ML-DSA-87.
 
 ## Unreleased
 
@@ -37,6 +37,8 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 
 - Compose: the admin listener binds the sync service's `front` address, so the Postgres container on
   `data` cannot reach it.
+- Release: started by dispatching the workflow on `main` with the tag as input. The workflow file,
+  the gate and the signing key come from `main`, so a tag cannot change them.
 - Dependabot waits seven days after a release before it proposes a version update.
 - CI: the build hook probe resolves the bundled OpenSSL check against the package's lockfile, so
   a new dependency release cannot change what the check loads.

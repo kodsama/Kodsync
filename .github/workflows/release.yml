@@ -1,20 +1,26 @@
 name: Release
 
-# A tag v* publishes a GitHub release with the server image, its Rust dependency
+# A release is started by hand: dispatch this workflow on main with a v* tag as its
+# input. It publishes a GitHub release with the server image, its Rust dependency
 # SBOM, SHA-512 checksums, an ML-DSA-87 signature of those checksums and a build
 # provenance bundle. The notes are the tag's CHANGELOG section. The image is saved as
 # an archive, not pushed to a registry. The signing key is the RELEASE_SIGNING_KEY
 # secret of the `release` environment; SECURITY.md, "Release signing", says how to set it.
-# The gate job refuses a tag that is not on main, then runs CI on the tag, and the
-# release needs both to pass. The build and openssl jobs hold no secret and no write
-# token, and they run the third-party build tools and the OpenSSL build. The attest job
-# runs no build code; it holds the token that signs the provenance. The release job runs
-# none of that code: it checks the files' hashes, unpacks the OpenSSL archive and runs
-# that OpenSSL only in the signing step, the one step that has the key.
+# The workflow file comes from main, so a tag cannot change the gate. The gate refuses a
+# tag that is not on main, then runs CI on the tag, and the release needs both to pass.
+# The build and openssl jobs hold no secret and no write token, and they run the
+# third-party build tools and the OpenSSL build. The attest job runs no build code; it
+# holds the token that signs the provenance. The release job runs none of that code: it
+# checks the files' hashes, unpacks the OpenSSL archive and runs that OpenSSL only in the
+# signing step, the one step that has the key.
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, vX.Y.Z, on a commit of main"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -32,37 +38,74 @@ jobs:
     permissions:
       contents: read
       actions: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      sha: ${{ steps.tag.outputs.sha }}
     steps:
-      # The history holds origin/main for the ancestor check below.
+      # The history holds origin/main for the ancestor check below, and the tags.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Require the tag to be on main
-        # A tag on a branch never reviewed into main would otherwise be built and signed.
+      - name: Require a run from main
+        # The gate, the signing key and the release steps are read from this branch. A run
+        # from any other branch would take them from that branch.
         run: |
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error title=Tag::$GITHUB_REF_NAME is not on main. Nothing was built or published." >&2
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error title=Ref::Run this workflow on main. Nothing was built or published." >&2
             exit 1
           fi
-      - name: Require the tag to match the manifests and the changelog
-        # The package reports kLibraryVersion on every session; a tag cut before the bump
-        # would ship a package whose manifest and reports disagree.
+      - id: tag
+        name: Resolve the tag
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
-          tag="${GITHUB_REF_NAME#v}"
-          lib=$(sed -n "s/^const String kLibraryVersion = '\(.*\)';/\1/p" kodsync/lib/src/config.dart)
-          pub=$(sed -n 's/^version: //p' kodsync/pubspec.yaml)
-          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' server/Cargo.toml | head -n 1)
+          set -euo pipefail
+          # The name is checked before any command sees it.
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error title=Tag::$TAG is not a release tag, vX.Y.Z. Nothing was published." >&2
+            exit 1
+          fi
+          if ! sha=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}"); then
+            echo "::error title=Tag::$TAG does not exist. Nothing was published." >&2
+            exit 1
+          fi
+          # A tag on a branch never reviewed into main would otherwise be built and signed.
+          if ! git merge-base --is-ancestor "$sha" origin/main; then
+            echo "::error title=Tag::$TAG is not on main. Nothing was built or published." >&2
+            exit 1
+          fi
+          {
+            echo "tag=$TAG"
+            echo "sha=$sha"
+          } >> "$GITHUB_OUTPUT"
+      - name: Require the tag to match the manifests and the changelog
+        # The checks read the tagged commit, so they name the tag's own version. The package
+        # reports kLibraryVersion on every session; a tag cut before the bump would ship a
+        # package whose manifest and reports disagree.
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          SHA: ${{ steps.tag.outputs.sha }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          git show "$SHA:kodsync/lib/src/config.dart" > "$RUNNER_TEMP/config.dart"
+          git show "$SHA:kodsync/pubspec.yaml" > "$RUNNER_TEMP/pubspec.yaml"
+          git show "$SHA:server/Cargo.toml" > "$RUNNER_TEMP/Cargo.toml"
+          git show "$SHA:CHANGELOG.md" > "$RUNNER_TEMP/CHANGELOG.md"
+          lib=$(sed -n "s/^const String kLibraryVersion = '\(.*\)';/\1/p" "$RUNNER_TEMP/config.dart")
+          pub=$(sed -n 's/^version: //p' "$RUNNER_TEMP/pubspec.yaml")
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' "$RUNNER_TEMP/Cargo.toml" | awk 'NR == 1')
           for v in "$lib" "$pub" "$crate"; do
-            if [ "$v" != "$tag" ]; then
-              echo "::error title=Version::Tag $GITHUB_REF_NAME, kLibraryVersion $lib, pubspec $pub, Cargo $crate must agree. Nothing was published." >&2
+            if [ "$v" != "$version" ]; then
+              echo "::error title=Version::Tag $TAG, kLibraryVersion $lib, pubspec $pub, Cargo $crate must agree. Nothing was published." >&2
               exit 1
             fi
           done
           # The release notes are this section; checked here so a missing one stops the
           # release before anything is built.
-          if ! grep --quiet --fixed-strings "## $tag - " CHANGELOG.md; then
-            echo "::error title=Changelog::CHANGELOG.md has no section for $tag. Nothing was published." >&2
+          if ! grep --quiet --fixed-strings "## $version - " "$RUNNER_TEMP/CHANGELOG.md"; then
+            echo "::error title=Changelog::CHANGELOG.md has no section for $version. Nothing was published." >&2
             exit 1
           fi
       - name: Run CI on the tag
@@ -71,17 +114,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          SHA: ${{ steps.tag.outputs.sha }}
         run: |
           set -euo pipefail
           id=$(gh api --method POST "repos/$GH_REPO/actions/workflows/ci.yml/dispatches" \
-            -f ref="$GITHUB_REF" -F return_run_details=true --jq .workflow_run_id)
+            -f ref="refs/tags/$TAG" -F return_run_details=true --jq .workflow_run_id)
           echo "CI run $id"
           # A failed status read is retried on the next round.
           while [ "$(gh run view "$id" --json status --jq .status || true)" != completed ]; do
             sleep 30
           done
           result=$(gh run view "$id" --json conclusion,headSha --jq '"\(.conclusion) \(.headSha)"')
-          if [ "$result" != "success $GITHUB_SHA" ]; then
+          if [ "$result" != "success $SHA" ]; then
             echo "::error title=CI::CI run $id ended: $result. Nothing was published." >&2
             exit 1
           fi
@@ -94,20 +139,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
       - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-cyclonedx@0.5.10
       - name: Build the server image
         # Dated to the tag's commit, so anyone can rebuild the same image ID from the tag.
+        env:
+          TAG: ${{ needs.gate.outputs.tag }}
         run: |
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
-          docker build --build-arg SOURCE_DATE_EPOCH --tag "kodsync:${GITHUB_REF_NAME}" server
-          docker image inspect --format '{{.Id}}' "kodsync:${GITHUB_REF_NAME}"
+          docker build --build-arg SOURCE_DATE_EPOCH --tag "kodsync:${TAG}" server
+          docker image inspect --format '{{.Id}}' "kodsync:${TAG}"
       - name: Write the artifacts
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.gate.outputs.tag }}
         run: |
           mkdir release
           docker save "kodsync:${TAG}" | gzip > "release/kodsync-server-${TAG}.tar.gz"
@@ -126,7 +174,7 @@ jobs:
   attest:
     # Signs the build provenance in a job of its own, so the OIDC token that signs it is
     # never in reach of the image build, cargo-cyclonedx or any other third-party build code.
-    needs: build
+    needs: [gate, build]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -151,7 +199,7 @@ jobs:
       - name: Name the bundle
         env:
           BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.gate.outputs.tag }}
         run: |
           mkdir "$RUNNER_TEMP/provenance"
           cp "$BUNDLE" "$RUNNER_TEMP/provenance/kodsync-server-${TAG}.intoto.jsonl"
@@ -176,6 +224,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
       # Never restored from the cache: a cache another run wrote could hold a different build.
       - uses: ./.github/actions/openssl
@@ -281,13 +330,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          SHA: ${{ needs.gate.outputs.sha }}
         run: |
           set -euo pipefail
-          # The files were built from GITHUB_SHA; a tag moved since names other code.
+          # The files were built from the tagged commit; a tag moved since names other code.
           tagged=$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)
-          if [ "$tagged" != "$GITHUB_SHA" ]; then
-            echo "::error title=Tag::$TAG now names $tagged, not $GITHUB_SHA. Nothing was published." >&2
+          if [ "$tagged" != "$SHA" ]; then
+            echo "::error title=Tag::$TAG now names $tagged, not $SHA. Nothing was published." >&2
             exit 1
           fi
           # Only the files the signed manifest lists, and the manifest and its signature.
@@ -304,10 +354,10 @@ jobs:
           # The notes are this version's CHANGELOG section. Generated notes list pull
           # requests, and most changes reach main without one.
           notes="$RUNNER_TEMP/notes.md"
-          awk -v v="${TAG#v}" '
+          git show "$SHA:CHANGELOG.md" | awk -v v="${TAG#v}" '
             index($0, "## " v " - ") == 1 { on = 1; next }
             on && /^## / { exit }
-            on { print }' CHANGELOG.md > "$notes"
+            on { print }' > "$notes"
           if ! grep --quiet '[^[:space:]]' "$notes"; then
             echo "::error title=Release notes::CHANGELOG.md has no section for ${TAG#v}. Nothing was published." >&2
             exit 1
