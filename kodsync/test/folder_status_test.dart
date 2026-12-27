@@ -160,8 +160,14 @@ void main() {
 
       store.failWraps = false;
       await g.owner.sync(g.ownerAdapter);
+      // The rotation landed, but this member's keys still sit at the old epoch
+      // until it reads the new wrap, so its writes stay held.
+      final lagging = await g.devices[1].status();
+      expect(lagging.rotationDue, isFalse);
+      expect(lagging.writesHeld, isTrue);
+
+      await g.devices[1].sync(g.adapters[1]);
       final landed = await g.devices[1].status();
-      expect(landed.rotationDue, isFalse);
       expect(landed.writesHeld, isFalse);
     });
 
