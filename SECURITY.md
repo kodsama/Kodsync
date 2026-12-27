@@ -43,7 +43,8 @@ there is welcome.
 Each tag names the exact commit its release files are built from. The release workflow
 attaches the image archive (`kodsync-server-<tag>.tar.gz`), an SBOM of the Rust dependencies
 (`kodsync-server-<tag>.cdx.json`), `SHA512SUMS`, its signature `SHA512SUMS.sig` and the build provenance bundle
-(`kodsync-server-<tag>.intoto.jsonl`). Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
+(`kodsync-server-<tag>.intoto.jsonl`; releases up to 1.5.0 have no bundle, and their provenance is
+in the repository's attestations only). Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Release signing
 
@@ -111,9 +112,10 @@ The fingerprint check prints `release-signing.pub.pem: OK`. The signature check 
 `Signature Verified Successfully`. The third command prints `OK` for each file. The attestation
 check names the workflow run that built the archive. Add
 `--bundle kodsync-server-<tag>.intoto.jsonl` to check it against the bundle from the release
-instead of the repository's attestation store. On macOS, use `shasum -a 512 -c SHA512SUMS`
-for the third. The key is only as trusted as the repository that holds it, and the fingerprint
-above is the anchor that does not come from the tag you download.
+instead of the repository's attestation store. On macOS, use `shasum -a 256 -c -` for the first
+check and `shasum -a 512 -c SHA512SUMS` for the third. The key is only as trusted as the
+repository that holds it, and the fingerprint above is the anchor that does not come from the tag
+you download.
 
 The image build is reproducible, so the archive can also be checked against the source. Rebuild it
 from the tag on linux/amd64, dated to the tag's commit, and compare the layer digests with the

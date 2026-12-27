@@ -15,6 +15,16 @@ Everyone here follows the [code of conduct](CODE_OF_CONDUCT.md). How decisions a
 5. Update the docs the change affects: the protocol, the OpenAPI document, the integration guide
    and the security notes.
 
+## Development setup
+
+- Rust 1.100.1 with `rustfmt` and `clippy`, and Dart 3.14.4: the versions CI pins in
+  `.github/workflows/ci.yml`.
+- OpenSSL 3.5 or later, for its ML-DSA and ML-KEM. Point `KODSYNC_OPENSSL_DIR` at the directory
+  that holds its `libcrypto` and `libssl`. `tool/check.sh` falls back to Homebrew's `openssl@4`
+  on macOS; a bare `dart test` needs the variable, or the TLS and peer tests fail.
+- `shellcheck`, and Docker for the Postgres tests (`server/tool/test-postgres.sh`) and the image.
+- `tool/check.sh` runs every gate; `tool/coverage.sh` adds the coverage floors.
+
 ## Reporting a bug
 
 Open a [GitHub issue](https://github.com/kodsama/Kodsync/issues) with the Kodsync version, the
@@ -33,8 +43,9 @@ Security issues go through [SECURITY.md](SECURITY.md), never a public issue.
 - Comments say why, not what. Docs and comments are plain English.
 - Commit subjects are short imperative sentences, such as "Refuse a segment past its budget".
 
-`tool/check.sh` runs all of these. CI runs them on every pull request, and a pull request merges
-only when they pass.
+`tool/check.sh` runs all of these. CI runs them on every pull request, and the required checks
+must pass before a pull request merges. The maintainer can still push to `main` directly, so
+until a second maintainer joins, that rule rests on the maintainer.
 
 ## Tests
 

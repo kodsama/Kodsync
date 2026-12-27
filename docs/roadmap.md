@@ -1,7 +1,7 @@
 # Roadmap
 
-What the project intends to work on next. It states intent, not dates or promises; the
-[changelog](../CHANGELOG.md) records what shipped.
+What the project intends to work on over the next twelve months, to the end of 2027. It states
+intent, not dates or promises; the [changelog](../CHANGELOG.md) records what shipped.
 
 ## Next
 

@@ -20,7 +20,8 @@ Docker:
 
 ```sh
 docker build -t kodsync .
-docker run --rm -p 127.0.0.1:8080:8080 -v kodsync-data:/data kodsync
+docker run --rm -p 127.0.0.1:8080:8080 -v kodsync-data:/data \
+  -e KODSYNC_PUBLIC_ORIGIN=https://sync.example.com kodsync
 ```
 
 The image's health check runs `kodsync healthcheck`, which asks `/healthz` on `KODSYNC_ADDR`

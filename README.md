@@ -208,7 +208,7 @@ them. Folders and peers set no limit beyond the record and blob sizes.
 
 ## Algorithms
 
-Everything that seals, signs or derives a key is from NSA's CNSA 2.0 suite. There is no classical
+Everything that seals, signs or derives a key is from NSA's CNSA 2.0 suite; the two hashes outside it only follow formats other tools read. There is no classical
 or legacy fallback and no negotiation, so nothing can be downgraded.
 
 | Purpose | Algorithm |
@@ -216,7 +216,8 @@ or legacy fallback and no negotiation, so nothing can be downgraded.
 | Signatures (device keys, membership chain, sign-in, entitlement tokens, TLS certificates, releases) | ML-DSA-87 (FIPS 204) |
 | Key encapsulation (sealing keys to a device, welcomes, recovery, TLS key exchange) | ML-KEM-1024 (FIPS 203) |
 | Encryption of records, blobs, backups and files | AES-256-GCM, with AES-256 key wrap (RFC 3394) |
-| Hashing and key derivation | SHA-512, HMAC-SHA-512, HKDF-SHA-512 |
+| Hashing and key derivation | SHA-512, HMAC-SHA-512, HKDF-SHA-512; SHA-384 for key fingerprints and the TLS transcript |
+| Fixed by outside formats, never for a secret | SHA-256 for the BIP-39 checksum of the recovery words, SHA-1 for the WebSocket accept key (RFC 6455) |
 | Containers | CMS (RFC 5652): SignedData, AuthEnvelopedData with KEM and KEK recipients |
 | Transport | TLS 1.3 with `MLKEM1024` and ML-DSA-87 certificates only |
 
@@ -288,7 +289,7 @@ The threat model, what each actor can and cannot do, and the known limits are in
   the protocol it is on; each device reports the range it supports. See
   [Versioning rules](docs/protocol.md#versioning-rules).
 - Each release is a `v*` tag. Its GitHub release carries the server image, an SBOM and SHA-512
-  checksums signed with ML-DSA-87, and a build provenance bundle. Its notes are the version's
+  checksums signed with ML-DSA-87, and, after 1.5.0, a build provenance bundle. Its notes are the version's
   [changelog](CHANGELOG.md) section. [SECURITY.md](SECURITY.md) shows how to verify the files.
 
 ## Checks
