@@ -54,6 +54,11 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 ### Security
 
+- An epoch wrap whose key a device already held was accepted without checking its auth against
+  the chain, and that auth was then sealed into welcomes and kits. It is now checked first.
+- Release: the build job builds the image twice and stops when the two differ. CI resolves Dart
+  packages only as the lockfile pins them. `SECURITY.md` checks attestations against the workflow
+  and `main`.
 - Compose: the admin listener binds the sync service's `front` address, so the Postgres container on
   `data` cannot reach it.
 - OpenSSL binaries: each bundled file has a build provenance attestation, checked with `gh attestation
