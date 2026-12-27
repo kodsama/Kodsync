@@ -74,6 +74,35 @@ void main() {
     },
   );
 
+  test('a write after close is a PeerUnreachableException', () async {
+    final (sender, idle) = await tcpPair();
+    addTearDown(idle.close);
+    await sender.close();
+    await expectLater(
+      sender.write(Uint8List(1)),
+      throwsA(isA<PeerUnreachableException>()),
+    );
+  });
+
+  test('with no IPv6 bind, the listener serves every IPv4 interface', () async {
+    final binds = <Object>[];
+    final listener = await listenPeer(
+      null,
+      0,
+      bind: (address, port) async {
+        binds.add(address);
+        if (address == InternetAddress.anyIPv6) {
+          throw const SocketException('IPv6 is off');
+        }
+        return ServerSocket.bind(address, port);
+      },
+    );
+    addTearDown(listener.close);
+    expect(binds, [InternetAddress.anyIPv6, InternetAddress.anyIPv4]);
+    final channel = await dialPeer('127.0.0.1', listener.port);
+    addTearDown(channel.close);
+  });
+
   for (final error in [
     const SocketException('connection reset'),
     OSError('broken pipe'),

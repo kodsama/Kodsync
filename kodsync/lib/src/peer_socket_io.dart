@@ -59,6 +59,9 @@ class StreamPeerChannel implements PeerChannel {
       throw _socketFailed(e);
     } on OSError catch (e) {
       throw _socketFailed(e);
+    } on StateError catch (e) {
+      // A write after close: the socket's sink refuses bytes once it is closed.
+      throw _socketFailed(e);
     }
   }
 
@@ -206,24 +209,25 @@ class PeerListener {
   Future<void> close() => _server.close();
 }
 
+/// Opens a listening socket on an address and port, as [ServerSocket.bind]
+/// does. [listenPeer] takes one so a test can fail the IPv6 bind.
+typedef ServerBind = Future<ServerSocket> Function(Object address, int port);
+
 /// Listens on [host] and [port]. Port 0 picks a free port. With no [host],
 /// on every interface: IPv6 and IPv4 on one socket, or IPv4 alone where the
 /// system has no IPv6.
-Future<PeerListener> listenPeer(String? host, int port) async {
-  if (host != null) return PeerListener._(await ServerSocket.bind(host, port));
+Future<PeerListener> listenPeer(
+  String? host,
+  int port, {
+  ServerBind bind = ServerSocket.bind,
+}) async {
+  if (host != null) return PeerListener._(await bind(host, port));
   try {
-    return PeerListener._(
-      await ServerSocket.bind(InternetAddress.anyIPv6, port),
-    );
-    // Unreachable: test hosts have IPv6 and bind a free port. The IPv6 bind
-    // fails when IPv6 is off here or the port is taken; the IPv4 bind then
-    // runs, and for a taken port it fails the same way.
-    // coverage:ignore-start
+    return PeerListener._(await bind(InternetAddress.anyIPv6, port));
   } on SocketException {
-    return PeerListener._(
-      await ServerSocket.bind(InternetAddress.anyIPv4, port),
-    );
-    // coverage:ignore-end
+    // Some hosts have IPv6 off, and the IPv4 bind serves them. A taken port
+    // fails this bind too, and the IPv4 bind then reports it.
+    return PeerListener._(await bind(InternetAddress.anyIPv4, port));
   }
 }
 
