@@ -1108,6 +1108,9 @@ extension _FolderPools on Kodsync {
       throw const IntegrityException('the pool has no genesis entry');
     }
     if (_staleRead(view)) throw _staleAdmission;
+    // A welcome carries the epoch keys this device holds. Keys behind the chain
+    // would welcome the new device without the rotation it must open.
+    if (p.keys.currentEpoch != view.chain.epoch) throw _staleAdmission;
     if (approval.folderAdmission != null) {
       return _resumeAdmission(approval, view.chain, head);
     }
@@ -3111,6 +3114,14 @@ extension _FolderPools on Kodsync {
       poolId,
       view: view,
       build: (v) async {
+        // A kit made behind the chain would lack the rotation's wrap, and the
+        // old kit is refused once the chain moves on, so the pool could not
+        // be recovered.
+        if (p.keys.currentEpoch != v.chain.epoch) {
+          throw const KodsyncException(
+            'this device is behind the pool\'s epoch; sync, then make the kit',
+          );
+        }
         final recovery = await _makeRecovery(
           p.keys,
           _folderChain(v.chain, poolId),
