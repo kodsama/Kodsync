@@ -37,6 +37,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 - Compose: the admin listener binds the sync service's `front` address, so the Postgres container on
   `data` cannot reach it.
+- OpenSSL binaries: each bundled file has a build provenance attestation, checked with `gh attestation
+  verify`.
 - Release: every job has a time limit, so a stalled build cannot hold the signing job open.
 - Release: started by dispatching the workflow on `main` with the tag as input. The workflow file,
   the gate and the signing key come from `main`, so a tag cannot change them.

@@ -143,6 +143,24 @@ docker image inspect --format '{{json .RootFS.Layers}} {{.Created}} {{json .Conf
 The two lines are equal. CI builds the image twice on every run and fails when the two differ, and
 it compares the same three fields, not the image ID.
 
+## Bundled OpenSSL
+
+The `OpenSSL binaries` workflow (`.github/workflows/openssl.yml`) builds the OpenSSL that the Dart
+package's build hook bundles, one library per target, from OpenSSL's release tarball, with
+`tool/openssl/build.sh`. It publishes the files to the GitHub release named in
+`kodsync/hook/openssl_assets.dart`. Each file has a build provenance attestation, which names the
+workflow run that built it. The hook refuses a bundled file whose SHA-256 is not the one in that
+file on `main`.
+
+The workflow builds each file once, so the attestation shows where a file came from. It does not
+show that a rebuild gives the same bytes. To check a file:
+
+```sh
+gh attestation verify linux-x64-libkodsync_openssl.so --repo kodsama/Kodsync
+```
+
+Any file of that release works, `SHA256SUMS` and `OPENSSL-LICENSE.txt` included.
+
 ## Automated API pentest
 
 `server/tests/pentest_*.rs` runs on every pull request and on every push to `main`, against
