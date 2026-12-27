@@ -21,8 +21,31 @@ const int kPeerChunkMax = 192 * 1024;
 /// reads cap them. A longer message is refused before its chunks are kept.
 const int kPeerMessageMax = kMaxFileBytes;
 
-/// How long one read may wait before the session is refused.
+/// How long one read may wait before the session is refused. A message gets
+/// this plus the time its bytes so far take at [kPeerMinBytesPerSecond].
 const Duration kPeerTimeout = Duration(seconds: 20);
+
+/// Slowest rate a message may arrive at. A message that arrives slower is cut
+/// off, so a peer cannot hold a read open by trickling bytes, while a large
+/// message on a slow link still has time to finish.
+const int kPeerMinBytesPerSecond = 16 * 1024;
+
+/// The time [bytes] may take to arrive at [kPeerMinBytesPerSecond].
+Duration transferTime(int bytes) => Duration(
+  microseconds:
+      bytes * Duration.microsecondsPerSecond ~/ kPeerMinBytesPerSecond,
+);
+
+/// The time left of a read loop's [total], counted by [watch]. A loop that
+/// reads chunk by chunk waits this long for each one, so the loop as a whole
+/// never waits past [total], however many chunks arrive.
+Duration timeLeft(Stopwatch watch, Duration total) {
+  final left = total - watch.elapsed;
+  if (left <= Duration.zero) {
+    throw const PeerUnreachableException('peer timed out');
+  }
+  return left;
+}
 
 /// Connect timeout for a direct address. Short, so a dead address does not hold
 /// up the relay, which is the fallback.
@@ -66,7 +89,8 @@ abstract class PeerChannel {
   Future<void> write(Uint8List bytes);
 
   /// Reads exactly [count] bytes. Throws [PeerException] when the peer closes
-  /// or [timeout] passes first.
+  /// or [timeout] passes first. The timeout covers the whole read, not each
+  /// chunk that arrives.
   Future<Uint8List> read(int count, Duration timeout);
 
   Future<void> close();
@@ -84,7 +108,7 @@ Future<Uint8List> _readFramed(PeerChannel channel, Duration timeout) async {
   final header = ByteData.sublistView(await channel.read(4, timeout));
   final length = header.getUint32(0);
   if (length > kPeerWireMax) throw const PeerException('frame too large');
-  return channel.read(length, timeout);
+  return channel.read(length, timeout + transferTime(length));
 }
 
 /// A session over one authenticated TLS connection. Its messages are
@@ -125,8 +149,12 @@ class PeerSession {
   /// [kPeerMessageMax] is refused as its chunks arrive.
   Future<Uint8List> receive({Duration timeout = kPeerTimeout}) async {
     final out = BytesBuilder(copy: false);
+    final watch = Stopwatch()..start();
     while (true) {
-      final body = await _readFramed(_channel, timeout);
+      // Per read, a peer that sends one chunk at a time, each within the
+      // timeout, would hold the message for the connection's whole budget.
+      final total = timeout + transferTime(out.length);
+      final body = await _readFramed(_channel, timeLeft(watch, total));
       // A chunk that carries nothing and ends nothing only keeps the session,
       // and the device's queue with it, busy.
       if (body.isEmpty || body[0] > 1 || (body[0] == 0 && body.length == 1)) {

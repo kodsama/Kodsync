@@ -87,11 +87,15 @@ class StreamPeerChannel implements PeerChannel {
     return out;
   }
 
+  /// Waits for [count] bytes within [timeout] in all, not per chunk: a peer
+  /// that sends a byte at a time, each within the timeout, would otherwise hold
+  /// the read until the connection's budget ran out.
   Future<void> _fill(int count, Duration timeout) async {
+    final watch = Stopwatch()..start();
     while (_available < count) {
       final bool more;
       try {
-        more = await _chunks.moveNext().timeout(timeout);
+        more = await _chunks.moveNext().timeout(timeLeft(watch, timeout));
       } on TimeoutException {
         throw const PeerUnreachableException('peer timed out');
       } on SocketException catch (e) {

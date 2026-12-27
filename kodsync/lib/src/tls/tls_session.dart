@@ -221,8 +221,9 @@ final class TlsSession implements PeerChannel {
   @override
   Future<Uint8List> read(int count, Duration timeout) async {
     _requireOpen();
+    final watch = Stopwatch()..start();
     while (_plain.length < count) {
-      final chunk = await _nextChunk(timeout);
+      final chunk = await _nextChunk(timeLeft(watch, timeout));
       if (chunk == null) {
         throw const PeerUnreachableException('peer closed the connection');
       }

@@ -1,6 +1,7 @@
+import 'dart:collection';
 import 'dart:typed_data';
 
-import 'package:kodsync/src/codec.dart' show constantTimeEquals;
+import 'package:kodsync/src/codec.dart' show constantTimeEquals, u32;
 import 'package:kodsync/src/errors.dart';
 import 'package:kodsync/src/peer_session.dart';
 import 'package:kodsync/src/tls/openssl.dart' show TlsIntegrityFailure;
@@ -50,6 +51,37 @@ class _Trickle implements PeerChannel {
   @override
   Future<void> close() async {}
 }
+
+/// A channel that hands out [bytes] a read at a time. Each read waits
+/// [pace] for its byte count, and gives up at its timeout as a socket does.
+class _Drip implements PeerChannel {
+  _Drip(List<int> bytes, this.pace) : _bytes = Queue.of(bytes);
+
+  final Queue<int> _bytes;
+  final Duration Function(int count) pace;
+
+  @override
+  Future<void> write(Uint8List bytes) async {}
+
+  @override
+  Future<Uint8List> read(int count, Duration timeout) async {
+    await Future<void>.delayed(pace(count)).timeout(
+      timeout,
+      onTimeout: () => throw const PeerUnreachableException('peer timed out'),
+    );
+    if (_bytes.length < count) throw const PeerException('stream ended');
+    return Uint8List.fromList([
+      for (var i = 0; i < count; i++) _bytes.removeFirst(),
+    ]);
+  }
+
+  @override
+  Future<void> close() async {}
+}
+
+/// One frame of a message: its u32be length, then [body].
+Uint8List _frame(List<int> body) =>
+    Uint8List.fromList([...u32(body.length), ...body]);
 
 void main() {
   setUpAll(() {
@@ -110,6 +142,49 @@ void main() {
       await expectLater(listener.receive(), throwsA(isA<KodsyncException>()));
     });
   }, skip: openSslSkip);
+
+  group('a message read in chunks', () {
+    test(
+      'that trickles one chunk at a time is cut off at its timeout',
+      () async {
+        final bytes = [
+          for (var i = 0; i < 20; i++) ..._frame([0, 7]),
+        ];
+        final session = PeerSession(
+          _Drip(bytes, (_) => const Duration(milliseconds: 100)),
+          peerKey: Uint8List(0),
+        );
+        final watch = Stopwatch()..start();
+        await expectLater(
+          session.receive(timeout: const Duration(milliseconds: 500)),
+          throwsA(
+            isA<PeerUnreachableException>().having(
+              (e) => e.message,
+              'message',
+              'peer timed out',
+            ),
+          ),
+        );
+        expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+      },
+    );
+
+    test('that arrives at the minimum rate is not cut off', () async {
+      final body = [1, ...List.filled(8192, 7)];
+      final session = PeerSession(
+        _Drip(
+          _frame(body),
+          (count) =>
+              count > 4 ? const Duration(milliseconds: 300) : Duration.zero,
+        ),
+        peerKey: Uint8List(0),
+      );
+      final out = await session.receive(
+        timeout: const Duration(milliseconds: 100),
+      );
+      expect(out, hasLength(8192));
+    });
+  });
 
   group('connection budget', () {
     test('a peer that trickles bytes is cut off at the budget', () async {

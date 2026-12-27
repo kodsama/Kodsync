@@ -1258,8 +1258,10 @@ The peer TLS session runs over the pairing, so the server sees only ciphertext a
 
 Peer pools connect over TCP or over the relay, one session per pair of devices. Every integer is
 big-endian. `lp(x)` is `u16be(len) || x`. A frame is `u32be(len) || x`, with `len` at most 262144.
-A length over the cap closes the session before its body is read. Each side reads with a timeout
-(20 seconds), and a connection lasts at most 10 minutes in all.
+A length over the cap closes the session before its body is read. Each side reads a message with a
+timeout of 20 seconds plus the time its bytes so far take at 16 KiB/s, and a body may take its own
+time at that rate too. The timeout covers the whole message, not each chunk, so a peer that trickles
+chunks is cut off. A connection lasts at most 10 minutes in all.
 
 Each session is TLS 1.3 with the profile under Transport, and it is mutual: both sides present a
 self-signed X.509 v3 certificate with an ML-DSA-87 key, built from the device's sign key seed. A

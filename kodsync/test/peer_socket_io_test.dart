@@ -64,6 +64,24 @@ void main() {
     await expectLater(channel.read(1, wait), throwsA(isA<PeerException>()));
   });
 
+  test('a read that trickles in past its timeout in all is cut off', () async {
+    // Each chunk comes within the timeout, so only the read's total can end it.
+    final channel = StreamPeerChannel(
+      input: Stream.periodic(
+        const Duration(milliseconds: 200),
+        (i) => [i],
+      ).take(10),
+      send: (_) async {},
+      closeOutput: () async {},
+    );
+    final watch = Stopwatch()..start();
+    await expectLater(
+      channel.read(4, const Duration(milliseconds: 500)),
+      throwsA(isA<PeerUnreachableException>()),
+    );
+    expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+  });
+
   test(
     'a close returns although the peer never reads what is queued',
     () async {

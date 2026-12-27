@@ -94,9 +94,10 @@ final class WebSocketChannel implements PeerChannel {
 
   @override
   Future<Uint8List> read(int count, Duration timeout) async {
+    final watch = Stopwatch()..start();
     while (_pending.length < count) {
       if (_closed) throw const PeerUnreachableException('websocket is closed');
-      final (fin, opcode, payload) = await _readFrame(timeout);
+      final (fin, opcode, payload) = await _readFrame(timeLeft(watch, timeout));
       switch (opcode) {
         case _opBinary:
         case _opContinuation:

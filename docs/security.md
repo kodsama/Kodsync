@@ -902,7 +902,9 @@ NAT64 `64:ff9b::/96`, or IPv4-compatible) is refused when the IPv4 address insid
 IPv4 form such as `0x7f.1` or `2130706433`, is resolved first: every address it resolves to must pass, and
 each is tried in order. Loopback is refused for every endpoint a member supplies, as described above, so a hostile member cannot
 make a device open a TCP connection to a local port. A peer that stops reading cannot hold a device: a write
-that does not flush within 20 seconds fails, and an empty chunk that is not the last is refused.
+that does not flush within 20 seconds fails, and an empty chunk that is not the last is refused. A read
+of a message waits 20 seconds plus its bytes at 16 KiB/s in all, so a peer cannot hold the sync lane by
+trickling bytes one at a time.
 
 ## Reporting
 

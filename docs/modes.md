@@ -520,8 +520,10 @@ remembers. None is required, and the failure of one does not fail the round.
   folder sync, and `servePeers` runs the inbound side while the app is in the foreground. See
   [integration.md](integration.md#peer-pools).
 - **Messages.** A session message longer than one frame is sent as ordered chunks of at most 192 KiB,
-  each with a flag byte. The receiver refuses a message over 8 MiB as it reads them (see
-  [protocol.md](protocol.md#peer-sessions)).
+  each with a flag byte. The receiver refuses a message over 8 MiB as it reads them, and cuts off a
+  message that arrives slower than 16 KiB/s after its 20 second grace (see
+  [protocol.md](protocol.md#peer-sessions)). A member therefore cannot hold the sync lane by trickling
+  bytes; it must sustain at least 16 KiB/s, and a connection still lasts at most 10 minutes.
 
 Transport is pluggable. The package ships TCP to any directly reachable address, and a relay for
 peers that cannot reach each other. A dial tries the presence's direct addresses first, each with a 5
