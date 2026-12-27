@@ -533,7 +533,7 @@ written again at the new head, while its effect is not in the chain and still ap
 tries at most three times, then fails.
 
 Lost leave or delete. A device that wrote its own removal or a delete forgets the pool, so it cannot
-write that entry again. The senior active member applies it in its place. It reads the forks, and
+write that entry again. The most senior active member other than the losers applies it in its place. It reads the forks, and
 for each losing entry that removes its own actor, or deletes the pool, whose actor is still active
 and whose pool is not deleted, it removes that actor or deletes the pool. Once applied, the condition
 is false, so the step can run again without harm.

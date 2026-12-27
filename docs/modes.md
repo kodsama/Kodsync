@@ -147,9 +147,9 @@ A reader builds the chain from the entries it can verify, whichever segment carr
   third loss the call throws `KodsyncException('the chain entry did not land')` and nothing is
   forgotten. A removal rotates the epoch only when the chain it lands in makes a rotation due.
 - A device that left or deleted forgets the pool, so it cannot write again when its entry loses a
-  fork later. The most senior active member applies it instead: it removes a device whose own
-  removal lost while it stays active, and deletes the pool for a delete that lost while its signer
-  stays active.
+  fork later. The most senior active member other than the losers applies it instead: it removes a
+  device whose own removal lost while it stays active, and deletes the pool for a delete that lost
+  while its signer stays active.
 
 Rules applied to each type in a feed pool:
 
@@ -222,7 +222,8 @@ version names as a parent.
 - **Full check.** A sync reads only the segments its archive lacks, so a route that changes a copy of
   a segment already archived is not seen by that sync. A full check runs once every 24 hours per pool,
   and on the first sync of a pool stored before full checks existed. It reads every copy of every
-  listed segment, lists a copy that differs as `changedSegment`, and reads back this device's own feed.
+  listed segment, lists a copy that differs as `changedSegment`, refuses a feed whose differing copy
+  verifies as equivocation, and reads back this device's own feed.
   Between full checks a sync still checks each segment it reads (signature, position, cut), each feed
   against the archive for rollback, and the chain. It does not compare archived segments with the
   folder. Nothing a route shows is taken into a feed unverified, so a route can delay the report of a
@@ -411,8 +412,10 @@ clock/<probe>.probe             a probe file the recovery clock writes and remov
   write the writer reads the file back and fails the write if the folder holds other bytes. Readers
   take a segment the archive holds from the archive, and read nothing from the folder for it. A full
   check (see Rollback, equivocation and gaps) reads every folder copy against the archive. A copy that
-  differs was overwritten or torn: the archived copy is used, the feed stays applied, and the sync
-  report lists the segment under `changedSegments`. `DirectoryStore` claims the name with an exclusive create, then renames a fully
+  differs is either torn or signed again. The archived copy stays, and a copy that does not verify is
+  dropped while the feed stays applied. A copy that verifies is a second signed segment with one seq,
+  which is equivocation: the feed is refused, as on every device. The sync report lists the segment
+  under `changedSegments` in both cases. `DirectoryStore` claims the name with an exclusive create, then renames a fully
   written temp file over the claim. A crash before the rename leaves an empty claim, which fails its
   signature on read. The writer archives a segment before it writes the folder. A mark is set before
   each segment write and cleared after its read-back. When a mark is left, or the folder lacks the
