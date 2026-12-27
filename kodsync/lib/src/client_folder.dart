@@ -2771,6 +2771,18 @@ extension _FolderPools on Kodsync {
     }
   }
 
+  /// Writes one file of a kit. A retry of the same kit lands on a copy already
+  /// there, which [ours] accepts; any other copy is refused.
+  Future<void> _writeKitFile(
+    FolderStore store,
+    String path,
+    Uint8List bytes,
+    Future<bool> Function() ours,
+  ) async {
+    if (await store.writeOnce(path, bytes) || await ours()) return;
+    throw KodsyncException('the folder already holds $path');
+  }
+
   /// Whether this device may make the rotation the chain is due for: the chain
   /// has no live kit, or this device holds the kit the chain names.
   Future<bool> _mayRotate(ChainView chain) async {
@@ -3194,8 +3206,7 @@ extension _FolderPools on Kodsync {
         final wrapCommit = await kitWrapCommitment(kit.wrapKey);
         final name = await kitRecipientFor(kit.signPub);
         // The floor goes first: a reader that finds any of the kit's wraps then
-        // finds the epoch they start at. A retry of this write signs a new
-        // file, so an existing copy counts when it names the same floor.
+        // finds the epoch they start at.
         final floorPath = await kitFloorPath(kit.signPub);
         final floorFile = await signKitFloor(
           app: config.appId,
@@ -3204,33 +3215,38 @@ extension _FolderPools on Kodsync {
           sign: SignKey.fromSeed(pending.signSeed),
           random: _random,
         );
-        if (!await folder.store.writeOnce(floorPath, floorFile) &&
-            await readKitFloor(
-                  folder.store,
-                  app: config.appId,
-                  poolId: poolId,
-                  kitSignPub: kit.signPub,
-                ) !=
-                p.keys.lowestEpoch) {
-          throw KodsyncException('the folder already holds $floorPath');
-        }
+        await _writeKitFile(
+          folder.store,
+          floorPath,
+          floorFile,
+          () async =>
+              await readKitFloor(
+                folder.store,
+                app: config.appId,
+                poolId: poolId,
+                kitSignPub: kit.signPub,
+              ) ==
+              p.keys.lowestEpoch,
+        );
         for (final w in recovery.wraps) {
           final authHash = w.epoch == 1
               ? null
               : v.chain.rotations[w.epoch]!.authHash;
           final path = wrapPath(w.epoch, authHash, name);
-          if (!await folder.store.writeOnce(path, w.blob) &&
-              !await _ownKitWrap(
-                folder.store,
-                path,
-                name,
-                kit,
-                KemKey.fromSeed(pending.kemSeed),
-                w.epoch,
-                p,
-              )) {
-            throw KodsyncException('the folder already holds $path');
-          }
+          await _writeKitFile(
+            folder.store,
+            path,
+            w.blob,
+            () => _ownKitWrap(
+              folder.store,
+              path,
+              name,
+              kit,
+              KemKey.fromSeed(pending.kemSeed),
+              w.epoch,
+              p,
+            ),
+          );
         }
         // The package goes up before the chain names its kit, so the chain
         // never points at a kit the folder cannot open.
