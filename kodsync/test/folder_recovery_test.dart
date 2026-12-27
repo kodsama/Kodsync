@@ -408,6 +408,52 @@ void main() {
       expect(r.pool, isNotNull);
     });
 
+    test('a start a member first sees after the wait is a coded wait, and '
+        'completes once that member countersigns', () async {
+      final clock = TestClock();
+      final g = await folderGroup(
+        2,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+      final r = folderDevice('recovering', 9, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        route: PoolRoute.folder(_folderOf(g)),
+      );
+      // The folder's clock passes the wait, but the member first sees the start
+      // now, so it contests it until its own wait has run.
+      clock.ms += _after(_wait).inMilliseconds;
+      await g.devices[1].sync(g.adapters[1]);
+      expect(_attests(g), isEmpty);
+      await expectLater(
+        r.completeRecovery(
+          poolId: g.poolId,
+          words: g.wordsText,
+          adapter: MemoryAdapter(),
+          route: PoolRoute.folder(_folderOf(g)),
+        ),
+        throwsA(
+          isA<KodsyncException>()
+              .having((e) => e, 'type', isNot(isA<IntegrityException>()))
+              .having((e) => e.code, 'code', 'recovery_waiting'),
+        ),
+      );
+
+      clock.ms += _after(_wait).inMilliseconds;
+      await g.devices[1].sync(g.adapters[1]);
+      expect(_attests(g), isNotEmpty);
+      await r.completeRecovery(
+        poolId: g.poolId,
+        words: g.wordsText,
+        adapter: MemoryAdapter(),
+        route: PoolRoute.folder(_folderOf(g)),
+      );
+      expect(r.pool, isNotNull);
+    });
+
     test('a member writes one countersign however often it syncs', () async {
       final clock = TestClock();
       final g = await folderGroup(

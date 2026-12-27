@@ -3407,8 +3407,17 @@ extension _FolderPools on Kodsync {
   }) async {
     final after = await _readFolderView(folder, poolId, peer: peer);
     if (!after.chain.isActive(_dev.id)) {
+      // A completion a member still contests leaves the recovery open: the
+      // member countersigns once its own wait has run, and a retry completes.
+      if (after.chain.pendingRecovery?.id == _dev.id) {
+        throw const KodsyncException(
+          'a member has not countersigned this recovery yet',
+          code: 'recovery_waiting',
+        );
+      }
       throw const IntegrityException(
         'the folder chain does not admit this device',
+        code: 'recovery_not_admitted',
       );
     }
     final opened = await _openKitEpochs(poolId, kit, after.chain, folder);

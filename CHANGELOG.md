@@ -106,6 +106,10 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 
 ### Fixed
 
+- `completeRecovery` on a recovery a member still contests throws `KodsyncException` with code
+  `recovery_waiting`, not an uncoded `IntegrityException`; a retry after the member countersigns
+  completes. A chain that does not admit the device for another reason throws `IntegrityException`
+  with code `recovery_not_admitted`. (#39)
 - A conflicted record whose head opens only under a losing rotation's key is sealed again, so
   members that never held that key read it, and the key can be dropped.
 - A wrap copy that opens under another naming key no longer blocks the honest copy behind it.
