@@ -52,8 +52,13 @@ final class ProfileHttpClient extends http.BaseClient {
     this.timeout = kPeerTimeout,
     this.exchangeMax = kHttpExchangeMax,
     this.maxBodyBytes = kDefaultMaxHttpBodyBytes,
+    this.allowLoopback = true,
     @visibleForTesting Future<PeerChannel> Function(Uri uri)? dial,
   }) : _dialFor = dial;
+
+  /// Whether a loopback address may be dialed. Off for an origin another member
+  /// supplied, since that member would choose what this device connects to.
+  final bool allowLoopback;
 
   /// Replaces the TCP dial, so a test can hold a dial open.
   final Future<PeerChannel> Function(Uri uri)? _dialFor;
@@ -103,7 +108,12 @@ final class ProfileHttpClient extends http.BaseClient {
     // live stream, the stream.
     final link = DeadlineChannel(
       await (_dialFor?.call(uri) ??
-          _dial(uri, sourcePort: sourcePort, timeout: timeout)),
+          _dial(
+            uri,
+            sourcePort: sourcePort,
+            timeout: timeout,
+            allowLoopback: allowLoopback,
+          )),
       timeout,
     );
     // A close during the dial would miss this connection, so it is checked here.
@@ -379,15 +389,23 @@ Future<String> readLine(
 }
 
 /// A connection to the origin of [uri]: TCP from [sourcePort] when given, then
-/// TLS. Only https: plain http is refused, loopback included. The connection
-/// has no total budget; the relay holds it open for as long as it runs.
+/// TLS. Only https: plain http is refused, loopback included. A loopback
+/// address is dialed only with [allowLoopback], which the caller sets for an
+/// origin the app configured. The connection has no total budget; the relay
+/// holds it open for as long as it runs.
 Future<PeerChannel> openProfileChannel(
   Uri uri, {
   List<String>? anchorsPem,
   int? sourcePort,
   Duration timeout = kPeerTimeout,
+  bool allowLoopback = true,
 }) async {
-  final tcp = await _dial(uri, sourcePort: sourcePort, timeout: timeout);
+  final tcp = await _dial(
+    uri,
+    sourcePort: sourcePort,
+    timeout: timeout,
+    allowLoopback: allowLoopback,
+  );
   return _secure(uri, tcp, anchorsPem: anchorsPem, timeout: timeout);
 }
 
@@ -395,14 +413,21 @@ Future<PeerChannel> _dial(
   Uri uri, {
   int? sourcePort,
   Duration timeout = kPeerTimeout,
+  bool allowLoopback = true,
 }) async {
   if (uri.scheme != 'https') {
     throw const TlsFailure('only https is allowed');
   }
   final port = uri.hasPort ? uri.port : 443;
   return sourcePort == null
-      ? dialPeer(uri.host, port, timeout: timeout)
-      : dialPeerFrom(uri.host, port, sourcePort, timeout: timeout);
+      ? dialPeer(uri.host, port, timeout: timeout, allowLoopback: allowLoopback)
+      : dialPeerFrom(
+          uri.host,
+          port,
+          sourcePort,
+          timeout: timeout,
+          allowLoopback: allowLoopback,
+        );
 }
 
 Future<PeerChannel> _secure(

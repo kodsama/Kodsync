@@ -172,7 +172,9 @@ Kodsync folderDevice(
   FolderLimits limits = const FolderLimits(),
   OpenFolder? openFolder,
   FolderMode? deviceFolder,
-  List<String> peerHosts = const [],
+  // Null leaves out the test seam, so the device keeps production's loopback
+  // rule; a list names the hosts its peers listen on.
+  List<String>? peerHosts = const [],
   DateTime Function()? clock,
   Future<void> Function(Duration)? sleep,
   http.Client? httpClient,
@@ -211,7 +213,7 @@ Kodsync _folderKodsync(
   required FolderLimits limits,
   required OpenFolder? openFolder,
   required FolderMode deviceFolder,
-  required List<String> peerHosts,
+  required List<String>? peerHosts,
   required DateTime Function()? clock,
   required Future<void> Function(Duration)? sleep,
   required http.Client? httpClient,
@@ -229,7 +231,7 @@ Kodsync _folderKodsync(
   openFolder: openFolder ?? openTestFolder(verified, limits: limits),
   joinFolders: [if (folder != null) folderDescriptor(folder)],
   deviceFolder: deviceFolder,
-  peerHosts: () async => peerHosts,
+  peerHosts: peerHosts == null ? null : () async => peerHosts,
   clock: clock,
   httpClient: httpClient,
 );
@@ -277,6 +279,8 @@ Future<FolderGroup> folderGroup(
   FeedArchive? ownerArchive,
   Future<void> Function(Duration)? ownerSleep,
   Map<int, FeedArchive> joinerArchives = const {},
+  bool productionJoiners = false,
+  http.Client? ownerHttpClient,
 }) async {
   final store = folder ?? MemoryFolderStore();
   final secrets = <SecretStore>[MemorySecretStore()];
@@ -287,6 +291,7 @@ Future<FolderGroup> folderGroup(
     archive: ownerArchive,
     clock: clock,
     sleep: ownerSleep,
+    httpClient: ownerHttpClient,
   );
   await owner.open();
   final kit = await owner.createPool(
@@ -303,6 +308,7 @@ Future<FolderGroup> folderGroup(
       folder: store,
       archive: joinerArchives[i],
       clock: clock,
+      peerHosts: productionJoiners ? null : const [],
     );
     await joiner.open();
     final adapter = MemoryAdapter();

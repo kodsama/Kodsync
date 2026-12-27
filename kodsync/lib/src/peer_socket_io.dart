@@ -269,9 +269,10 @@ Future<PeerChannel> dialPeerFrom(
   int port,
   int sourcePort, {
   Duration timeout = kPunchAttemptTimeout,
+  bool allowLoopback = true,
 }) async {
   final socket = await _connectAny(
-    await _dialable(host),
+    await _dialable(host, allowLoopback: allowLoopback),
     (address) =>
         Socket.connect(address, port, sourcePort: sourcePort, timeout: timeout),
   );

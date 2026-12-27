@@ -1014,6 +1014,7 @@ extension _PeerServing on Kodsync {
           _requirePool.server,
           server.relayToken,
           anchorsPem: config.trustAnchorsPem,
+          allowLoopback: _loopbackAllowedFor(_requirePool.server),
         );
         if (server._closed) {
           await channel.close();
@@ -1268,6 +1269,7 @@ extension _PeerPunch on Kodsync {
             anchorsPem: config.trustAnchorsPem,
             sourcePort: source,
             timeout: kPeerDirectTimeout,
+            allowLoopback: _loopbackAllowedFor(p.server),
           ),
         ).putPresence(topic, presence);
         final host = put.observed;

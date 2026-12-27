@@ -524,4 +524,37 @@ void main() {
       },
     );
   });
+
+  test('a route record naming a loopback origin other than the configured one '
+      'is never dialed by a device with production\'s loopback rule', () async {
+    final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(listener.close);
+    var armed = false;
+    var dialed = false;
+    listener.listen((socket) {
+      if (armed) dialed = true;
+      socket.destroy();
+    });
+    // The owner registers the route on a fake server, which answers whatever
+    // host it is given, so the route record is written with no dial to the
+    // listener. Only the joiner's sync is measured.
+    final server = FakeServer();
+    final g = await folderGroup(
+      2,
+      productionJoiners: true,
+      ownerHttpClient: server.client,
+    );
+    await g.owner.addRoute(
+      PoolRoute.server(Uri.parse('https://127.0.0.1:${listener.port}')),
+    );
+    // The first sync adopts the route; the sync after it opens the route.
+    await g.devices[1].sync(g.adapters[1]);
+    armed = true;
+    try {
+      await g.devices[1].sync(g.adapters[1]);
+    } on Object {
+      // The refused route may fail the sync; what matters is that nothing dialed.
+    }
+    expect(dialed, isFalse);
+  });
 }

@@ -84,6 +84,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   gap a racing local writer can use is narrowed, not closed (`docs/security.md`).
 - A member's peer endpoint is never dialed on a loopback address. The same holds for the endpoints
   of an offer and of a recovery's epoch wraps fetch.
+- The server origin a member's route record names is never dialed on a loopback address, by the API
+  client or the relay. The origin in `SyncConfig.server` is still dialed on loopback.
 - A recovery push whose responder fails its chain check raises `IntegrityException`. A push that no
   member takes is still retried, and the wraps fetch decides as before.
 - Server: a bearer token that does not parse is `token_invalid` on every route. A sign-in for an

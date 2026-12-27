@@ -214,6 +214,27 @@ void main() {
       await served;
     }, skip: openSslSkip);
 
+    test(
+      'a loopback origin is not dialed when the client refuses loopback',
+      () async {
+        final tcp = await _listen();
+        addTearDown(tcp.close);
+        var dialed = false;
+        tcp.listen((socket) {
+          dialed = true;
+          socket.destroy();
+        });
+        // An origin a member supplied may not make this device connect to its own machine.
+        final client = ProfileHttpClient(timeout: _wait, allowLoopback: false);
+        addTearDown(client.close);
+        await expectLater(
+          client.get(Uri.parse('https://127.0.0.1:${tcp.port}/')),
+          throwsA(isA<PeerException>()),
+        );
+        expect(dialed, isFalse, reason: 'refused before any connection');
+      },
+    );
+
     test('refuses plain http, loopback included', () async {
       final tcp = await _listen();
       addTearDown(tcp.close);

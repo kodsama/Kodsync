@@ -304,6 +304,12 @@ class Kodsync {
        _sleep = sleep ?? Future<void>.delayed,
        _http =
            httpClient ?? ProfileHttpClient(anchorsPem: config.trustAnchorsPem),
+       _memberHttp =
+           httpClient ??
+           ProfileHttpClient(
+             anchorsPem: config.trustAnchorsPem,
+             allowLoopback: _peerHosts != null,
+           ),
        _ownsHttp = httpClient == null {
     if (config.openSslLibssl != null || config.openSslLibcrypto != null) {
       OpenSsl.load(
@@ -320,7 +326,14 @@ class Kodsync {
   final SecretStore _secrets;
   final Random _random;
   final Future<void> Function(Duration) _sleep;
+
+  /// The client for the configured origin, which may be loopback.
   final http.Client _http;
+
+  /// The client for an origin another member supplied. It refuses loopback
+  /// unless a test runs its peers on this machine, since a member chooses where
+  /// this device dials.
+  final http.Client _memberHttp;
   final bool _ownsHttp;
   final Map<String, SyncApi> _apis = {};
 
@@ -610,9 +623,16 @@ class Kodsync {
   /// Throws [RouteUnavailableException] when the server cannot be reached or
   /// does not answer in time, and [SyncApiException] for an answer that is not
   /// 2xx or is not a Kodsync server's. [server] must be `https` with no path,
-  /// as [SyncConfig.server] is, or it throws [ArgumentError].
-  Future<ServerMeta> serverMeta(Uri server) =>
-      reachRoute('the server', () => _apiFor(server).meta());
+  /// as [SyncConfig.server] is, or it throws [ArgumentError]. The app names
+  /// [server] itself, so the app's client dials it, loopback included.
+  Future<ServerMeta> serverMeta(Uri server) => reachRoute(
+    'the server',
+    () => SyncApi(
+      Uri.parse(originOf(server) + server.path),
+      client: _http,
+      requestTimeout: config.requestTimeout,
+    ).meta(),
+  );
 
   /// Stops what this instance runs in the background: the peer server and its
   /// relay listen, the offers this device listens on with their reposts, the
@@ -623,7 +643,10 @@ class Kodsync {
     // First, so that a serve or an offer still starting sees it and stops.
     _closed = true;
     await _stopPeerWork();
-    if (_ownsHttp) _http.close();
+    if (_ownsHttp) {
+      _http.close();
+      _memberHttp.close();
+    }
   }
 
   /// Set by [close]: the background work it stops checks it, and [serve] and
@@ -675,8 +698,24 @@ class Kodsync {
 
   SyncApi _apiFor(Uri server) => _apis.putIfAbsent(originOf(server), () {
     final base = Uri.parse(originOf(server) + server.path);
-    return SyncApi(base, client: _http, requestTimeout: config.requestTimeout);
+    return SyncApi(
+      base,
+      client: _clientFor(server),
+      requestTimeout: config.requestTimeout,
+    );
   });
+
+  bool _isConfiguredOrigin(Uri server) =>
+      originOf(server) == originOf(config.server);
+
+  http.Client _clientFor(Uri server) =>
+      _isConfiguredOrigin(server) ? _http : _memberHttp;
+
+  /// Whether a dial to [server] may reach a loopback address. The configured
+  /// origin may; any other comes from a member's record, so only a test whose
+  /// peers run on this machine may.
+  bool _loopbackAllowedFor(Uri server) =>
+      _isConfiguredOrigin(server) || _loopbackPeers;
 
   DeviceDescriptor get _descriptor => DeviceDescriptor(
     id: _dev.id,
@@ -1215,6 +1254,7 @@ class Kodsync {
               _requirePool.server,
               relay,
               anchorsPem: config.trustAnchorsPem,
+              allowLoopback: _loopbackAllowedFor(_requirePool.server),
             ),
             initiator: true,
             expectPeer: deviceId,

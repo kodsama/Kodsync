@@ -848,8 +848,10 @@ as it can through its presence. The one address class refused is loopback: an en
 supplies, in a presence, a session, a recovery presence or an offer, is never dialed at a loopback address,
 so a member cannot make a device probe its own machine. The recovery's epoch wraps fetch and the offer's
 dial follow the same rule. A host name that resolves to loopback is refused the same way.
-Tests run their peers on loopback and are the only exception. A device on one machine therefore reaches
-another through its LAN address or the relay, not through loopback.
+The same holds for a server origin a member's route record names: the API client and the relay dial it with
+loopback refused. The origin the app configured in `SyncConfig.server` may be loopback, since the app chose
+it. Tests run their peers on loopback and are the only other exception. A device on one machine therefore
+reaches another through its LAN address or the relay, not through loopback.
 
 ### The relay
 
@@ -878,9 +880,8 @@ Endpoints come from other members, so a hostile member chooses where a device di
 unspecified, link-local and multicast addresses. An IPv6 form that carries an IPv4 address (IPv4-mapped,
 NAT64 `64:ff9b::/96`, or IPv4-compatible) is refused when the IPv4 address inside it is. A host name, and a numeric
 IPv4 form such as `0x7f.1` or `2130706433`, is resolved first: every address it resolves to must pass, and
-each is tried in order. Loopback stays dialable, because pools on one machine use it. A hostile member can
-therefore make a device open a TCP connection to a local port and send a TLS ClientHello there. It learns
-nothing back: the session needs the pinned member key. A peer that stops reading cannot hold a device: a write
+each is tried in order. Loopback is refused for every endpoint a member supplies, as described above, so a hostile member cannot
+make a device open a TCP connection to a local port. A peer that stops reading cannot hold a device: a write
 that does not flush within 20 seconds fails, and an empty chunk that is not the last is refused.
 
 ## Reporting

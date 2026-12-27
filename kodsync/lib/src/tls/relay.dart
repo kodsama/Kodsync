@@ -23,11 +23,13 @@ Future<WebSocketChannel> _openRelay(
   String role, {
   List<String>? anchorsPem,
   required Duration timeout,
+  required bool allowLoopback,
 }) async {
   final transport = await openProfileChannel(
     server,
     anchorsPem: anchorsPem,
     timeout: timeout,
+    allowLoopback: allowLoopback,
   );
   return WebSocketChannel.connect(
     transport,
@@ -44,8 +46,15 @@ Future<PeerChannel> dialRelay(
   Uint8List token, {
   List<String>? anchorsPem,
   Duration timeout = kPeerTimeout,
-}) =>
-    _openRelay(server, token, 'dial', anchorsPem: anchorsPem, timeout: timeout);
+  bool allowLoopback = true,
+}) => _openRelay(
+  server,
+  token,
+  'dial',
+  anchorsPem: anchorsPem,
+  timeout: timeout,
+  allowLoopback: allowLoopback,
+);
 
 /// Waits on the relay of [server] for a dialer that names [token]. The channel
 /// has no bytes until a dialer pairs; await [RelayListenChannel.awaitPairing]
@@ -55,6 +64,7 @@ Future<RelayListenChannel> listenRelay(
   Uint8List token, {
   List<String>? anchorsPem,
   Duration timeout = kPeerTimeout,
+  bool allowLoopback = true,
 }) async => RelayListenChannel(
   await _openRelay(
     server,
@@ -62,6 +72,7 @@ Future<RelayListenChannel> listenRelay(
     'listen',
     anchorsPem: anchorsPem,
     timeout: timeout,
+    allowLoopback: allowLoopback,
   ),
 );
 
