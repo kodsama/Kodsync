@@ -510,6 +510,43 @@ void main() {
       );
     });
 
+    test('a held epoch whose wrap carries another auth is refused', () async {
+      // The key matches the one held, but the auth is not the chain's: kept,
+      // it would be sealed into welcomes and kits.
+      final good = await epoch2();
+      final wrongAuth = EpochKey(
+        naming: good.naming,
+        epoch: 2,
+        key: good.key,
+        auth: bytes(64, 9),
+      );
+      await expectLater(
+        acceptEpoch(
+          app: app,
+          poolId: pool,
+          held: {1: pk1, 2: good.key},
+          wrap: wrongAuth,
+          binding: await binding2(),
+        ),
+        throwsA(isA<IntegrityException>()),
+      );
+      await expectLater(
+        acceptEpoch(
+          app: app,
+          poolId: pool,
+          held: {1: pk1},
+          wrap: EpochKey(
+            naming: Uint8List(64),
+            epoch: 1,
+            key: pk1,
+            auth: bytes(64, 1),
+          ),
+          binding: null,
+        ),
+        throwsA(isA<IntegrityException>()),
+      );
+    });
+
     test('a held epoch with a different key is refused', () async {
       await expectLater(
         acceptEpoch(

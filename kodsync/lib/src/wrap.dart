@@ -161,18 +161,14 @@ Future<void> acceptEpoch({
   required EpochKey wrap,
   required EpochBinding? binding,
 }) async {
-  final existing = held[wrap.epoch];
-  if (existing != null) {
-    if (!constantTimeEquals(existing, wrap.key)) {
-      throw const IntegrityException('epoch key differs from the one held');
-    }
-    return;
-  }
+  // The auth is checked before a held key returns early: callers keep the
+  // wrap's auth for the welcomes and kits they seal, so an unchecked one would
+  // reach joiners and recoveries.
   if (wrap.epoch == 1) {
     if (!constantTimeEquals(wrap.auth, Uint8List(kAuthBytes))) {
       throw const IntegrityException('epoch 1 auth is not the zero value');
     }
-    held[1] = wrap.key;
+    _keepHeld(held, wrap);
     return;
   }
   if (binding == null) {
@@ -189,6 +185,10 @@ Future<void> acceptEpoch({
     throw const IntegrityException(
       'epoch auth is not the one the chain committed to',
     );
+  }
+  if (held.containsKey(wrap.epoch)) {
+    _keepHeld(held, wrap);
+    return;
   }
   final previous = held[wrap.epoch - 1];
   if (previous == null) {
@@ -214,4 +214,15 @@ Future<void> acceptEpoch({
     throw const IntegrityException('epoch auth does not verify');
   }
   held[wrap.epoch] = wrap.key;
+}
+
+/// Stores [wrap]'s key, or checks it against the key [held] already has for
+/// that epoch.
+void _keepHeld(Map<int, Uint8List> held, EpochKey wrap) {
+  final existing = held[wrap.epoch];
+  if (existing == null) {
+    held[wrap.epoch] = wrap.key;
+  } else if (!constantTimeEquals(existing, wrap.key)) {
+    throw const IntegrityException('epoch key differs from the one held');
+  }
 }
