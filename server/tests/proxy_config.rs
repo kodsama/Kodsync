@@ -182,12 +182,15 @@ fn each_service_mounts_only_its_own_secrets() {
     );
 }
 
-/// The admin port is reachable only on the compose network, and the sync
-/// service serves the admin routes on it.
+/// The admin port is reachable only on the front network, not from the
+/// database network, and is published to no host port.
 #[test]
-fn the_admin_port_is_exposed_on_the_compose_network_only() {
+fn the_admin_port_is_exposed_on_the_front_network_only() {
     let compose = read("docker-compose.yml");
-    assert!(compose.contains("KODSYNC_ADMIN_ADDR: 0.0.0.0:8082"));
+    assert!(compose.contains("KODSYNC_ADMIN_ADDR: 172.30.250.2:8082"));
+    assert!(compose.contains("ipv4_address: 172.30.250.2"));
+    assert!(compose.contains("subnet: 172.30.250.0/24"));
+    assert!(!compose.contains("KODSYNC_ADMIN_ADDR: 0.0.0.0"));
     assert!(compose.contains("\"8082\""));
     assert!(!compose.contains("\"8082:8082\"") && !compose.contains("8082:8082"));
 }
