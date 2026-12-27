@@ -95,6 +95,29 @@ void main() {
       expect(pool['orphans'], isEmpty);
     });
 
+    test('a conflicted record whose one head the loser sealed under its key is '
+        'sealed again, so the orphan key goes', () async {
+      final folder = RacingFolder();
+      final g = await folderGroup(3, folder: folder);
+      await g.syncAll();
+      g.adapters[1].put('notes', 'j1', 'shared', modifiedMs: 1);
+      await g.syncAll();
+      await g.devices[2].leavePool(adapter: g.adapters[2]);
+      final junior = g.devices[1];
+      // Both edit the record during the rotation. The junior's edit is sealed
+      // under its losing rotate's key, the owner's under the winner's, so the
+      // record has two heads and one of them opens only under the orphan.
+      g.adapters[1].put('notes', 'j1', 'junior writes', modifiedMs: 5);
+      g.ownerAdapter.put('notes', 'j1', 'owner writes', modifiedMs: 6);
+      folder.prefix = 'feeds/${g.owner.device.id}/';
+      folder.beforeWrite = () => junior.sync(g.adapters[1]);
+      await g.owner.sync(g.ownerAdapter);
+
+      await _syncLive(g, [1, 0, 1, 0, 1, 0]);
+
+      expect((await storedPoolJson(g.secrets[1]))['orphans'], isEmpty);
+    });
+
     test('a member that adopted the losing rotate and wrote records under its '
         'key is read by the winner', () async {
       final folder = RacingFolder();

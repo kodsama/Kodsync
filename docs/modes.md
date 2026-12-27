@@ -733,7 +733,8 @@ Two members can rotate at one seq, and a device can adopt one rotate before the 
 key whose epoch the adopted chain binds to another commitment, or does not reach, becomes an orphan: the
 device keeps it, persisted with its keys, and opens the chain's wraps for that epoch. Each device then seals
 again, under the current epoch, every head it wrote that opens only under an orphan, as a new version that
-names that head as its parent. The senior active member does the same for the heads of a removed device
+names that head as its parent. A record with other heads keeps them, so a conflict stays the app's to
+settle. The senior active member does the same for the heads of a removed device
 when it holds the orphan, since a removed device never seals again. The others read the new version, and the
 head they cannot open is no longer a head. An orphan is dropped once no head this device seals again still
 needs it. So records written under a key that lost its fork reach every member that holds the winner.

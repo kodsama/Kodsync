@@ -1646,7 +1646,7 @@ extension _FolderPools on Kodsync {
             handled,
             oversized,
           );
-    var unapplied = const <String, ({Set<String> heads, String sealed})>{};
+    var unapplied = const <String, ({Set<String> heads, Set<String> after})>{};
     if (!holding) {
       // Records a rotation left under an older epoch are sealed again first, so
       // the incoming pass below sees them as this device's own.
@@ -1668,7 +1668,7 @@ extension _FolderPools on Kodsync {
     // version, so the next read does not apply the same content again.
     for (final MapEntry(:key, :value) in unapplied.entries) {
       if (_sameHeads(bases[key] ?? const {}, value.heads)) {
-        bases[key] = {value.sealed};
+        bases[key] = value.after;
       }
     }
     await _writeFolderBases(bases);
@@ -1914,15 +1914,16 @@ extension _FolderPools on Kodsync {
   /// conflict is left for a local edit. A record is re-sealed only where its
   /// writer is the device whose feed carries it.
   ///
-  /// A single head that opens only under an orphaned key (see
-  /// [PoolKeys.orphans]) is sealed again alone under the current epoch, naming
-  /// that head as its parent, by the same devices: its writer, or the senior
-  /// member for a removed writer.
+  /// Each head that opens only under an orphaned key (see [PoolKeys.orphans])
+  /// is sealed again alone under the current epoch, naming that head as its
+  /// parent, by the same devices: its writer, or the senior member for a
+  /// removed writer. A conflicted record's other heads stay, so the conflict is
+  /// still the app's to settle, but every head opens under a key members hold.
   ///
   /// Returns the re-sealed records another device authored whose heads the app
-  /// has not applied yet, with those heads and the new version's id: the
+  /// has not applied yet, with those heads and the heads after the re-seal: the
   /// incoming pass still applies them.
-  Future<Map<String, ({Set<String> heads, String sealed})>> _resealFolder(
+  Future<Map<String, ({Set<String> heads, Set<String> after})>> _resealFolder(
     FeedView view,
     Set<String> handled,
     Map<String, Set<String>> bases,
@@ -1931,7 +1932,7 @@ extension _FolderPools on Kodsync {
     final current = p.keys.currentEpoch;
     final isSenior = view.chain.senior == _dev.id;
     final entries = <FeedEntry>[];
-    final unapplied = <String, ({Set<String> heads, String sealed})>{};
+    final unapplied = <String, ({Set<String> heads, Set<String> after})>{};
     for (final e in view.heads.entries) {
       if (handled.contains(e.key)) continue;
       final heads = [...e.value]..sort((x, y) => compareDerBytes(x.id, y.id));
@@ -1983,42 +1984,50 @@ extension _FolderPools on Kodsync {
       final headIds = {for (final h in heads) b64u(h.id)};
       if (o.writerDeviceId != _dev.id &&
           !_sameHeads(headIds, bases[e.key] ?? const {})) {
-        unapplied[e.key] = (heads: headIds, sealed: sealed);
+        unapplied[e.key] = (heads: headIds, after: {sealed});
         continue;
       }
       bases[e.key] = {sealed};
       handled.add(e.key);
     }
-    // A single head sealed under an orphaned key is sealed again alone under
-    // the current epoch, so the version names exactly the head it replaces.
+    // A head sealed under an orphaned key is sealed again alone under the
+    // current epoch, so the version names exactly the head it replaces. In a
+    // conflicted record the other heads stay as they are.
     for (final e in view.heads.entries) {
-      if (handled.contains(e.key) || e.value.length != 1) continue;
-      final node = e.value.single;
-      if (!_resealsFor(view.chain, node.deviceId)) continue;
-      final epoch = peekEpoch(node.version.envelope);
-      if (epoch == null || p.keys.orphanCount(epoch) == 0) continue;
-      if (await _openable(p.keys, e.key, node)) continue;
-      final o = await _openedUnderOrphan(p.keys, e.key, node);
-      if (o == null || o.writerDeviceId != node.deviceId) continue;
-      final version = await _folderVersion(
-        p.keys,
-        o.collection,
-        o.localId,
-        o.deleted ? null : o.body,
-        modifiedMs: o.modifiedMs,
-        schema: o.schema,
-        parents: [node.id],
-      );
-      entries.add(FeedEntry(FeedKind.record, version.encode()));
-      final sealed = b64u(await version.id());
-      final head = {b64u(node.id)};
-      if (o.writerDeviceId != _dev.id &&
-          !_sameHeads(head, bases[e.key] ?? const {})) {
-        unapplied[e.key] = (heads: head, sealed: sealed);
+      if (handled.contains(e.key)) continue;
+      final headIds = {for (final node in e.value) b64u(node.id)};
+      final after = {...headIds};
+      var foreign = false;
+      for (final node in e.value) {
+        if (!_resealsFor(view.chain, node.deviceId)) continue;
+        final epoch = peekEpoch(node.version.envelope);
+        if (epoch == null || p.keys.orphanCount(epoch) == 0) continue;
+        if (await _openable(p.keys, e.key, node)) continue;
+        final o = await _openedUnderOrphan(p.keys, e.key, node);
+        if (o == null || o.writerDeviceId != node.deviceId) continue;
+        final version = await _folderVersion(
+          p.keys,
+          o.collection,
+          o.localId,
+          o.deleted ? null : o.body,
+          modifiedMs: o.modifiedMs,
+          schema: o.schema,
+          parents: [node.id],
+        );
+        entries.add(FeedEntry(FeedKind.record, version.encode()));
+        after
+          ..remove(b64u(node.id))
+          ..add(b64u(await version.id()));
+        if (o.writerDeviceId != _dev.id) foreign = true;
+      }
+      if (_sameHeads(after, headIds)) continue;
+      if (foreign && !_sameHeads(headIds, bases[e.key] ?? const {})) {
+        unapplied[e.key] = (heads: headIds, after: after);
         continue;
       }
-      bases[e.key] = {sealed};
-      handled.add(e.key);
+      bases[e.key] = after;
+      // A record that keeps a conflict is still the incoming pass's to apply.
+      if (after.length == 1) handled.add(e.key);
     }
     await _appendFolderEntries(entries);
     return unapplied;

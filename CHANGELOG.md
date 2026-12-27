@@ -106,6 +106,8 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 
 ### Fixed
 
+- A conflicted record whose head opens only under a losing rotation's key is sealed again, so
+  members that never held that key read it, and the key can be dropped.
 - A wrap copy that opens under another naming key no longer blocks the honest copy behind it.
 - A recovery listing over a cap, or one the store cannot read, is reported as a refusal. It is not
   read as no recovery open, and a countersign is not skipped without a word.
