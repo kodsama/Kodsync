@@ -1093,6 +1093,9 @@ void main() {
         seq: 0,
         prev: _zeros(64),
         entries: [
+          // Carol also carries the entry that loses the fork, after the owner's
+          // segment that carries the winner.
+          _chainEntry(bobRemovesOwner),
           FeedEntry(
             FeedKind.seen,
             encodeSeenVector(
@@ -1109,7 +1112,7 @@ void main() {
         prev: _zeros(64),
         entries: [await _recordEntry(w.keys, 'b', 'other history')],
       );
-      final segments = [w.ownerSeg0, ownerSeg1, carolAck, w.bobSeg0, bobAlt];
+      final segments = [carolAck, w.ownerSeg0, ownerSeg1, w.bobSeg0, bobAlt];
       final storedAck = {
         _bob: (feedSeq: 0, head: ChainHead(3, await sha512(bobRemovesOwner))),
       };
@@ -1131,6 +1134,9 @@ void main() {
       expect(withStored.refused[_bob], FeedRefusal.equivocation);
       expect(withStored.chain.head!.hash, withoutStored.chain.head!.hash);
       expect(withoutStored.chain.head!.hash, await sha512(ownerRemovesBob));
+      // The seq is dated by the segment that carries the winner, not by the
+      // later segment that carries the loser.
+      expect(withoutStored.chainAt[3]!.device, _owner);
     });
 
     test('two segments with one seq from one device refuse the feed', () async {
