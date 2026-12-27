@@ -95,6 +95,11 @@ impl Entry {
             return Err("unknown entry version");
         }
         let seq = r.u64()?;
+        // Stored and compared as a signed 64-bit column, so a larger seq could
+        // not be ordered against the others.
+        if i64::try_from(seq).is_err() {
+            return Err("the entry's sequence is past 2^63 - 1");
+        }
         let prev = r.take(HASH_BYTES)?;
         let kind = Kind::from_u8(r.u8()?).ok_or("unknown entry type")?;
         let actor = String::from_utf8(r.lp()?.to_vec()).map_err(|_| "actor is not UTF-8")?;

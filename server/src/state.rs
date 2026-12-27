@@ -95,7 +95,12 @@ pub struct Gauge {
 struct Cached {
     at: Option<Instant>,
     count: i64,
+    /// Bumped at each refresh, so a slot taken before it gives nothing back.
+    generation: u64,
 }
+
+/// A slot an admission took. Only the refresh it was taken under can return it.
+pub struct Slot(u64);
 
 const GAUGE_TTL: Duration = Duration::from_secs(1);
 
@@ -104,13 +109,17 @@ impl Gauge {
         Self {
             sql,
             live,
-            cached: Mutex::const_new(Cached { at: None, count: 0 }),
+            cached: Mutex::const_new(Cached {
+                at: None,
+                count: 0,
+                generation: 0,
+            }),
         }
     }
 
     /// Refuses with `server_busy` once the count reaches `cap`. An admission
     /// counts toward the next check, so a burst cannot overshoot by much.
-    pub async fn admit(&self, db: &AnyPool, cap: i64) -> Result<(), ApiError> {
+    pub async fn admit(&self, db: &AnyPool, cap: i64) -> Result<Slot, ApiError> {
         let mut cached = self.cached.lock().await;
         if !cached.at.is_some_and(|t| t.elapsed() < GAUGE_TTL) {
             let query = sqlx::query_scalar(self.sql);
@@ -120,20 +129,23 @@ impl Gauge {
                 query.fetch_one(db).await?
             };
             cached.at = Some(Instant::now());
+            cached.generation += 1;
         }
         if cached.count >= cap {
             return Err(ApiError::server_busy(BUSY_RETRY_SECS));
         }
         cached.count += 1;
-        Ok(())
+        Ok(Slot(cached.generation))
     }
 
     /// Gives back the slot an admission took, for a write that did not happen.
-    /// The next count is the table's own, so a give-back that lands after a
-    /// refresh costs at most one slot until then.
-    pub async fn release(&self) {
+    /// A refresh since the admission counted the table, which holds no row for
+    /// the slot, so the give-back then changes nothing.
+    pub async fn release(&self, slot: Slot) {
         let mut cached = self.cached.lock().await;
-        cached.count = (cached.count - 1).max(0);
+        if slot.0 == cached.generation {
+            cached.count -= 1;
+        }
     }
 }
 
@@ -335,13 +347,46 @@ mod tests {
             .await
             .unwrap();
         let gauge = Gauge::new("SELECT 0", false);
-        gauge.admit(&db, 1).await.expect("the first slot");
+        let slot = gauge.admit(&db, 1).await.expect("the first slot");
         assert!(gauge.admit(&db, 1).await.is_err(), "the cap is full");
-        gauge.release().await;
+        gauge.release(slot).await;
         gauge
             .admit(&db, 1)
             .await
             .expect("the slot a refused write held is free again");
+    }
+
+    /// A refresh counts the table, which holds no row for a slot whose write
+    /// never happened. A give-back of a slot from before that refresh must not
+    /// subtract it again, or the cap admits writes past its share.
+    #[tokio::test]
+    async fn a_give_back_after_a_refresh_leaves_the_refreshed_count_alone() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("db").display());
+        let db = crate::db::open(&url, crate::db::ACQUIRE_WAIT)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE rows_held (id INTEGER)")
+            .execute(&db)
+            .await
+            .unwrap();
+        let gauge = Gauge::new("SELECT COUNT(*) FROM rows_held", false);
+        let before_refresh = gauge.admit(&db, 3).await.expect("the first slot");
+        sqlx::query("INSERT INTO rows_held (id) VALUES (1)")
+            .execute(&db)
+            .await
+            .unwrap();
+        gauge.cached.lock().await.at = None;
+        gauge.admit(&db, 3).await.expect("a refresh and a slot");
+        gauge.release(before_refresh).await;
+        gauge
+            .admit(&db, 3)
+            .await
+            .expect("one row and one slot leave room for one more");
+        assert!(
+            gauge.admit(&db, 3).await.is_err(),
+            "the stale give-back did not free a slot the refresh counted"
+        );
     }
 
     #[tokio::test]

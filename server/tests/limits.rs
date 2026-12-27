@@ -156,11 +156,17 @@ async fn a_slow_body_holds_no_request_slot() {
 async fn a_request_past_the_body_byte_budget_is_refused() {
     let h = Harness::with_config(|c| c.max_body_bytes = 1_000).await;
     let held = stalled(h.app.clone(), "/v1/sessions", 800, 800, CLIENT);
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    eventually("the stalled body holds its 800 bytes", || {
+        h.state.body_bytes.available_permits() <= 200
+    })
+    .await;
     let busy = posted(&h, "/v1/sessions", OTHER, vec![b' '; 800]).await;
     assert_eq!(busy, StatusCode::SERVICE_UNAVAILABLE);
     held.abort();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    eventually("the aborted body gives its bytes back", || {
+        h.state.body_bytes.available_permits() == 1_000
+    })
+    .await;
     let free = posted(&h, "/v1/sessions", OTHER, vec![b' '; 800]).await;
     assert_ne!(free, StatusCode::SERVICE_UNAVAILABLE);
 }
@@ -304,7 +310,10 @@ async fn one_address_cannot_take_the_whole_body_budget() {
     })
     .await;
     let _held = stalled(h.app.clone(), "/v1/sessions", 200, 200, CLIENT);
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    eventually("the stalled body holds its 200 bytes", || {
+        h.state.body_holds.lock().unwrap().values().sum::<usize>() >= 200
+    })
+    .await;
     let own = posted(&h, "/v1/sessions", CLIENT, vec![b' '; 200]).await;
     assert_eq!(own, StatusCode::SERVICE_UNAVAILABLE);
     let other = posted(&h, "/v1/sessions", OTHER, vec![b' '; 200]).await;
@@ -559,4 +568,19 @@ async fn a_refused_pool_creation_gives_its_slot_back() {
         .await
         .expect_error(400, "invalid_request");
     h.create_pool("notes").await;
+}
+
+/// A chain entry costs its device what a write does. A segment of 1024 entries
+/// verifies each one, so a second such segment in the same minute is refused.
+#[tokio::test]
+async fn a_segment_of_many_chain_entries_spends_the_devices_write_budget() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let entries: Vec<(u8, Vec<u8>)> = (0..1024).map(|_| (SEG_CHAIN, vec![0; 4])).collect();
+    h.write_segment(&pool, &pool.token, &pool.owner, 1, &entries)
+        .await
+        .expect(201);
+    h.write_segment(&pool, &pool.token, &pool.owner, 2, &entries)
+        .await
+        .expect_error(429, "rate_limited");
 }

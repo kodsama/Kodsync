@@ -6,6 +6,7 @@ mod common;
 
 use axum::http::Method;
 use common::*;
+use kodsync::chain::Kind;
 use kodsync::db::Backend;
 use serde_json::json;
 
@@ -129,17 +130,72 @@ async fn a_kit_id_taken_mid_write_is_refused_not_a_server_error() {
     let package = kit_package_for(&kit);
 
     let mut first = h.state.db.begin().await.unwrap();
-    kodsync::routes::kits::replace(&mut first, &a.id, &id, &package)
-        .await
-        .unwrap();
+    assert!(
+        kodsync::routes::kits::replace(&mut first, &a.id, &id, &package)
+            .await
+            .unwrap()
+    );
     let db = h.state.db.clone();
     let (b_id, b_kit, b_package) = (b.id.clone(), id.clone(), package.clone());
     let racer = tokio::spawn(async move {
         let mut conn = db.acquire().await.unwrap();
         kodsync::routes::kits::replace(&mut conn, &b_id, &b_kit, &b_package).await
     });
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // The racer's insert waits on the first transaction's row: wait until it does.
+    let waiting = "SELECT COUNT(*) FROM pg_stat_activity
+         WHERE wait_event_type = 'Lock' AND query LIKE 'INSERT INTO kit_packages%'";
+    let blocked = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while sqlx::query_scalar::<_, i64>(waiting)
+            .fetch_one(&h.state.db)
+            .await
+            .unwrap()
+            == 0
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(blocked.is_ok(), "the racer waits on the first insert");
     first.commit().await.unwrap();
     let err = racer.await.unwrap().expect_err("the id is taken");
     assert_eq!(err.code, "kit_exists");
+}
+
+/// A kit entry that names an id another pool holds is refused, and the segment
+/// carrying it is still stored: the pool keeps its own kit.
+#[tokio::test]
+async fn a_kit_entry_naming_another_pools_kit_is_refused_and_the_segment_stored() {
+    let h = Harness::new().await;
+    let other = h.create_pool("notes").await;
+    let pool = h.create_pool("notes").await;
+    let replacement = signing_key();
+    let kit_id = kit_id_for(&other.recovery.public());
+    let payload = kit_payload(&replacement, &kit_id, &box_pub());
+    let kit = (
+        SEG_CHAIN,
+        entry(
+            &pool.app,
+            &pool.id,
+            1,
+            &[0; 64],
+            Kind::Kit,
+            &pool.owner.id,
+            &payload,
+            &pool.owner.key,
+        ),
+    );
+    h.write_segment(&pool, &pool.token, &pool.owner, 1, &[kit])
+        .await
+        .expect(201);
+    h.get_file(
+        &pool.id,
+        &pool.token,
+        &format!("feeds/{}/1.seg", pool.owner.id),
+    )
+    .await
+    .expect(200);
+    h.get(&fetch_uri(&kit_id_for(&pool.recovery.public())), None)
+        .await
+        .expect(200);
+    h.get(&fetch_uri(&kit_id), None).await.expect(200);
 }

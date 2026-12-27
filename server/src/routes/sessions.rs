@@ -15,6 +15,7 @@ use crate::auth::{
 use crate::chain;
 use crate::db::{Scope, begin_write};
 use crate::error::ApiError;
+use crate::feed::ENTRIES_MAX;
 use crate::json::Body;
 use crate::protocol::{PROTOCOL_MAX, PROTOCOL_MIN};
 use crate::ratelimit::{Admit, Challenges, ClientIp, CreatePool, CreatePoolDay, Sessions};
@@ -140,17 +141,20 @@ pub async fn create_feed_pool(
     )?;
     // The slot is taken for the pool this request makes. A refusal after that
     // gives it back, so a request that writes nothing holds no slot of the cap.
-    let counted = state.config.max_pools > 0;
-    if counted {
-        state
-            .gauges
-            .pools
-            .admit(&state.db, state.config.max_pools)
-            .await?;
-    }
+    let slot = if state.config.max_pools > 0 {
+        Some(
+            state
+                .gauges
+                .pools
+                .admit(&state.db, state.config.max_pools)
+                .await?,
+        )
+    } else {
+        None
+    };
     let made = register_feed_pool(&state, &headers, &body, device, protocol, now).await;
-    if counted && made.is_err() {
-        state.gauges.pools.release().await;
+    if let (Some(slot), Err(_)) = (slot, &made) {
+        state.gauges.pools.release(slot).await;
     }
     made
 }
@@ -168,6 +172,21 @@ async fn register_feed_pool(
     ensure_pool_free(&mut *state.db.acquire().await?, &body.pool_id).await?;
     let raw = crate::wire::decode_b64u("chain", &body.chain)?;
     let (_, genesis) = chain::genesis(&body.app, &body.pool_id, &raw)?;
+    if body.entries.len() > ENTRIES_MAX as usize {
+        return Err(ApiError::invalid(
+            "entries",
+            "A registration carries at most 1024 chain entries.",
+        ));
+    }
+    let entries = body
+        .entries
+        .iter()
+        .map(|text| crate::wire::decode_b64u("entries", text))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Verified before the lock, as a segment is: the lock is server-wide, and
+    // a registration's entries are as many as a segment's.
+    let verified =
+        crate::routes::membership::registration_keys(&body.app, &body.pool_id, &genesis, &entries);
     let creator = crate::wire::Device {
         id: genesis.device_id,
         sign_pub: genesis.sign_pub,
@@ -184,11 +203,6 @@ async fn register_feed_pool(
         genesis.kit_box_pub,
     );
     let today = crate::day(now);
-    let entries = body
-        .entries
-        .iter()
-        .map(|text| crate::wire::decode_b64u("entries", text))
-        .collect::<Result<Vec<_>, _>>()?;
     let mut tx = begin_write(state, Scope::Server).await?;
     ensure_pool_free(&mut tx, &body.pool_id).await?;
     sqlx::query(
@@ -218,16 +232,21 @@ async fn register_feed_pool(
         protocol_max: protocol,
     };
     put_device(&mut tx, &body.pool_id, &kit, "active", protocol, now).await?;
-    crate::routes::kits::replace(&mut tx, &body.pool_id, &b64u(&kit_id), &kit_package).await?;
+    if !crate::routes::kits::replace(&mut tx, &body.pool_id, &b64u(&kit_id), &kit_package).await? {
+        return Err(crate::routes::kits::kit_in_use());
+    }
     // The entries run through the same rules as a segment's, so only what the
     // chain admits becomes a member.
     let pool = fetch_pool(&mut tx, &body.pool_id).await?;
-    for raw in &entries {
+    // No member of a new pool is active before the registering device is put
+    // active below, and only an active member's delete applies, so no delete in
+    // these entries ends the pool part way through.
+    for (raw, key) in entries.iter().zip(verified) {
         crate::routes::membership::apply_entry(
             &mut tx,
             &pool,
             raw,
-            None,
+            key.as_deref(),
             state.now_ms(),
             false,
             state.config.max_devices_per_pool,

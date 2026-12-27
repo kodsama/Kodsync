@@ -246,3 +246,27 @@ async fn a_deleted_pool_is_purged_only_after_the_keep_window() {
         .unwrap();
     assert_eq!(retired, 1, "the purged pool id is never reused");
 }
+
+/// A delete ends the pool where it sits in its segment: an entry after it in the
+/// same segment applies nothing, so its device is never admitted.
+#[tokio::test]
+async fn chain_entries_after_a_delete_in_the_same_segment_apply_nothing() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let stranger = Dev::new();
+    let delete = chain(&pool, &pool.owner, &pool.owner.key, Kind::Delete, &[]);
+    let add = chain(
+        &pool,
+        &pool.owner,
+        &pool.owner.key,
+        Kind::Add,
+        &device_payload(&stranger),
+    );
+    h.write_segment(&pool, &pool.token, &pool.owner, 2, &[delete, add])
+        .await
+        .expect(201);
+    assert!(deleted_on(&h, &pool).await.is_some());
+    h.sign_in(&pool.id, &stranger)
+        .await
+        .expect_error(401, "signature_invalid");
+}

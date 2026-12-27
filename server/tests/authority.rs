@@ -686,3 +686,176 @@ async fn a_chain_entry_naming_a_malformed_device_id_admits_nothing() {
         .await;
     assert_eq!(rows, 2, "only the owner and the kit");
 }
+
+/// The kit's device row is active and holds the kit key, but the kit acts only
+/// as `recovery` on a recovery start or complete. An entry that names the kit
+/// device as its actor, signed by the kit, admits nothing, whatever its kind.
+#[tokio::test]
+async fn the_kit_device_is_no_actor_in_a_recovery_file() {
+    let h = Harness::new().await;
+    let (pool, bob, _bob_token, _carol) = pool_with_members(&h).await;
+    let stranger = Dev::new();
+    let kit_add = entry(
+        &pool.app,
+        &pool.id,
+        3,
+        &[0; 64],
+        Kind::Add,
+        KIT_DEVICE,
+        &device_payload(&stranger),
+        &pool.recovery,
+    );
+    h.write_recovery(&pool, "stranger.start", kit_add)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &stranger)
+        .await
+        .expect_error(401, "signature_invalid");
+
+    let kit_remove = entry(
+        &pool.app,
+        &pool.id,
+        4,
+        &[0; 64],
+        Kind::Remove,
+        KIT_DEVICE,
+        &remove_payload(&bob.id),
+        &pool.recovery,
+    );
+    h.write_recovery(&pool, "removal.complete", kit_remove)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &bob).await.expect(200);
+}
+
+/// The same refusal holds for a kit-signed entry carried in a member's segment.
+#[tokio::test]
+async fn the_kit_device_is_no_actor_in_a_member_segment() {
+    let h = Harness::new().await;
+    let (pool, bob, _bob_token, _carol) = pool_with_members(&h).await;
+    let stranger = Dev::new();
+    let kit_add = entry(
+        &pool.app,
+        &pool.id,
+        3,
+        &[0; 64],
+        Kind::Add,
+        KIT_DEVICE,
+        &device_payload(&stranger),
+        &pool.recovery,
+    );
+    let kit_remove = entry(
+        &pool.app,
+        &pool.id,
+        4,
+        &[0; 64],
+        Kind::Remove,
+        KIT_DEVICE,
+        &remove_payload(&bob.id),
+        &pool.recovery,
+    );
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[(SEG_CHAIN, kit_add), (SEG_CHAIN, kit_remove)],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &stranger)
+        .await
+        .expect_error(401, "signature_invalid");
+    h.sign_in(&pool.id, &bob).await.expect(200);
+}
+
+/// A kit-signed kit change under the kit device's name replaces nothing: the
+/// kit that recovers the pool is still the one the owner set.
+#[tokio::test]
+async fn the_kit_device_replaces_no_kit() {
+    let h = Harness::new().await;
+    let (pool, _bob, _bob_token, _carol) = pool_with_members(&h).await;
+    let replacement = signing_key();
+    let kit_id = kit_id_for(&replacement.public());
+    let payload = kit_payload(&replacement, &kit_id, &box_pub());
+    let kit_change = entry(
+        &pool.app,
+        &pool.id,
+        3,
+        &[0; 64],
+        Kind::Kit,
+        KIT_DEVICE,
+        &payload,
+        &pool.recovery,
+    );
+    h.write_recovery(&pool, "change.complete", kit_change)
+        .await
+        .expect(201);
+    kit_session_with(&h, &pool, &pool.recovery)
+        .await
+        .expect(200);
+}
+
+/// A registration carries at most one segment's worth of chain entries. Each is
+/// verified before the write lock, so an unbounded list would make one request
+/// hold the verification of every pool's writes.
+#[tokio::test]
+async fn a_registration_past_one_segments_entries_is_refused() {
+    let h = Harness::new().await;
+    let owner = Dev::new();
+    let recovery = signing_key();
+    let id = pool_id();
+    let chain = genesis_entry("app", &id, &owner, &recovery);
+    let entries: Vec<Vec<u8>> = (0..1025).map(|_| vec![0; 4]).collect();
+    let body = h
+        .registration_body(&id, "app", &owner, &chain, &entries)
+        .await;
+    h.post("/v1/feed-pools", None, body)
+        .await
+        .expect_error(400, "invalid_request");
+}
+
+/// A kit entry's seq past the signed 64-bit range is no entry: it is refused at
+/// parse, so it cannot lock every later kit change out by reading as the
+/// largest seq the pool has seen.
+#[tokio::test]
+async fn a_kit_entry_seq_past_i64_is_refused_and_later_kits_still_apply() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("app").await;
+    let kit_entry = |seq: u64, key: &SignKey| {
+        let kit_id = kit_id_for(&key.public());
+        let payload = kit_payload(key, &kit_id, &box_pub());
+        (
+            SEG_CHAIN,
+            entry(
+                &pool.app,
+                &pool.id,
+                seq,
+                &[0; 64],
+                Kind::Kit,
+                &pool.owner.id,
+                &payload,
+                &pool.owner.key,
+            ),
+        )
+    };
+    let huge = signing_key();
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        1,
+        &[kit_entry(1u64 << 63, &huge)],
+    )
+    .await
+    .expect(201);
+    let next = signing_key();
+    h.write_segment(&pool, &pool.token, &pool.owner, 2, &[kit_entry(2, &next)])
+        .await
+        .expect(201);
+    let served = |key: &SignKey| format!("/v1/kits/{}", b64u(&kit_id_for(&key.public())));
+    h.get(&served(&next), None).await.expect(200);
+    h.get(&served(&huge), None)
+        .await
+        .expect_error(404, "kit_not_found");
+}

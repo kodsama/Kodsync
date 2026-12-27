@@ -4,9 +4,11 @@
 //! here, so the rules that decide membership live in one place. Forks and
 //! ordering are settled by the devices, not here.
 
+use std::collections::HashMap;
+
 use sqlx::{AnyConnection, FromRow};
 
-use crate::chain::{self, Entry, KIT_ACTOR, Kind, Payload};
+use crate::chain::{self, Entry, Genesis, KIT_ACTOR, Kind, Payload};
 use crate::cms;
 use crate::error::ApiError;
 use crate::feed::{Segment, segment_seq};
@@ -94,6 +96,57 @@ pub(crate) async fn precheck_segment(
     })
 }
 
+/// The key each entry of a registration verifies under, read before the write
+/// lock. The pool does not exist yet, so the keys come from the registration
+/// itself: the genesis names the creator's key and the kit's, and each add or
+/// rekey that verifies names the key its device holds from then on. The keys
+/// are a hint: `apply_entry` checks each entry again under the key the pool
+/// holds, and verifies under the lock only when the hint differs from it.
+pub(crate) fn registration_keys(
+    app: &str,
+    pool_id: &str,
+    genesis: &Genesis,
+    entries: &[Vec<u8>],
+) -> Vec<Option<Vec<u8>>> {
+    let mut keys: HashMap<String, Vec<u8>> = HashMap::new();
+    keys.insert(genesis.device_id.clone(), genesis.sign_pub.clone());
+    keys.insert(KIT_ACTOR.to_owned(), genesis.kit_sign_pub.clone());
+    entries
+        .iter()
+        .map(|raw| {
+            let entry = Entry::parse(raw).ok()?;
+            let payload = Payload::parse(entry.kind, &entry.payload).ok()?;
+            let recovery = matches!(entry.kind, Kind::RecoverStart | Kind::RecoverComplete);
+            let owner = match (entry.actor == KIT_ACTOR, recovery) {
+                (true, true) => KIT_ACTOR,
+                (false, false) if entry.actor != KIT_DEVICE => entry.actor.as_str(),
+                _ => return None,
+            };
+            let key = keys.get(owner)?.clone();
+            if !chain::verify_entry(&entry, app, pool_id, &key) {
+                return None;
+            }
+            match payload {
+                Payload::Add {
+                    device_id,
+                    sign_pub,
+                    ..
+                } => {
+                    keys.entry(device_id).or_insert(sign_pub);
+                }
+                Payload::Rekey { sign_pub, .. } => {
+                    keys.insert(entry.actor.clone(), sign_pub);
+                }
+                Payload::Kit { sign_pub, .. } => {
+                    keys.insert(KIT_ACTOR.to_owned(), sign_pub);
+                }
+                _ => {}
+            }
+            Some(key)
+        })
+        .collect()
+}
+
 /// A segment checked before the write lock stands while its device holds the
 /// key it was checked under. A key that changed since must sign it again, so
 /// an old segment is never applied under a new key it does not carry.
@@ -125,7 +178,7 @@ pub(crate) async fn apply_segment(
         .ok_or_else(chain::not_permitted)?;
     still_signed(&checked.writer_key, &key, |key| segment.verify(key))?;
     for (raw, verified) in segment.chain_entries().zip(checked.entry_keys) {
-        apply_entry(
+        let ended = apply_entry(
             conn,
             pool,
             raw,
@@ -135,6 +188,9 @@ pub(crate) async fn apply_segment(
             max_devices,
         )
         .await?;
+        if ended {
+            break;
+        }
     }
     Ok(())
 }
@@ -206,7 +262,12 @@ async fn entry_key(
                 .fetch_one(&mut *conn)
                 .await?,
         )),
-        (false, false) => device_key(conn, &pool.id, &entry.actor).await,
+        // The kit's device row holds the kit key so that the kit can sign in,
+        // which makes it an active row. The kit acts only as `recovery`, so
+        // that row is never an actor.
+        (false, false) if entry.actor != KIT_DEVICE => {
+            device_key(conn, &pool.id, &entry.actor).await
+        }
         _ => Ok(None),
     }
 }
@@ -220,6 +281,8 @@ async fn entry_key(
 /// `anchored` is true when the entry arrives as a file under `recover/`: only
 /// such a start counts, because its wait is timed from the file's store time.
 /// `max_devices` is the pool's device cap: an add past it is not admitted.
+/// Returns whether the entry was a delete that ended the pool, so the caller
+/// applies nothing after it: nothing extends a deleted chain.
 pub(crate) async fn apply_entry(
     conn: &mut AnyConnection,
     pool: &PoolRow,
@@ -228,18 +291,18 @@ pub(crate) async fn apply_entry(
     now_ms: i64,
     anchored: bool,
     max_devices: i64,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     let Ok(entry) = Entry::parse(raw) else {
-        return Ok(());
+        return Ok(false);
     };
     let Ok(payload) = Payload::parse(entry.kind, &entry.payload) else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(key) = entry_key(conn, pool, &entry).await? else {
-        return Ok(());
+        return Ok(false);
     };
     if verified != Some(key.as_slice()) && !chain::verify_entry(&entry, &pool.app, &pool.id, &key) {
-        return Ok(());
+        return Ok(false);
     }
     let (kit_seq, kit_spent): (i64, i64) =
         sqlx::query_as("SELECT kit_seq, kit_spent FROM pools WHERE id = $1")
@@ -247,10 +310,11 @@ pub(crate) async fn apply_entry(
             .fetch_one(&mut *conn)
             .await?;
     // A signed entry stays valid forever and snapshots carry old ones again:
-    // an older kit entry must not undo a later one.
-    let seq = i64::try_from(entry.seq).unwrap_or(i64::MAX);
+    // an older kit entry must not undo a later one. `Entry::parse` refuses a
+    // seq past i64::MAX, so the cast keeps the value.
+    let seq = entry.seq as i64;
     if !authorized(conn, pool, &entry.actor, &payload).await? {
-        return Ok(());
+        return Ok(false);
     }
     if let Payload::Rekey {
         sign_pub,
@@ -260,10 +324,10 @@ pub(crate) async fn apply_entry(
     } = &payload
         && !rekey_proven(pool, &entry, sign_pub, box_pub, *from_seq, new_signature)
     {
-        return Ok(());
+        return Ok(false);
     }
     match payload {
-        Payload::Kit { .. } if seq <= kit_seq => return Ok(()),
+        Payload::Kit { .. } if seq <= kit_seq => return Ok(false),
         _ => {}
     }
     let now = crate::now();
@@ -368,6 +432,7 @@ pub(crate) async fn apply_entry(
                 .bind(&pool.id)
                 .execute(&mut *conn)
                 .await?;
+            return Ok(true);
         }
         Payload::Rekey {
             sign_pub, box_pub, ..
@@ -390,8 +455,17 @@ pub(crate) async fn apply_entry(
             kit_package,
             ..
         } => {
-            crate::routes::kits::replace(conn, &pool.id, &crate::wire::b64u(&kit_id), &kit_package)
-                .await?;
+            // An id another pool holds refuses the entry, and nothing else of it applies.
+            if !crate::routes::kits::replace(
+                conn,
+                &pool.id,
+                &crate::wire::b64u(&kit_id),
+                &kit_package,
+            )
+            .await?
+            {
+                return Ok(false);
+            }
             remember_keys(conn, &pool.id, &sign_pub, &box_pub).await?;
             sqlx::query(
                 "UPDATE pools SET recovery_sign_pub = $1, recovery_box_pub = $2, kit_seq = $3,
@@ -426,7 +500,7 @@ pub(crate) async fn apply_entry(
                 .await?;
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// The authority each kind needs. Every active member holds the same: any
@@ -450,16 +524,12 @@ async fn authorized(
     })
 }
 
-/// Whether `device_id` is an active device of the pool. The kit's row is no
-/// member, and a removed device is none.
+/// Whether `device_id` is an active device of the pool. A removed device is none.
 async fn active_member(
     conn: &mut AnyConnection,
     pool_id: &str,
     device_id: &str,
 ) -> Result<bool, ApiError> {
-    if device_id == KIT_DEVICE {
-        return Ok(false);
-    }
     let status: Option<String> =
         sqlx::query_scalar("SELECT status FROM devices WHERE pool_id = $1 AND id = $2")
             .bind(pool_id)
@@ -641,5 +711,87 @@ mod tests {
             refused.message
         );
         assert!(still_signed(b"old", b"new", |_| true).is_ok());
+    }
+
+    /// A registration's entries verify under the keys their devices hold when
+    /// each one is read: the creator's from the genesis, an added device's from
+    /// its add, and a rekeyed device's from the rekey on. An entry under a
+    /// superseded key, or by a stranger, has none.
+    #[test]
+    fn a_registration_names_the_key_each_entry_verifies_under() {
+        use crate::chain::{CHAIN_VERSION, Genesis, KIT_ACTOR, Kind, push_lp, seal_entry};
+        use crate::sign::SignKey;
+
+        let owner = SignKey::from_seed(&[1; 32]);
+        let kit = SignKey::from_seed(&[2; 32]);
+        let bob = SignKey::from_seed(&[3; 32]);
+        let bob_new = SignKey::from_seed(&[4; 32]);
+        let stranger = SignKey::from_seed(&[5; 32]);
+        let kit_new = SignKey::from_seed(&[6; 32]);
+        // Device ids are 16 random bytes in canonical base64url, so the last
+        // character carries no bits past the sixteenth byte.
+        let (app, pool) = ("notes", "pool");
+        let creator = "A".repeat(22);
+        let member = format!("{}Q", "A".repeat(21));
+        let genesis = Genesis {
+            device_id: creator.clone(),
+            sign_pub: owner.public(),
+            box_pub: vec![7; 1568],
+            kit_sign_pub: kit.public(),
+            kit_id: vec![0; 32],
+            kit_package: Vec::new(),
+            kit_box_pub: vec![7; 1568],
+            kit_wrap_commit: vec![0; 64],
+        };
+        let seal = |signer: &SignKey, seq: u64, kind: Kind, actor: &str, payload: &[u8]| {
+            let mut body = vec![CHAIN_VERSION];
+            body.extend_from_slice(&seq.to_be_bytes());
+            body.extend_from_slice(&[0; 64]);
+            body.push(kind as u8);
+            push_lp(&mut body, actor.as_bytes()).unwrap();
+            push_lp(&mut body, payload).unwrap();
+            seal_entry(signer, app, pool, &body).unwrap()
+        };
+        let mut add = Vec::new();
+        push_lp(&mut add, member.as_bytes()).unwrap();
+        push_lp(&mut add, &bob.public()).unwrap();
+        push_lp(&mut add, &[7; 1568]).unwrap();
+        let mut rekey = Vec::new();
+        push_lp(&mut rekey, &bob_new.public()).unwrap();
+        push_lp(&mut rekey, &[7; 1568]).unwrap();
+        rekey.extend_from_slice(&0u64.to_be_bytes());
+        push_lp(&mut rekey, &[]).unwrap();
+        let mut kit_change = Vec::new();
+        push_lp(&mut kit_change, &kit_new.public()).unwrap();
+        push_lp(&mut kit_change, &[9; 32]).unwrap();
+        push_lp(&mut kit_change, &[9; 366]).unwrap();
+        push_lp(&mut kit_change, &[7; 1568]).unwrap();
+        push_lp(&mut kit_change, &[0; 64]).unwrap();
+        let mut recover = Vec::new();
+        push_lp(&mut recover, member.as_bytes()).unwrap();
+        push_lp(&mut recover, &bob.public()).unwrap();
+        push_lp(&mut recover, &[7; 1568]).unwrap();
+        let entries = vec![
+            seal(&owner, 1, Kind::Add, &creator, &add),
+            seal(&bob, 2, Kind::Rekey, &member, &rekey),
+            seal(&bob, 3, Kind::Add, &member, &add),
+            seal(&stranger, 4, Kind::Add, &creator, &add),
+            seal(&kit, 5, Kind::Add, KIT_ACTOR, &add),
+            seal(&owner, 5, Kind::Kit, &creator, &kit_change),
+            seal(&kit_new, 6, Kind::RecoverStart, KIT_ACTOR, &recover),
+        ];
+        let keys = registration_keys(app, pool, &genesis, &entries);
+        assert_eq!(
+            keys,
+            vec![
+                Some(owner.public()),
+                Some(bob.public()),
+                None,
+                None,
+                None,
+                Some(owner.public()),
+                Some(kit_new.public()),
+            ]
+        );
     }
 }

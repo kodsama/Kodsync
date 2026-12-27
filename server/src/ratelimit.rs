@@ -110,19 +110,19 @@ pub struct RateLimiter {
     shared: Option<Shared>,
 }
 
-/// One statement counts the request and returns the window's count and start.
-/// A window that has run out restarts. So does one dated after `now`: the wall
-/// clock stepped back since it opened, and it would otherwise refuse until the
-/// clock caught up with it.
+/// One statement counts the request's `$5` units and returns the window's count
+/// and start. A window that has run out restarts. So does one dated after `now`:
+/// the wall clock stepped back since it opened, and it would otherwise refuse
+/// until the clock caught up with it.
 const SHARED_COUNT: &str = "INSERT INTO rate_windows (limiter, bucket, started_at, hits)
-     VALUES ($1, $2, CAST($3 AS BIGINT), 1)
+     VALUES ($1, $2, CAST($3 AS BIGINT), CAST($5 AS BIGINT))
      ON CONFLICT (limiter, bucket) DO UPDATE SET
        started_at = CASE WHEN rate_windows.started_at <= CAST($3 AS BIGINT) - CAST($4 AS BIGINT)
                            OR rate_windows.started_at > CAST($3 AS BIGINT)
                          THEN CAST($3 AS BIGINT) ELSE rate_windows.started_at END,
        hits = CASE WHEN rate_windows.started_at <= CAST($3 AS BIGINT) - CAST($4 AS BIGINT)
                         OR rate_windows.started_at > CAST($3 AS BIGINT)
-                   THEN 1 ELSE rate_windows.hits + 1 END
+                   THEN CAST($5 AS BIGINT) ELSE rate_windows.hits + CAST($5 AS BIGINT) END
      RETURNING hits, started_at";
 
 impl RateLimiter {
@@ -179,16 +179,22 @@ impl RateLimiter {
     /// from the front, and at the cap the oldest window is dropped. Nothing
     /// scans the table.
     pub async fn check(&self, key: &str) -> Result<(), ApiError> {
+        self.check_n(key, 1).await
+    }
+
+    /// Counts `n` units of work for `key`, for a request whose work is `n`
+    /// times one request's. Refused once the window cannot hold them all.
+    pub async fn check_n(&self, key: &str, n: u32) -> Result<(), ApiError> {
         if !self.enabled {
             return Ok(());
         }
         match &self.shared {
-            Some(shared) => self.check_shared(shared, key).await,
-            None => self.check_local(key),
+            Some(shared) => self.check_shared(shared, key, n).await,
+            None => self.check_local(key, n),
         }
     }
 
-    async fn check_shared(&self, shared: &Shared, key: &str) -> Result<(), ApiError> {
+    async fn check_shared(&self, shared: &Shared, key: &str, n: u32) -> Result<(), ApiError> {
         let now = i64::try_from((self.clock)().as_secs()).unwrap_or(i64::MAX);
         let window = i64::try_from(self.window.as_secs()).unwrap_or(i64::MAX);
         let (hits, started_at): (i64, i64) = sqlx::query_as(SHARED_COUNT)
@@ -196,6 +202,7 @@ impl RateLimiter {
             .bind(bucket_of(&shared.secret, key))
             .bind(now)
             .bind(window)
+            .bind(i64::from(n))
             .fetch_one(&shared.db)
             .await?;
         if hits > i64::from(self.limit) {
@@ -205,19 +212,23 @@ impl RateLimiter {
         Ok(())
     }
 
-    fn check_local(&self, key: &str) -> Result<(), ApiError> {
+    fn check_local(&self, key: &str, n: u32) -> Result<(), ApiError> {
         let Ok(mut table) = self.table.lock() else {
             return Err(ApiError::rate_limited(self.window.as_secs().max(1)));
         };
         let now = (self.timer)();
         table.drop_expired(now, self.window);
         if let Some(window) = table.windows.get_mut(key) {
-            if window.count >= self.limit {
+            if window.count.saturating_add(n) > self.limit {
                 let left = self.window.saturating_sub(now.saturating_sub(window.start));
                 return Err(ApiError::rate_limited(left.as_secs() + 1));
             }
-            window.count += 1;
+            window.count += n;
             return Ok(());
+        }
+        // More than a whole window holds: no later request could fit it either.
+        if n > self.limit {
+            return Err(ApiError::rate_limited(self.window.as_secs() + 1));
         }
         // Past the cap the oldest window goes, so a flood of made-up keys can
         // reset a victim's count. Accepted: each key still gets its own limit,
@@ -234,7 +245,7 @@ impl RateLimiter {
             key.to_owned(),
             Window {
                 start: now,
-                count: 1,
+                count: n,
             },
         );
         Ok(())
@@ -609,5 +620,19 @@ mod tests {
             limiter.check("key").await.is_err(),
             "the window is open on its own timer, whatever the wall clock reads"
         );
+    }
+
+    /// A request of many units spends them all at once, so a second one that
+    /// would pass the limit is refused, and one larger than the limit never fits.
+    #[tokio::test]
+    async fn a_weighted_request_spends_its_units_of_the_window() {
+        let timer: Clock = Arc::new(|| Duration::from_secs(0));
+        let limiter =
+            RateLimiter::new(5, Duration::from_secs(60)).with_clocks(system_clock(), timer);
+        assert!(limiter.check_n("key", 3).await.is_ok());
+        assert!(limiter.check_n("key", 3).await.is_err(), "3 + 3 passes 5");
+        assert!(limiter.check_n("key", 2).await.is_ok(), "3 + 2 fits 5");
+        assert!(limiter.check("key").await.is_err(), "the window is full");
+        assert!(limiter.check_n("fresh", 6).await.is_err(), "6 never fits 5");
     }
 }

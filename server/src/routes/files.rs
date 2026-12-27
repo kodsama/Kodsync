@@ -19,7 +19,7 @@ use crate::auth::{Auth, sha512};
 use crate::chain;
 use crate::db::{Backend, Scope, begin_write};
 use crate::error::ApiError;
-use crate::feed::SEGMENT_MAX_BYTES;
+use crate::feed::{SEGMENT_MAX_BYTES, Segment};
 use crate::protocol::{CHAIN_ENTRY_MAX_BYTES, DEPRECATIONS, check_not_retired};
 use crate::routes::membership::{apply_entry, apply_segment, precheck_segment};
 use crate::routes::pools::fetch_pool;
@@ -272,6 +272,17 @@ pub async fn put(
     // A path that holds a file answers 409 before any check: a device that
     // rekeyed republishes its old segments, which its new key did not sign.
     let checked = if parts[0] == "feeds" {
+        // Each chain entry is verified, so each costs its writer one write, as a
+        // request does. The entries of a segment cannot outrun the device's budget.
+        let chain_entries = Segment::parse(&data).map_or(0, |s| s.chain_entries().count());
+        state
+            .limits
+            .device_writes
+            .check_n(
+                &format!("{}/{}", auth.pool_id, auth.device_id),
+                chain_entries as u32,
+            )
+            .await?;
         let mut conn = state.db.acquire().await?;
         if file_held(&mut conn, &pool_id, &path).await? {
             return Err(file_exists());

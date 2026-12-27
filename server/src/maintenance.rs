@@ -94,26 +94,36 @@ async fn sweep_all(state: &AppState, now: i64) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Purges a pool a delete entry ended, with its files, devices and keys, once
-/// its keep window has passed. Its id stays retired, as an admin's delete
-/// leaves it. One pool goes per transaction: a pool's files cascade with it, and
-/// a batch of pools would hold the write lock for all of them.
-async fn purge_deleted_pools(state: &AppState, now: i64) -> Result<(), ApiError> {
-    let gone = crate::day(now - REMOVED_KEEP_DAYS * 86_400);
-    loop {
-        let mut tx = begin_write(state, Scope::Rows).await?;
-        let purged = sqlx::query(
-            "DELETE FROM pools WHERE id IN
-             (SELECT id FROM pools WHERE deleted_on <= $1 LIMIT 1)",
-        )
-        .bind(&gone)
+/// Deletes one pool row, and with it the pool's files, devices and keys, in a
+/// transaction of its own. Returns whether a row went. An admin's delete and the
+/// purge both delete this way: a pool's files cascade with it, and a batch of
+/// pools would hold the pool locks of all of them at once.
+pub async fn delete_pool_row(state: &AppState, pool_id: &str) -> Result<bool, ApiError> {
+    let mut tx = begin_write(state, Scope::Pool(pool_id)).await?;
+    let deleted = sqlx::query("DELETE FROM pools WHERE id = $1")
+        .bind(pool_id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
-        tx.commit().await?;
-        if purged == 0 {
+    tx.commit().await?;
+    Ok(deleted > 0)
+}
+
+/// Purges a pool a delete entry ended, with its files, devices and keys, once
+/// its keep window has passed. Its id stays retired, as an admin's delete
+/// leaves it. One pool goes per transaction.
+async fn purge_deleted_pools(state: &AppState, now: i64) -> Result<(), ApiError> {
+    let gone = crate::day(now - REMOVED_KEEP_DAYS * 86_400);
+    loop {
+        let due: Option<String> =
+            sqlx::query_scalar("SELECT id FROM pools WHERE deleted_on <= $1 LIMIT 1")
+                .bind(&gone)
+                .fetch_optional(&state.db)
+                .await?;
+        let Some(pool_id) = due else {
             return Ok(());
-        }
+        };
+        delete_pool_row(state, &pool_id).await?;
     }
 }
 

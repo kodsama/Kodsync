@@ -250,10 +250,17 @@ async fn waiting_listeners_past_their_cap_are_refused_before_the_upgrade() {
         .unwrap();
     assert_eq!(status_of(err), 503);
     drop(waiting.pop());
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    connect(addr, &token(), "listen", "198.51.100.51")
-        .await
-        .unwrap();
+    // The server frees the share when it notices the close, so the next listener
+    // is refused until then.
+    let mut freed = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while freed.is_none() && tokio::time::Instant::now() < deadline {
+        match connect(addr, &token(), "listen", "198.51.100.51").await {
+            Ok(ws) => freed = Some(ws),
+            Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+    assert!(freed.is_some(), "the closed listener's share is freed");
 }
 
 #[tokio::test]

@@ -44,7 +44,7 @@ pub async fn post(
     check_share(&state.db, PRESENCES_HELD, &source, RENDEZVOUS_PER_ADDRESS).await?;
     // The slot is given back when the presence is not stored, so a topic that is
     // full or a failed write holds no slot of the table.
-    state
+    let slot = state
         .gauges
         .presences
         .admit(&state.db, RENDEZVOUS_MAX_LIVE)
@@ -52,7 +52,7 @@ pub async fn post(
     let expires_at = match store_presence(&state, &topic, &presence, &source).await {
         Ok(expires_at) => expires_at,
         Err(error) => {
-            state.gauges.presences.release().await;
+            state.gauges.presences.release(slot).await;
             return Err(error);
         }
     };

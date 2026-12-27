@@ -325,6 +325,18 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Polls `check` until it holds, for at most five seconds. A test waits on the
+/// effect it needs this way, not for a guessed length of time.
+pub async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let held = tokio::time::timeout(Duration::from_secs(5), async {
+        while !check() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(held.is_ok(), "{what}, within five seconds");
+}
+
 /// Unix seconds the test moves by hand. The clock feeds `Harness::with_clock`;
 /// the counter moves the window's end.
 pub fn manual_clock(start: u64) -> (Clock, Arc<AtomicU64>) {

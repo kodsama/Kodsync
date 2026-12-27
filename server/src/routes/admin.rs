@@ -268,12 +268,7 @@ pub async fn delete_pool(
     Path(pool_id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     check_pool_id("poolId", &pool_id)?;
-    let deleted = sqlx::query("DELETE FROM pools WHERE id = $1")
-        .bind(&pool_id)
-        .execute(&state.db)
-        .await?
-        .rows_affected();
-    if deleted == 0 {
+    if !crate::maintenance::delete_pool_row(&state, &pool_id).await? {
         return Err(ApiError::pool_not_found());
     }
     Ok(StatusCode::NO_CONTENT)

@@ -12,7 +12,9 @@ use crate::sign::SignPub;
 pub const SEGMENT_MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"KSFD";
 const VERSION: u8 = 2;
-const ENTRIES_MAX: u32 = 1024;
+/// The most entries one segment carries, of every kind. A chain entry is
+/// verified before its segment is written, so this also bounds that work.
+pub const ENTRIES_MAX: u32 = 1024;
 const HASH_BYTES: usize = 64;
 
 /// What an entry of a segment holds.

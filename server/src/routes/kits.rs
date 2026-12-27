@@ -22,21 +22,22 @@ pub fn kit_id(text: &str) -> Result<String, ApiError> {
     Ok(b64u(&decode_exact::<32>("kitId", text)?))
 }
 
-/// The pool's kit is now `kit_id`, with `package`. The row it replaces goes, so
-/// the old id answers `kit_not_found`. An id that another pool holds is refused.
+/// The pool's kit is now `kit_id`, with `package`, and the row it replaces goes,
+/// so the old id answers `kit_not_found`. Returns false, changing nothing, when
+/// another pool holds the id: the entry that names it is refused.
 pub async fn replace(
     conn: &mut AnyConnection,
     pool_id: &str,
     kit_id: &str,
     package: &[u8],
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     let holder: Option<String> =
         sqlx::query_scalar("SELECT pool_id FROM kit_packages WHERE kit_id = $1")
             .bind(kit_id)
             .fetch_optional(&mut *conn)
             .await?;
     if holder.is_some_and(|holder| holder != pool_id) {
-        return Err(kit_in_use());
+        return Ok(false);
     }
     sqlx::query("DELETE FROM kit_packages WHERE pool_id = $1")
         .bind(pool_id)
@@ -44,7 +45,8 @@ pub async fn replace(
         .await?;
     // Postgres does not serialize two pools' kit writes, so another pool can
     // take the id between the check above and this insert. The conflict clause
-    // then leaves that pool's row and inserts nothing, the same answer as the check.
+    // then leaves that pool's row and inserts nothing. The caller's transaction
+    // rolls back with this error, so the pool keeps its old row.
     let inserted = sqlx::query(
         "INSERT INTO kit_packages (pool_id, kit_id, package) VALUES ($1, $2, $3)
          ON CONFLICT (kit_id) DO NOTHING",
@@ -57,10 +59,11 @@ pub async fn replace(
     if inserted.rows_affected() == 0 {
         return Err(kit_in_use());
     }
-    Ok(())
+    Ok(true)
 }
 
-fn kit_in_use() -> ApiError {
+/// The refusal of a kit id another pool holds.
+pub fn kit_in_use() -> ApiError {
     ApiError::conflict(
         "kit_exists",
         "That kit id is already in use by another pool.",
