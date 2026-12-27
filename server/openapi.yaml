@@ -594,8 +594,10 @@ components:
       required: true
       description: >
         A file's path under the pool's roots: `feeds`, `wraps`, `recover`,
-        `offers`, `clock` or `blobs`. Each name is 1 to 64 bytes of letters,
-        digits, `-`, `_` or `.`. At most six names and 512 bytes.
+        `offers`, `clock` or `blobs`. Each name is letters, digits, `-`, `_` or `.`,
+        does not end in `.`, and its part before the first `.` is not a Windows device
+        name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`). At most six
+        names and 512 bytes.
       schema: { type: string, maxLength: 512 }
     Topic:
       name: topic

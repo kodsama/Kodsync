@@ -1370,7 +1370,9 @@ These routes answer `404 not_found` unless peers are on: the rendezvous and rela
 
 - Paths start with one of six roots: `feeds`, `wraps`, `recover`, `offers`, `clock` or `blobs`.
   A path is at most 512 bytes and six levels deep. Each name is `a-z`, `A-Z`, `0-9`, `-`, `_` or
-  `.`, and is not `.` or `..`.
+  `.`, does not end in `.` (so not `.` or `..` either), and its part before the first `.` is not a
+  Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`, in any case),
+  so `NUL.txt` is refused too.
 - A write to a path that holds a file answers `409 file_exists` before any other check, so a device
   that rekeyed can republish its old segments and see them held.
 - A feed segment, `feeds/<deviceId>/<seq>.seg`, is accepted only when it names this pool, its app,

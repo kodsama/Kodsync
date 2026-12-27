@@ -22,6 +22,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   minute), so a segment of many entries can answer `429 rate_limited`.
 - Server: a registration carries at most 1024 chain entries after its genesis. More answers
   `400 invalid_request`.
+- Server: a file path name Windows cannot keep is refused with `400 invalid_request`: one ending in
+  a dot, or one whose part before the first dot is a device name (`CON`, `NUL.txt`, `COM1`). A file
+  already stored under such a name can no longer be read or deleted; it stays until its pool is.
 - Server: offer files count their bytes against `KODSYNC_MAX_OFFER_BYTES` (256 MiB) and against
   `KODSYNC_MAX_OFFER_BYTES_PER_ADDRESS` (16 MiB) per address or /48. Past either, a file write
   answers `507 quota_exceeded`.

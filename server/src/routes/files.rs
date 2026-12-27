@@ -60,6 +60,23 @@ pub(crate) fn bad_path() -> ApiError {
     ApiError::invalid("path", "A pool file path is a known root and safe names.")
 }
 
+/// The device names Windows reserves. It refuses a file of one of these names
+/// whatever its extension, so a client on Windows could not keep such a file.
+const WINDOWS_RESERVED: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Whether Windows can hold `name` as a file: it may not end in a dot, which
+/// also refuses `.` and `..`, and its stem may not be a reserved device name.
+fn windows_holds(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default();
+    !name.ends_with('.')
+        && !WINDOWS_RESERVED
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(stem))
+}
+
 /// Splits a relative path into safe names under a known root.
 fn check_path(path: &str) -> Result<Vec<&str>, ApiError> {
     if path.is_empty() || path.len() > PATH_MAX_BYTES {
@@ -71,8 +88,7 @@ fn check_path(path: &str) -> Result<Vec<&str>, ApiError> {
     }
     let safe = |p: &&str| {
         !p.is_empty()
-            && *p != "."
-            && *p != ".."
+            && windows_holds(p)
             && p.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     };

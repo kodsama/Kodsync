@@ -238,6 +238,38 @@ async fn a_path_outside_the_pool_rules_is_refused() {
         .expect_error(400, "invalid_request");
 }
 
+/// A name Windows cannot keep as a file is refused: one ending in a dot, or one
+/// whose stem is a reserved device name. A reserved name only as a part of a
+/// longer stem, or after an extension, is kept.
+#[tokio::test]
+async fn a_name_windows_cannot_keep_is_refused() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let token = &pool.token;
+    for path in [
+        "wraps/CON",
+        "wraps/nul.txt",
+        "wraps/Com1.bin",
+        "wraps/lpt9.tar.gz",
+        "wraps/name.",
+        "wraps/name...",
+        "wraps/...",
+    ] {
+        h.put_file(&pool.id, token, path, vec![1])
+            .await
+            .expect_error(400, "invalid_request");
+    }
+    for path in [
+        "wraps/CONSOLE",
+        "wraps/NULL",
+        "wraps/COM10",
+        "wraps/a.NUL",
+        "wraps/.name",
+    ] {
+        h.put_file(&pool.id, token, path, vec![1]).await.expect(201);
+    }
+}
+
 /// A body whose length nobody declared is read up to the limit, and the route
 /// refuses it there. Nothing is stored.
 #[tokio::test]
