@@ -423,6 +423,90 @@ void main() {
       }
     }, timeout: const Timeout(Duration(minutes: 3)));
 
+    test('a responder that is no member is refused before its recover files '
+        'are read', () async {
+      final a = await TestDevice.create(env, 'A', deviceFolder: _folder());
+      // The server holds the kit package, which the presence carries.
+      final kit = await a.sync.createPool(
+        routes: const [PoolRoute.server(), PoolRoute.peers()],
+      );
+      final poolId = normalizePoolId(kit.poolId)!;
+      final kitId = await kitIdOf(await decodeBip39(kit.words.join(' ')));
+      final package = await packageOfWords(fake, poolId, kit.words);
+      final topic = await recoveryTopic(
+        kitId: kitId,
+        app: 'notes',
+        poolId: poolId,
+      );
+      // The responder holds a key no member has. It sends a feed file and a
+      // recover file, then no end frame: a check that waits for the end never
+      // runs, so the joiner waits out the session instead of refusing it.
+      final listener = await listenPeer('127.0.0.1', 0);
+      addTearDown(listener.close);
+      final identity = TlsIdentity.fromSeed(
+        Uint8List.fromList(List.filled(kMlDsaSeedBytes, 9)),
+      );
+      addTearDown(identity.close);
+      final held = Completer<PeerSession>();
+      unawaited(
+        listener.connections.first
+            .then((channel) async {
+              final tls = await acceptPeerTls(
+                channel,
+                identity: identity,
+                admit: (_) => true,
+              );
+              final session = PeerSession(tls, peerKey: tls.peerPublicKey);
+              held.complete(session);
+              const fileTag = 0x02;
+              await session.send(
+                cat([
+                  [fileTag],
+                  lp(utf8.encode('feeds/fake/900000001.seg')),
+                  Uint8List(16),
+                ]),
+              );
+              await session.send(
+                cat([
+                  [fileTag],
+                  lp(utf8.encode('recover/fake/900000002.rec')),
+                  Uint8List(16),
+                ]),
+              );
+            })
+            .catchError((Object _) {}),
+      );
+      addTearDown(() async {
+        if (held.isCompleted) await (await held.future).close();
+      });
+      final forged = await sealRecoveryPresence(
+        kitId: kitId,
+        app: 'notes',
+        poolId: poolId,
+        topic: topic,
+        deviceId: 'FAKERESPONDER0000000',
+        endpoints: ['127.0.0.1:${listener.port}'],
+        random: Random(13),
+        package: package,
+      );
+      await env.client!.put(
+        Uri.parse('https://sync.test/v1/rendezvous/${b64u(topic)}'),
+        headers: {'content-type': 'application/json'},
+        body: jsonEncode({'presence': b64u(forged)}),
+      );
+      final store = _folder();
+      await expectLater(
+        a.sync.fetchRecoverySnapshot(
+          poolId: kit.poolId,
+          words: kit.words.join(' '),
+          server: env.server,
+          folder: store,
+        ),
+        throwsA(isA<IntegrityException>()),
+      );
+      expect(await store.store.list('recover'), isEmpty);
+    }, timeout: const Timeout(Duration(seconds: 12)));
+
     test('a snapshot past the staging cap is refused before the responder is '
         'checked', () async {
       final dir = Directory.systemTemp.createTempSync('kodsync-stage-');

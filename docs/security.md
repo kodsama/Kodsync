@@ -836,7 +836,8 @@ pinned to the offer's certificate or to a member's key, as any other dial.
 Kit recovery is the one path where the joiner holds no chain yet. Its presences sit under a topic and a key
 derived from the kit id, which the chain carries. So any member or reader of the chain can read them or post
 endpoints. The joiner dials with the kit key and accepts the member's key from the TLS handshake. It accepts
-only an active member of the chain the snapshot carries. That closes off every device that was never a member.
+only an active member of the chain the snapshot carries. The check runs on the feeds, before the joiner
+stages the recover files, so a device that is no member gets no recovery bytes staged. That closes off every device that was never a member.
 A kit session carries the feeds and the recovery entries only. The epoch wraps reach the joiner over a member
 session, once a member's chain admits it. A device removed after the snapshot's chain was taken still verifies,
 because that chain still lists it as active. Closing that needs a chain head the joiner can trust. A peer pool

@@ -1578,16 +1578,19 @@ extension _PeerRecovery on Kodsync {
                   max(0, kPeerRecoveryBytesMax - held),
                 ),
               ),
-            );
-            await _checkResponder(
-              session,
-              FolderMode(
-                store: staged,
-                archive: folder.archive,
-                limits: folder.limits,
+              // The responder is checked against the chain in feeds/, the one
+              // root that must be staged to check it. Its recover/ files are
+              // stored only after that, so a non-member stages no more than feeds.
+              verify: () => _checkResponder(
+                session,
+                FolderMode(
+                  store: staged,
+                  archive: folder.archive,
+                  limits: folder.limits,
+                ),
+                poolId,
+                kitKey,
               ),
-              poolId,
-              kitKey,
             );
             for (final entry in staged.files.entries) {
               await _putOnce(folder.store, entry.key, entry.value);
@@ -1667,17 +1670,27 @@ extension _PeerRecovery on Kodsync {
   /// path outside [roots] refuses the session, and so does a session over the
   /// file count, the byte budget or the per-file cap of [limits]: the peer is
   /// not trusted to stop by itself.
+  ///
+  /// [verify] runs once, before the first file under a root after the first, or
+  /// before the end frame when there is none. Files under the first root are
+  /// all it has seen by then, so a check on them can refuse the peer before the
+  /// later roots are stored.
   Future<void> _receiveFiles(
     PeerSession session,
     FolderStore store,
     List<String> roots,
-    FolderLimits limits,
-  ) async {
+    FolderLimits limits, {
+    Future<void> Function()? verify,
+  }) async {
     final budget = _FileBudget(limits);
+    var verified = verify == null;
     while (true) {
       final frame = await session.receive();
       if (frame.isEmpty) throw const PeerException('empty recovery frame');
-      if (frame[0] == _tagOfferEnd) return;
+      if (frame[0] == _tagOfferEnd) {
+        if (!verified) await verify!();
+        return;
+      }
       if (frame[0] != _tagOfferFile) {
         throw const PeerException('unknown recovery frame');
       }
@@ -1686,6 +1699,10 @@ extension _PeerRecovery on Kodsync {
         roots,
         budget,
       );
+      if (!verified && !file.path.startsWith('${roots.first}/')) {
+        await verify!();
+        verified = true;
+      }
       await _putOnce(store, file.path, file.content);
     }
   }
