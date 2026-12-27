@@ -124,4 +124,30 @@ void main() {
     expect(Directory('${root.path}/feeds/dev1').existsSync(), isFalse);
     expect(await store.read('feeds/dev1/0.seg'), isNull);
   });
+
+  test(
+    'delete of a folder removes a link inside it and keeps what it names',
+    () async {
+      final keep = File('${outside.path}/keep')..writeAsStringSync('keep');
+      await store.writeOnce('feeds/dev1/0.seg', _bytes('a'));
+      planted('${root.path}/feeds/dev1/inner', outside.path);
+      await store.delete('feeds/dev1');
+      expect(keep.readAsStringSync(), 'keep');
+      expect(Directory('${root.path}/feeds/dev1').existsSync(), isFalse);
+    },
+  );
+
+  test(
+    'owner-only mode is never set through a link, so the file it names keeps '
+    'its mode',
+    () async {
+      final victim = File('${outside.path}/secret')..writeAsStringSync('keep');
+      Process.runSync('chmod', ['644', victim.path]);
+      final planted = '${root.path}/a.tmp';
+      Link(planted).createSync(victim.path);
+      expect(() => makeOwnerOnly(planted), throwsA(isA<KodsyncException>()));
+      expect(FileStat.statSync(victim.path).mode & 0x1FF, 0x1A4);
+    },
+    skip: Platform.isWindows ? 'no file modes on Windows' : false,
+  );
 }

@@ -19,9 +19,10 @@ final _Chmod _chmod = DynamicLibrary.process()
 /// it is exported from `package:kodsync/directory.dart`, not from the main
 /// library that web builds load.
 ///
-/// A link inside the folder is refused when the store checks the path. Dart
-/// has no O_NOFOLLOW, so a writer that swaps a checked component for a link
-/// between that check and the open can still redirect one access. The folder's
+/// A link inside the folder is refused when the store checks the path, and
+/// again right before each write or removal. Dart has no O_NOFOLLOW, so a
+/// writer that swaps a component for a link in the gap between a check and the
+/// call still redirects that call. The gap is small but not closed; the folder's
 /// writer is trusted not to race its own store (see modes.md).
 class DirectoryStore implements FolderStore {
   DirectoryStore(String root, {this.maxEntries = kMaxListingEntries})
@@ -35,7 +36,10 @@ class DirectoryStore implements FolderStore {
 
   /// The absolute path of [path], refusing a link at any component. The final
   /// component may be a link only when [allowFinalLink] is set, so that delete
-  /// can remove the link itself.
+  /// can remove the link itself. The joined path needs no containment check:
+  /// [checkFolderPath] makes each segment one name, never `.`, `..` or a
+  /// separator, so the join stays under the root, and no link at any component
+  /// means the joined path is the resolved one.
   Future<String> _locate(String path, {bool allowFinalLink = false}) async {
     checkFolderPath(path);
     final parts = path.split('/');
@@ -43,13 +47,15 @@ class DirectoryStore implements FolderStore {
     for (var i = 0; i < parts.length; i++) {
       current = '$current/${parts[i]}';
       if (i == parts.length - 1 && allowFinalLink) break;
-      if (await FileSystemEntity.type(current, followLinks: false) ==
-          FileSystemEntityType.link) {
+      if (await _typeOf(current) == FileSystemEntityType.link) {
         throw KodsyncException('a link in the folder is refused: $path');
       }
     }
     return current;
   }
+
+  static Future<FileSystemEntityType> _typeOf(String path) =>
+      FileSystemEntity.type(path, followLinks: false);
 
   @override
   Future<List<String>> list(String dir) async {
@@ -71,8 +77,7 @@ class DirectoryStore implements FolderStore {
     final p = await _locate(path);
     // A FIFO or device would block the read until a writer appears, so only a
     // regular file is read; anything else reads as absent.
-    if (await FileSystemEntity.type(p, followLinks: false) !=
-        FileSystemEntityType.file) {
+    if (await _typeOf(p) != FileSystemEntityType.file) {
       return null;
     }
     return readCapped(File(p).openRead(), kMaxFileBytes, 'file $path');
@@ -86,28 +91,36 @@ class DirectoryStore implements FolderStore {
   Future<bool> writeOnce(String path, Uint8List bytes) async {
     final target = File(await _locate(path));
     await target.parent.create(recursive: true);
+    // Located again once the parents exist, so a parent swapped for a link
+    // during the create is refused before the claim is made.
+    final claim = File(await _locate(path));
     try {
-      await target.create(exclusive: true);
+      await claim.create(exclusive: true);
     } on FileSystemException {
       // Any entity holds the name, a directory included, so the claim fails.
-      if (await FileSystemEntity.type(target.path, followLinks: false) !=
-          FileSystemEntityType.notFound) {
+      if (await _typeOf(claim.path) != FileSystemEntityType.notFound) {
         return false;
       }
       rethrow;
     }
-    final tmp = File('${target.path}.${_random.nextInt(1 << 32)}.tmp');
+    final tmp = File('${claim.path}.${_random.nextInt(1 << 32)}.tmp');
     try {
       // Dart creates the file with the umask's default mode, so it is empty and
       // made owner-only before the first byte lands in it.
       await tmp.create(exclusive: true);
       makeOwnerOnly(tmp.path);
+      await _locate(path);
       await tmp.writeAsBytes(bytes, flush: true);
-      await tmp.rename(target.path);
+      await _locate(path);
+      await tmp.rename(claim.path);
     } catch (_) {
       // The claim is ours, so removing it cannot take another writer's file.
-      if (await tmp.exists()) await tmp.delete();
-      if (await target.exists()) await target.delete();
+      if (await _typeOf(tmp.path) != FileSystemEntityType.notFound) {
+        await tmp.delete();
+      }
+      if (await _typeOf(claim.path) != FileSystemEntityType.notFound) {
+        await claim.delete();
+      }
       rethrow;
     }
     return true;
@@ -116,24 +129,46 @@ class DirectoryStore implements FolderStore {
   @override
   Future<void> delete(String path) async {
     final p = await _locate(path, allowFinalLink: true);
-    switch (await FileSystemEntity.type(p, followLinks: false)) {
+    switch (await _typeOf(p)) {
       case FileSystemEntityType.link:
         await Link(p).delete();
       case FileSystemEntityType.file:
         await File(p).delete();
       case FileSystemEntityType.directory:
-        await Directory(p).delete(recursive: true);
+        await _deleteTree(p);
       default:
     }
+  }
+
+  /// Removes [dir] and what it holds. Each entry is read as a link or not right
+  /// before it goes, and a link is removed itself, never entered, so a link
+  /// planted in the tree cannot take another folder's files with it.
+  Future<void> _deleteTree(String dir) async {
+    final entries = await Directory(dir)
+        .list(followLinks: false)
+        .map((e) => e.path)
+        .toList();
+    for (final p in entries) {
+      switch (await _typeOf(p)) {
+        case FileSystemEntityType.directory:
+          await _deleteTree(p);
+        case FileSystemEntityType.link:
+          await Link(p).delete();
+        case FileSystemEntityType.file:
+          await File(p).delete();
+        default:
+      }
+    }
+    await Directory(dir).delete();
   }
 
   /// The file's modification time as this device's file system keeps it. A
   /// folder the OS syncs carries the device's clock, not the provider's.
   @override
   Future<int?> modifiedMs(String path) async {
-    final f = File(await _locate(path));
-    if (!await f.exists()) return null;
-    return (await f.lastModified()).millisecondsSinceEpoch;
+    final p = await _locate(path);
+    if (await _typeOf(p) != FileSystemEntityType.file) return null;
+    return (await File(p).lastModified()).millisecondsSinceEpoch;
   }
 }
 
@@ -146,6 +181,12 @@ void makeOwnerOnly(
   String path, {
   int Function(String path, int mode) chmod = _chmodPath,
 }) {
+  // chmod follows a link, so a temp file swapped for one would change the mode
+  // of whatever it names outside the folder.
+  if (FileSystemEntity.typeSync(path, followLinks: false) ==
+      FileSystemEntityType.link) {
+    throw KodsyncException('a link in the folder is refused: $path');
+  }
   if (Platform.isWindows) return;
   chmod(path, 0x180);
 }

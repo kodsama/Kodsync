@@ -442,9 +442,10 @@ clock/<probe>.probe             a probe file the recovery clock writes and remov
   dot or a space (Win32 trims them, so `.. ` names the parent), and a Windows device name (`CON`,
   `NUL`, `COM1`, `LPT9`, with or without an extension, in any case). A folder path is refused the same way. A feed directory that is not a device id, or that
   the store refuses (a link), is refused as `malformed` and read as the archive holds it. Links inside
-  the folder are refused when the store checks a path (`DirectoryStore`). A writer that swaps a checked
-  component during the call is outside this check, so the folder's writer is trusted not to race its
-  own store. Device ids are checked at admission: 22 canonical base64url characters, no
+  the folder are refused when the store checks a path and again before each write or removal
+  (`DirectoryStore`). A writer that swaps a component for a link in the gap after a check is outside
+  this check, so the folder's writer is trusted not to race its own store (see Hostile folder in
+  `security.md`). Device ids are checked at admission: 22 canonical base64url characters, no
   case-insensitive collision with a known device.
 - **Change polling.** A folder route has no live notices. `changes({pollEvery})` reads the pool's
   routes every `pollEvery` (30 seconds by default, and never under 100 ms: a shorter one throws

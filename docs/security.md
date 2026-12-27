@@ -599,11 +599,18 @@ these limits:
   files, and see their names and sizes. Reads are capped, so an oversized file or listing refuses its
   feed rather than exhausting memory. An oversized or refused listing of the top-level `feeds` folder
   takes that route down for the sync, which reports its error, and the other routes carry on. A
-  removed device's files stay in the folder and cost each sync a download up to the cap. Links inside the folder are not followed. A segment that Win32 would trim, open as a device or
-  read as a drive path (a trailing dot or space, a `:`, `CON`, `NUL`, `COM1`) is refused on every OS, since a
-  folder is shared across them. Written files are owner-only where
-  the file system keeps file modes; one that refuses them, such as exFAT or some network mounts, keeps
-  the default mode. Every file is sealed or signed, so the mode only hides metadata from other local users. Device ids are checked at admission, so a stranger cannot pick a path.
+  removed device's files stay in the folder and cost each sync a download up to the cap. Links inside
+  the folder are not followed: the store refuses a link at any component, checks again right before each
+  write and removal, removes a link inside a deleted folder as a link, and never sets a mode through one.
+  Dart cannot open a file without following a link, so the checks narrow a race rather than close it. A
+  local user with write access to a shared folder who swaps a parent directory for a link in the gap
+  between a check and its call can still redirect that call: a write can land outside the folder, and a
+  delete can remove what the link names. The folder's writer is trusted not to race its own store. A
+  segment that Win32 would trim, open as a device or read as a drive path (a trailing dot or space, a
+  `:`, `CON`, `NUL`, `COM1`) is refused on every OS, since a folder is shared across them. Written files
+  are owner-only where the file system keeps file modes; one that refuses them, such as exFAT or some
+  network mounts, keeps the default mode. Every file is sealed or signed, so the mode only hides metadata
+  from other local users. Device ids are checked at admission, so a stranger cannot pick a path.
   A WebDAV base URL with userinfo is refused. Credentials go only in the explicit `headers` parameter.
 - **Server route**: the operator sees each pool's file names, file sizes, write times and device rows.
   It can refuse service or delete a pool. It cannot read the files, and it cannot write a segment for a

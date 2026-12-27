@@ -79,6 +79,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   connections it serves.
 - The offer listener holds a capped number of handshakes per source address.
 - Archived segment files are readable by their owner only.
+- A local folder store checks for links again right before each write and removal. A removal of a
+  folder does not enter a link inside it, and an owner-only mode is never set through a link. The
+  gap a racing local writer can use is narrowed, not closed (`docs/security.md`).
 - A member's peer endpoint is never dialed on a loopback address. The same holds for the endpoints
   of an offer and of a recovery's epoch wraps fetch.
 - A recovery push whose responder fails its chain check raises `IntegrityException`. A push that no
