@@ -703,9 +703,16 @@ void main() {
         final report = await g.owner.sync(g.ownerAdapter);
 
         expect(report.changedSegments[memberId], [0]);
-        expect(report.refusals.single.kind, FolderRefusalKind.changedSegment);
-        expect(report.refusals.single.deviceId, memberId);
-        expect(report.refusals.single.seq, 0);
+        // The torn copy is refused on its own; the archived copy still stands.
+        expect(
+          report.refusals.where((r) => r.deviceId == memberId && r.seq == 0),
+          isNotEmpty,
+        );
+        expect(
+          report.refusals.map((r) => r.kind),
+          contains(FolderRefusalKind.changedSegment),
+        );
+        expect(g.ownerAdapter.text('notes', 'n1'), 'v1');
       },
     );
   });

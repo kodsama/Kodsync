@@ -3121,7 +3121,7 @@ extension _FolderPools on Kodsync {
         // A kit made behind the chain would lack the rotation's wrap, and the
         // old kit is refused once the chain moves on, so the pool could not
         // be recovered.
-        if (p.keys.currentEpoch != v.chain.epoch) {
+        if (p.keys.currentEpoch < v.chain.epoch) {
           throw const KodsyncException(
             'this device is behind the pool\'s epoch; sync, then make the kit',
           );
