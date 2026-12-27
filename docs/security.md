@@ -582,7 +582,8 @@ these limits:
   feed rather than exhausting memory. An oversized or refused listing of the top-level `feeds` folder
   takes that route down for the sync, which reports its error, and the other routes carry on. A
   removed device's files stay in the folder and cost each sync a download up to the cap. Links inside the folder are not followed. Written files are owner-only where
-  the platform has file modes. Device ids are checked at admission, so a stranger cannot pick a path.
+  the file system keeps file modes; one that refuses them, such as exFAT or some network mounts, keeps
+  the default mode. Every file is sealed or signed, so the mode only hides metadata from other local users. Device ids are checked at admission, so a stranger cannot pick a path.
   A WebDAV base URL with userinfo is refused. Credentials go only in the explicit `headers` parameter.
 - **Server route**: the operator sees each pool's file names, file sizes, write times and device rows.
   It can refuse service or delete a pool. It cannot read the files, and it cannot write a segment for a
@@ -816,8 +817,9 @@ does not carry one.
 A remembered endpoint comes from a session a member's key opened: the address that answered, or the listen
 endpoint the member sent first in that session. A member can therefore point others at any address it names,
 as it can through its presence. The one address class refused is loopback: an endpoint another member
-supplies, in a presence, a session or a recovery presence, is never dialed at a loopback address, so a member
-cannot make a device probe its own machine. A host name that resolves to loopback is refused the same way.
+supplies, in a presence, a session, a recovery presence or an offer, is never dialed at a loopback address,
+so a member cannot make a device probe its own machine. The recovery's epoch wraps fetch and the offer's
+dial follow the same rule. A host name that resolves to loopback is refused the same way.
 Tests run their peers on loopback and are the only exception. A device on one machine therefore reaches
 another through its LAN address or the relay, not through loopback.
 

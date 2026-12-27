@@ -16,11 +16,14 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
   attests it.
 - Server: a member's `delete` chain entry ends the pool. Later writes answer `410 pool_deleted`;
   reads, listings, sign-in and file deletes still work, so devices read the tombstone. The pool is
-  purged 90 days after the server applies its delete. A recovery into a deleted pool is refused at its start.
+  purged 90 days after the server applies its delete. A recovery into a deleted pool is refused at
+  its start.
 - Server: each chain entry of a segment counts as one write against its device's budget (2048 a
   minute), so a segment of many entries can answer `429 rate_limited`.
 - Server: a registration carries at most 1024 chain entries after its genesis. More answers
   `400 invalid_request`.
+- `Kodsync.close()` ends the HTTPS requests in flight, which fail. A request made after the close
+  of an instance that made its HTTP client throws `http.ClientException`.
 
 ### Added
 
@@ -43,7 +46,10 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
   connections it serves.
 - The offer listener holds a capped number of handshakes per source address.
 - Archived segment files are readable by their owner only.
-- A member's peer endpoint is never dialed on a loopback address.
+- A member's peer endpoint is never dialed on a loopback address. The same holds for the endpoints
+  of an offer and of a recovery's epoch wraps fetch.
+- A recovery push whose responder fails its chain check raises `IntegrityException`. A push that no
+  member takes is still retried, and the wraps fetch decides as before.
 - Server: a bearer token that does not parse is `token_invalid` on every route. A sign-in for an
   unknown device does the same work as for a known one. A refused pool creation or presence frees
   its slot.
@@ -58,6 +64,13 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 
 ### Changed
 
+- `DirectoryStore.writeOnce` returns false for a name that a directory holds, as `FolderStore`
+  documents, where it threw `PathExistsException`.
+- A write on a peer connection after its close throws `PeerUnreachableException`, not `StateError`.
+- A failing peer listener reports its error as a `PeerSessionEvent` and the server closes, so the
+  device can serve again. A server that stops listening no longer goes unnoticed.
+- Owner-only file modes are best effort: a file system that refuses them keeps its default mode,
+  and the write succeeds.
 - Release notes are the tag's changelog section; the release stops before building when the
   section is missing. The notes of 1.0.0 to 1.5.0 now hold their changelog sections.
 - CI: advisories are checked for `server/Cargo.lock` and `server/fuzz/Cargo.lock` too; every job
