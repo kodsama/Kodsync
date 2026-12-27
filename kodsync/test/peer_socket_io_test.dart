@@ -29,6 +29,23 @@ void main() {
     },
   );
 
+  test(
+    'a name that does not resolve within the dial timeout is unreachable',
+    () async {
+      // A resolver that never answers must not hold the dial past its timeout.
+      final never = Completer<List<InternetAddress>>();
+      await expectLater(
+        dialPeer(
+          'slow.test',
+          9,
+          timeout: const Duration(milliseconds: 200),
+          lookup: (_) => never.future,
+        ),
+        throwsA(isA<PeerUnreachableException>()),
+      ).timeout(const Duration(seconds: 5));
+    },
+  );
+
   test('reads come out in order across chunks of any size', () async {
     final channel = StreamPeerChannel(
       input: Stream.fromIterable(<List<int>>[

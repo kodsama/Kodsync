@@ -81,12 +81,14 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - `close()` is final: `serve` and offers refuse after it, and running peer sessions stop.
   Forgetting the device stops the peer server too. `PeerServer.close` waits up to 10 s for the
   connections it serves.
+- A recovery snapshot's responder is checked against the feeds before its recover files are staged.
+- Name lookups for a peer dial are bounded by the dial timeout, so a resolver that never answers cannot hold
+  a dial.
 - The offer listener holds a capped number of handshakes per source address. Its TLS handshake has
   the inbound bound of 10 s, not 30 s, so a QR holder that trickles bytes frees its slot sooner.
 - The OpenSSL the app bundles wins over `KODSYNC_OPENSSL_DIR`. Without a bundled library or that
   variable, loading fails with `OpenSslFailure`; no system loader path is searched for a bare name.
 - Archived segment files are readable by their owner only.
-- A recovery snapshot's responder is checked against the feeds before its recover files are staged.
 - A local folder store checks for links again right before each write and removal. A removal of a
   folder does not enter a link inside it, and an owner-only mode is never set through a link. The
   gap a racing local writer can use is narrowed, not closed (`docs/security.md`).

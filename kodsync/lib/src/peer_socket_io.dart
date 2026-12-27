@@ -160,9 +160,15 @@ Future<PeerChannel> dialPeer(
   int port, {
   Duration timeout = kPeerTimeout,
   bool allowLoopback = true,
+  @visibleForTesting Lookup? lookup,
 }) async {
   final socket = await _connectAny(
-    await _dialable(host, allowLoopback: allowLoopback),
+    await _dialable(
+      host,
+      allowLoopback: allowLoopback,
+      timeout: timeout,
+      lookup: lookup,
+    ),
     (address) {
       final connect = Socket.connect(address, port);
       return connect.timeout(
@@ -223,6 +229,9 @@ class PeerListener {
 
 /// Opens a listening socket on an address and port, as [ServerSocket.bind]
 /// does. [listenPeer] takes one so a test can fail the IPv6 bind.
+/// Resolves a host name to its addresses, as [InternetAddress.lookup] does.
+typedef Lookup = Future<List<InternetAddress>> Function(String host);
+
 typedef ServerBind = Future<ServerSocket> Function(Object address, int port);
 
 /// Opens a [PeerListener] on [host] and [port], as [listenPeer] does.
@@ -272,7 +281,7 @@ Future<PeerChannel> dialPeerFrom(
   bool allowLoopback = true,
 }) async {
   final socket = await _connectAny(
-    await _dialable(host, allowLoopback: allowLoopback),
+    await _dialable(host, allowLoopback: allowLoopback, timeout: timeout),
     (address) =>
         Socket.connect(address, port, sourcePort: sourcePort, timeout: timeout),
   );
@@ -297,12 +306,20 @@ bool isPunchTarget(String host) {
 Future<List<InternetAddress>> _dialable(
   String host, {
   bool allowLoopback = true,
+  required Duration timeout,
+  Lookup? lookup,
 }) async {
   final literal = InternetAddress.tryParse(host);
   final List<InternetAddress> found;
   try {
-    found = literal != null ? [literal] : await InternetAddress.lookup(host);
+    // A resolver that never answers would hold the dial past its own timeout,
+    // so the lookup is bounded by the same time the connect is.
+    found = literal != null
+        ? [literal]
+        : await (lookup ?? InternetAddress.lookup)(host).timeout(timeout);
   } on SocketException {
+    throw PeerUnreachableException('no address for $host');
+  } on TimeoutException {
     throw PeerUnreachableException('no address for $host');
   }
   if (found.isEmpty || !found.every((a) => _routesToPeer(_judged(a)))) {

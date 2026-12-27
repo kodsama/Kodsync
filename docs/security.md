@@ -877,7 +877,8 @@ them. The punch connects the devices directly, so the server never sees its pack
 reveals its public address and port to the other member only. A member's key is still needed to open the
 session that carries them.
 
-Endpoints come from other members, so a hostile member chooses where a device dials. The dial refuses
+Endpoints come from other members, so a hostile member chooses where a device dials. Name lookups are bounded by
+the dial's own timeout, so a resolver that never answers holds a dial for no longer than the dial itself. The dial refuses
 unspecified, link-local and multicast addresses. An IPv6 form that carries an IPv4 address (IPv4-mapped,
 NAT64 `64:ff9b::/96`, or IPv4-compatible) is refused when the IPv4 address inside it is. A host name, and a numeric
 IPv4 form such as `0x7f.1` or `2130706433`, is resolved first: every address it resolves to must pass, and
