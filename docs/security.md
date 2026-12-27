@@ -749,7 +749,7 @@ answered under Compliance.
 | SHA-3 and SHAKE | Inside ML-KEM-1024 and ML-DSA-87, as FIPS 203 and 204 define them | Part of those algorithms |
 | Random generator | OpenSSL's DRBG (`RAND_bytes`) in the client, `getrandom` on the server: seeds, nonces, secrets, tokens, ML-DSA and ML-KEM randomness | The client's DRBG is OpenSSL's, which a validated build supplies. Not validated by this code |
 | SHA-256, first byte | BIP39 word checksum (`codes.dart`) | Not a security function: it catches a mistyped word. Nothing is hidden or authenticated by it |
-| SHA-256 | The build hook's check of the pinned OpenSSL release file (`hook/build.dart`) | No: it pins the download the upstream project publishes a SHA-256 for |
+| SHA-256 | The build hook's check of each bundled OpenSSL file against `hook/openssl_assets.dart` (`hook/build.dart`). The files are this repository's own `openssl` workflow builds from the upstream tarball, which `tool/openssl/build.sh` checks against the SHA-256 upstream publishes | No: the pinned hashes name this repository's own build outputs. Only the source tarball's hash matches an upstream digest |
 | SHA-1 | RFC 6455 `Sec-WebSocket-Accept` (`tls/websocket.dart` on the client, the `axum` and `tungstenite` libraries on the server) | Not a security function: the protocol fixes it. TLS and the peer pin carry the security |
 | SHA-512, first 8 bytes | The Postgres advisory lock key of a pool (`server/src/db.rs`) | Not a security function: no secret depends on it. It only picks a lock number, so a collision makes two writers wait |
 | TLS to Postgres | `rustls` with `aws-lc-rs`, when the database URL asks for it. `sqlx` also speaks SCRAM-SHA-256 or MD5 to the database | No: whatever both ends share |
