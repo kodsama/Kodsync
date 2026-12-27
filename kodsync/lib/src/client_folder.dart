@@ -1749,13 +1749,13 @@ extension _FolderPools on Kodsync {
       rotated = true;
       view = await _readFolderView(folder, p.keys.poolId);
     }
-    // Any active member rotates a due pool that it holds the epoch key of.
-    // Two members that rotate at once fork, and the fork rules pick one; the
-    // other adopts that rotation's key in _rotateFolder.
+    // Any active member rotates a due pool that it holds the epoch key of and
+    // the chain's kit. Two members that rotate at once fork, and the fork rules
+    // pick one; the other adopts that rotation's key in _rotateFolder.
     if (!_staleRead(view) &&
         p.chain.rotationDue &&
         p.chain.isActive(_dev.id) &&
-        (_recoveryKit != null || p.chain.kitSpent) &&
+        await _mayRotate(view.chain) &&
         p.keys.currentEpoch == p.chain.currentEpoch) {
       await _rotateFolder(view);
       rotated = true;
@@ -2662,7 +2662,12 @@ extension _FolderPools on Kodsync {
     );
     _members.remove(deviceId);
     await _persistPool();
-    if (landed.chain.rotationDue) await _rotateFolder(landed);
+    // A device whose kit was replaced cannot wrap for the chain's kit. Its
+    // removal still lands, and the pool stays due for the holder of that kit,
+    // which writes are held for until it rotates.
+    if (landed.chain.rotationDue && await _mayRotate(landed.chain)) {
+      await _rotateFolder(landed);
+    }
   }
 
   /// Writes the entries [build] makes at the head [view] reads, then reads back.
@@ -2764,6 +2769,14 @@ extension _FolderPools on Kodsync {
       await _persistPool();
       return;
     }
+  }
+
+  /// Whether this device may make the rotation the chain is due for: the chain
+  /// has no live kit, or this device holds the kit the chain names.
+  Future<bool> _mayRotate(ChainView chain) async {
+    if (chain.kitSpent) return true;
+    final kit = _recoveryKit;
+    return kit != null && await _kitIsLive(kit, chain);
   }
 
   /// Whether [kit] is the kit the chain names, wrap key included.

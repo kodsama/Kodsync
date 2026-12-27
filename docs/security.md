@@ -484,8 +484,10 @@ What a removal protects, and from when:
   that member to have chosen the key, as it already does for every rotation. A route cannot forge that
   wrap, since it is sealed to the new device.
 - **Rotation on removal.** Removing a device rotates the epoch in the same call when the remover holds
-  the current key and either the recovery kit, or sees the kit spent. Otherwise, or if that rotation
-  fails, the pool stays due and the removal call says so when it can. While a rotation is due, every
+  the current key and the kit the chain names, or sees the kit spent. A remover that holds a replaced
+  kit still removes the device: the removal lands and the pool stays due for the holder of the chain's
+  kit to rotate. Otherwise, or if that rotation fails, the pool stays due and the removal call says so
+  when it can. While a rotation is due, every
   device holds its new writes and re-sealing. The hold starts from the moment this device's own read
   shows the rotation due, so nothing it seals after that is sealed under a key a removed device may
   hold. A route that withholds the removal or the rotation hides the due rotation, and that window is

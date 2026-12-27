@@ -145,6 +145,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   archive proves the device's segments.
 - Commuted adds at one seq are all kept by the stored chain. A later read finds each of them: an
   ack, a welcome or a fork that settles on the add that did not head the seq is no longer lost.
+- `removeDevice` by a device that holds a replaced recovery kit lands. It no longer throws
+  `IntegrityException`: the pool stays due until the holder of the chain's kit rotates.
 
 ## 1.5.0 - 2026-12-26
 

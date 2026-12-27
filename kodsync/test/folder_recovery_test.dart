@@ -921,4 +921,27 @@ void main() {
       },
     );
   });
+
+  group('a removal by a device that holds a replaced kit', () {
+    test('removes the device and leaves the rotation to the holder of the '
+        'chain\'s kit', () async {
+      final clock = TestClock();
+      final g = await folderGroup(
+        3,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+      await g.devices[1].newRecoveryKit();
+      await g.devices[1].confirmRecoveryKit();
+
+      // The owner has not synced since the replacement, so it still holds
+      // the creation kit.
+      await g.owner.removeDevice(g.devices[2].device.id);
+
+      expect((await g.owner.status()).rotationDue, isTrue);
+      await g.devices[1].sync(g.adapters[1]);
+      expect((await g.devices[1].status()).rotationDue, isFalse);
+      expect((await g.devices[1].status()).currentEpoch, 2);
+    });
+  });
 }
