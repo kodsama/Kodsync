@@ -105,6 +105,14 @@ async fn a_sweep_yields_to_a_sweep_already_running_elsewhere() {
     sweep(&b.state, now() + 3600).await.unwrap();
     assert_eq!(challenges(&b).await, 1, "the sweep yielded");
 
+    // Unlocked explicitly: on close the server frees the lock only once its
+    // backend exits, after close returns, so the next sweep could still see it.
+    let freed: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+        .bind(SWEEP_LOCK)
+        .fetch_one(&mut other)
+        .await
+        .unwrap();
+    assert!(freed, "the test let go of the sweep lock");
     other.close().await.unwrap();
     sweep(&b.state, now() + 3600).await.unwrap();
     assert_eq!(
