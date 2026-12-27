@@ -71,6 +71,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - Release: the signing step takes the key out of its environment before it runs any program, so
   only the signing call receives it.
 - A folder path with a control character in a segment is refused.
+- A folder segment that Win32 would trim or open as a device (a trailing dot or space, a `:`, a
+  reserved name such as `CON` or `COM1`) is refused on every OS. A peer file frame could otherwise
+  write outside the folder on Windows.
 - `close()` is final: `serve` and offers refuse after it, and running peer sessions stop.
   Forgetting the device stops the peer server too. `PeerServer.close` waits up to 10 s for the
   connections it serves.

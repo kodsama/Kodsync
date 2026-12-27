@@ -82,16 +82,33 @@ class MemoryFolderStore implements FolderStore {
 /// providers at newline, so a segment that holds one names another file.
 final RegExp _unsafeNameChars = RegExp(r'[/\\\x00-\x1f\x7f]');
 
+/// Device names Win32 opens instead of files, in any folder, with or without an
+/// extension. The superscript digits are the forms Win32 also reserves.
+final RegExp _windowsReservedName = RegExp(
+  r'^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]) *(\..*)?$',
+  caseSensitive: false,
+);
+
+/// Whether [part] is one segment a folder can hold on every OS. Win32 trims
+/// trailing dots and spaces from a name, so `.. ` or `wraps.` reaches `..` and
+/// its parent there, and a colon opens an alternate stream or a drive. A name
+/// that is safe on one OS must not escape on another, since folders are shared.
+bool _isPortableSegment(String part) =>
+    part.isNotEmpty &&
+    part != '.' &&
+    part != '..' &&
+    !part.contains(_unsafeNameChars) &&
+    !part.contains(':') &&
+    !part.endsWith('.') &&
+    !part.endsWith(' ') &&
+    !_windowsReservedName.hasMatch(part);
+
 /// Throws [KodsyncException] for a path that could leave the folder or name
-/// nothing: an empty path, or a segment that is empty, a dot segment, or holds
-/// a character [isSafeEntryName] refuses.
+/// nothing: an empty path, or a segment [_isPortableSegment] refuses.
 void checkFolderPath(String path) {
   if (path.isEmpty) throw KodsyncException('not a folder path: $path');
   for (final part in path.split('/')) {
-    if (part.isEmpty ||
-        part == '.' ||
-        part == '..' ||
-        part.contains(_unsafeNameChars)) {
+    if (!_isPortableSegment(part)) {
       throw KodsyncException('not a folder path: $path');
     }
   }
@@ -202,11 +219,7 @@ Future<Uint8List> readCapped(
 /// Whether [name] can be one entry of a folder. A listing may hold names that
 /// decode to a path (`..%2F..%2Fx`) or carry control characters; those are not
 /// entries and must not reach a path.
-bool isSafeEntryName(String name) =>
-    name.isNotEmpty &&
-    name != '.' &&
-    name != '..' &&
-    !name.contains(_unsafeNameChars);
+bool isSafeEntryName(String name) => _isPortableSegment(name);
 
 /// Whether [name] is one entry of `feeds/`: a safe name that is also a device
 /// id. Archives key their files by device id, so any other name is refused

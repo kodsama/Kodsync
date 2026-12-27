@@ -599,7 +599,9 @@ these limits:
   files, and see their names and sizes. Reads are capped, so an oversized file or listing refuses its
   feed rather than exhausting memory. An oversized or refused listing of the top-level `feeds` folder
   takes that route down for the sync, which reports its error, and the other routes carry on. A
-  removed device's files stay in the folder and cost each sync a download up to the cap. Links inside the folder are not followed. Written files are owner-only where
+  removed device's files stay in the folder and cost each sync a download up to the cap. Links inside the folder are not followed. A segment that Win32 would trim, open as a device or
+  read as a drive path (a trailing dot or space, a `:`, `CON`, `NUL`, `COM1`) is refused on every OS, since a
+  folder is shared across them. Written files are owner-only where
   the file system keeps file modes; one that refuses them, such as exFAT or some network mounts, keeps
   the default mode. Every file is sealed or signed, so the mode only hides metadata from other local users. Device ids are checked at admission, so a stranger cannot pick a path.
   A WebDAV base URL with userinfo is refused. Credentials go only in the explicit `headers` parameter.
