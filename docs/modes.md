@@ -142,10 +142,12 @@ A reader builds the chain from the entries it can verify, whichever segment carr
   can still be passed over by 4 failed signatures naming its actor at its seq. An entry in its
   actor's own feed cannot be.
 
-  A removed device keeps its key and can sign entries at the seqs where it was active. Such an entry
-  loses when more than half of the members active there acknowledged the honest entry, when the
-  removed device itself had acknowledged it, or when this device stored the honest entry and the
-  removed device's ack named it. It can win only where none of that holds: a race that no other
+  A removed device keeps its key and can sign entries at the seqs where it was active. Where its entry
+  does not commute with the honest one (rule 1 above), it loses when more than half of the members
+  active there acknowledged the honest entry, when the removed device itself had acknowledged it, or
+  when this device stored the honest entry and the removed device's ack named it. An add that commutes
+  is applied beside the honest one, whatever the acks say. Otherwise it can win only where none of
+  that holds: a race that no other
   member saw, which in a pool of two is a race between the two devices.
 - A write that loses its seq is written again on the new head, up to 3 times, until its effect is in
   the chain: a removal until the device is gone, a leave until this device is gone, a kit until the

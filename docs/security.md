@@ -482,9 +482,10 @@ What a removal protects, and from when:
 - **Rotation on removal.** Removing a device rotates the epoch in the same call when the remover holds
   the current key and either the recovery kit, or sees the kit spent. Otherwise, or if that rotation
   fails, the pool stays due and the removal call says so when it can. While a rotation is due, every
-  device holds its new writes and re-sealing. The hold starts from the moment it sees the rotation
-  due, so no data is sealed under a key a removed device may hold. Pending writes are pushed once the
-  rotation lands.
+  device holds its new writes and re-sealing. The hold starts from the moment this device's own read
+  shows the rotation due, so nothing it seals after that is sealed under a key a removed device may
+  hold. A route that withholds the removal or the rotation hides the due rotation, and that window is
+  listed under what is not closed. Pending writes are pushed once the rotation lands.
 - **Window that remains.** If the remover goes offline before its rotation lands, writes stay held
   until a member that holds the current key syncs and rotates. Records pushed under the old epoch
   before the removal stay readable to the removed device, as the first row above says.
@@ -555,8 +556,8 @@ detect is listed under the last section below.
   applies no record from a device the held chain removed, since the read's older chain still counts
   that device as a writer.
 
-What is closed: a rolled-back answer is refused for the device's own feed. A device holds writes it
-would seal under a key a removed device may hold. A route that shows a shorter chain than the device
+What is closed: a rolled-back answer is refused for the device's own feed. Once a device reads a due
+rotation, it holds writes it would seal under a key a removed device may hold. A route that shows a shorter chain than the device
 adopted cannot make it write under an epoch the adopted chain has moved past, nor make it forget its
 keys. Forward secrecy covers content from the point the floor rises.
 
@@ -567,6 +568,9 @@ What is not closed:
 - A route that keeps a device's counters high by replaying an answer it held earlier. That answer is
   accepted, because no newer one shows it is old.
 - A fork that no member has read. Until a member reads the other branch, the fork stays hidden.
+- A route that withholds the removal entry, or the rotation that answers it. Until a read shows the
+  rotation due, a device seals writes under the current key, and records sealed before the removal
+  stay readable to the removed device.
 - A route that withholds a device's wrap for an epoch the chain carries. The device holds its writes,
   and its pull stops at the first segment sealed under that epoch. It can re-read once the wrap
   arrives. This is a stall a route could cause anyway. No segment is skipped, and nothing is sealed
