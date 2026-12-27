@@ -140,6 +140,7 @@ class TestDevice {
     OpenFolder? openFolder,
     List<Map<String, Object?>> joinFolders = const [],
     List<String> peerHosts = const [],
+    bool loopbackPeers = true,
     LocalDiscovery? localDiscovery,
     Duration requestTimeout = kRequestTimeout,
   }) async {
@@ -171,7 +172,9 @@ class TestDevice {
       localDiscovery: localDiscovery,
       // No address by default, so a hosted test opens no listener; a direct
       // join names loopback.
-      peerHosts: () async => peerHosts,
+      // Production names no test hosts, so a member's loopback endpoints are
+      // refused; a test that wants them passes loopbackPeers.
+      peerHosts: loopbackPeers ? () async => peerHosts : null,
     );
     await sync.open();
     final d = TestDevice._(sync, MemoryAdapter(), store, replica, peerHosts);

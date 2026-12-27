@@ -123,6 +123,35 @@ void main() {
     });
 
     test(
+      'a member without loopback refuses a joiner that offers only loopback',
+      () async {
+        final member = await TestDevice.create(
+          env,
+          'M',
+          deviceFolder: _folder(_store()),
+          loopbackPeers: false,
+        );
+        await member.sync.createPool(routes: const [PoolRoute.peers()]);
+        final b = await _peer(env, 'B');
+        final qr = Completer<String>();
+        var gaveUp = false;
+        final joiner = b.sync.joinPool(
+          adapter: b.adapter,
+          showQr: qr.complete,
+          confirmDigits: (_) => true,
+          cancelled: () => gaveUp,
+        );
+        final added = qr.future.then(
+          (text) =>
+              member.sync.addDevice(text, confirmDigits: (_) async => true),
+        );
+        await expectLater(added, throwsA(isA<DeviceUnreachableException>()));
+        gaveUp = true;
+        expect(await joiner, isNull);
+      },
+    );
+
+    test(
       'a person slower than one network read still completes the join',
       () async {
         final b = await _peer(env, 'B');

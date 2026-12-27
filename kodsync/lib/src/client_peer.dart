@@ -796,7 +796,7 @@ extension _PeerOffers on Kodsync {
     for (final e in endpoints) {
       Future<PeerChannel>(() {
             final (host, port) = _splitEndpoint(e);
-            return dialPeer(host, port);
+            return dialPeer(host, port, allowLoopback: _loopbackPeers);
           })
           .then((channel) {
             if (first.isCompleted) {
@@ -1849,9 +1849,14 @@ extension _PeerRecoveryPaths on Kodsync {
           push: true,
         );
         break;
-      } on KodsyncException {
-        // Refusals are not fatal: the wraps fetch decides whether the recovery
-        // can finish now.
+      } on KodsyncException catch (e) {
+        // A member that is unreachable or refuses the kit is not fatal: the wraps
+        // fetch decides whether the recovery can finish now. An integrity failure
+        // is a responder whose chain fails its check, and it reaches the caller.
+        if (e is IntegrityException ||
+            (e is! PeerException && e.code != 'no_member_answers')) {
+          rethrow;
+        }
       }
     }
     view = await _readFolderView(folder, poolId, peer: true);
@@ -1881,7 +1886,7 @@ extension _PeerRecoveryPaths on Kodsync {
         if (!member.active || member.id == _dev.id) continue;
         try {
           final tls = await dialMemberTls(
-            await dialPeer(host, port),
+            await dialPeer(host, port, allowLoopback: _loopbackPeers),
             memberKey: member.signPub,
             identity: _deviceTls,
           );

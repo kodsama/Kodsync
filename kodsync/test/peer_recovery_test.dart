@@ -765,6 +765,63 @@ void main() {
       }
     });
 
+    test('a joiner dials no loopback endpoint a member names for the wraps', () async {
+      final lan = (await localPeerHosts()).firstOrNull;
+      if (lan == null) {
+        markTestSkipped('no network address to listen on');
+        return;
+      }
+      final clockA = TestClock();
+      final a = await TestDevice.create(
+        waitEnv,
+        'A',
+        clock: clockA.call,
+        deviceFolder: _folder(),
+      );
+      final kit = await a.sync.createPool(routes: const [PoolRoute.peers()]);
+      final serve = await a.sync.servePeers(adapter: a.adapter, host: lan);
+      final counter = await listenPeer('127.0.0.1', 0);
+      addTearDown(counter.close);
+      var dialed = 0;
+      counter.connections.listen((channel) {
+        dialed++;
+        unawaited(channel.close());
+      });
+      // The loopback endpoint comes first, so the wraps fetch reaches it before
+      // the member on the network. The member posts them with the kit package.
+      await a.sync.exchangePresences([
+        '127.0.0.1:${counter.port}',
+        serve.endpoint,
+      ]);
+      try {
+        final bFolder = _folder();
+        final b = await TestDevice.create(
+          waitEnv,
+          'B',
+          deviceFolder: bFolder,
+          loopbackPeers: false,
+        );
+        await b.sync.recover(
+          poolId: kit.poolId,
+          words: kit.words.join(' '),
+          route: const PoolRoute.peers(),
+        );
+        await a.sync.sync(a.adapter);
+        clockA.ms += const Duration(hours: 72).inMilliseconds;
+        await a.sync.sync(a.adapter);
+        final membership = await b.sync.completeRecovery(
+          poolId: kit.poolId,
+          words: kit.words.join(' '),
+          adapter: b.adapter,
+          route: const PoolRoute.peers(),
+        );
+        expect(membership.poolId, normalizePoolId(kit.poolId));
+        expect(dialed, 0);
+      } finally {
+        await serve.close();
+      }
+    });
+
     test('a recovery completes with no outside clock: the countersign is the '
         'whole wait', () async {
       final r = await started(serverDown: true);
