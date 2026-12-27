@@ -82,6 +82,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - A local folder store checks for links again right before each write and removal. A removal of a
   folder does not enter a link inside it, and an owner-only mode is never set through a link. The
   gap a racing local writer can use is narrowed, not closed (`docs/security.md`).
+- A segment whose device id is not a valid device id is refused when it parses. Before, one such
+  segment from a peer aborted every exchange with that peer.
 - A member's peer endpoint is never dialed on a loopback address. The same holds for the endpoints
   of an offer and of a recovery's epoch wraps fetch.
 - The server origin a member's route record names is never dialed on a loopback address, by the API

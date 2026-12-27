@@ -1337,8 +1337,10 @@ Once a session is open, both sides exchange feed segments. Each message is a pay
    The seen vector carries `epoch`, so the sender knows which wraps to send.
 
 The receiver reads the segments it holds and the ones it received through the folder read's own
-checks: feed verification, the chain rules, the refusals, and the archive. A segment that fails is
-refused and reported, and it is never applied.
+checks: parsing (the magic, the version, and a device id of 22 canonical base64url characters), feed
+verification, the chain rules, the refusals, and the archive. A segment that fails is refused and
+reported, and it is never applied. One that does not parse is skipped, so it never stops the other
+segments of an exchange.
 
 ## Routes
 

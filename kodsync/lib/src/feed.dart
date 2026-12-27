@@ -9,6 +9,7 @@ import 'codec.dart';
 import 'crypto.dart';
 import 'envelope.dart';
 import 'errors.dart';
+import 'members.dart' show isValidDeviceId;
 import 'pool_keys.dart';
 
 /// Signed device feeds, the data model of every pool. Layout and
@@ -228,6 +229,11 @@ class Segment {
     final app = r.readLpStr();
     final poolId = r.readLpStr();
     final deviceId = r.readLpStr();
+    // Checked here so a segment that names no device is refused as a format
+    // error, not later as a KodsyncException from an archive keyed by device.
+    if (!isValidDeviceId(deviceId)) {
+      throw const FormatException('not a device id');
+    }
     final seq = r.readU64();
     final prev = Uint8List.fromList(r.take(64));
     final count = r.readU32();

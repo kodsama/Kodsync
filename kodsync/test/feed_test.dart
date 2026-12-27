@@ -28,6 +28,7 @@ const _bob = 'BOBAAAAAAAAAAAAAAAAAAA';
 const _carol = 'CAROLAAAAAAAAAAAAAAAAA';
 const _dave = 'DAVEAAAAAAAAAAAAAAAAAA';
 const _erin = 'ERINAAAAAAAAAAAAAAAAAA';
+const _ghost = 'GHOSTAAAAAAAAAAAAAAAAA';
 
 final Random _rnd = Random(11);
 
@@ -267,6 +268,17 @@ void main() {
       );
       final wrong = Uint8List.fromList(w.bobSeg0)..[0] = 0x58;
       expect(() => Segment.parse(wrong), throwsFormatException);
+    });
+
+    test('a segment that names no device id is refused at parse', () async {
+      final raw = await _segment(
+        device: 'not a device id',
+        signer: w.bob,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [await _recordEntry(_poolKeys(), 'a', 'from nobody')],
+      );
+      expect(() => Segment.parse(raw), throwsFormatException);
     });
 
     test('a record version round trips and keeps its id', () async {
@@ -639,7 +651,7 @@ void main() {
         'a segment from a device the chain does not know is forged',
         () async {
           final forged = await _segment(
-            device: 'ghost',
+            device: _ghost,
             signer: w.carol,
             seq: 0,
             prev: _zeros(64),
@@ -653,7 +665,7 @@ void main() {
             archive: MemoryFeedArchive(),
           );
           expect(view.refusals.single.kind, FolderRefusalKind.forged);
-          expect(view.refusals.single.deviceId, 'ghost');
+          expect(view.refusals.single.deviceId, _ghost);
         },
       );
 

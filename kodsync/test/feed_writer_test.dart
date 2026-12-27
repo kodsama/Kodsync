@@ -15,7 +15,7 @@ import 'support/memory_feed_archive.dart';
 
 const _app = 'notes';
 const _pool = 'K7M2XD4RTPV9QW3H';
-const _dev = 'DEVICE-A';
+const _dev = 'DEVICEAAAAAAAAAAAAAAAA';
 
 /// A folder that can crash before a write, or tear one (leave half the bytes,
 /// then crash), the way a process dies in the middle of a write.
