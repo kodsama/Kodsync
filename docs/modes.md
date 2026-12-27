@@ -438,8 +438,9 @@ clock/<probe>.probe             a probe file the recovery clock writes and remov
   `overLimit` refusal and not applied, and the rest of the folder still reads. A top-level listing
   over its cap takes its route down instead (see Reads). Hrefs that name another
   origin or path are ignored. A name that is not one entry on every OS is refused as `malformed` and
-  skipped: `.` and `..`, a `/` or `\`, a NUL or other control character, a `:`, a name that ends in a
+  skipped: `.` and `..`, a `/` or `\`, a NUL or other control character, a `:`, a `*`, `?`, `"`, `<`, `>` or `|`, a name that ends in a
   dot or a space (Win32 trims them, so `.. ` names the parent), and a Windows device name (`CON`,
+  `CONIN$`, `CONOUT$`,
   `NUL`, `COM1`, `LPT9`, with or without an extension, in any case). A folder path is refused the same way. A feed directory that is not a device id, or that
   the store refuses (a link), is refused as `malformed` and read as the archive holds it. The recovery
   clock and a route add read the same way: a name that is not a device id is no member, a feed the

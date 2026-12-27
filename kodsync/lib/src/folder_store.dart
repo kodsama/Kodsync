@@ -79,13 +79,16 @@ class MemoryFolderStore implements FolderStore {
 
 /// Characters no segment of a folder path or entry name may hold: a separator,
 /// a backslash, and control characters. Dart cuts a path at NUL and some
-/// providers at newline, so a segment that holds one names another file.
-final RegExp _unsafeNameChars = RegExp(r'[/\\\x00-\x1f\x7f]');
+/// providers at newline, so a segment that holds one names another file. The
+/// wildcards and quotes Win32 refuses in a name are here too, so a folder
+/// shared with Windows holds the same names on every OS.
+final RegExp _unsafeNameChars = RegExp(r'[/\\\x00-\x1f\x7f*?"<>|]');
 
 /// Device names Win32 opens instead of files, in any folder, with or without an
-/// extension. The superscript digits are the forms Win32 also reserves.
+/// extension. The superscript digits are the forms Win32 also reserves, and
+/// `CONIN$` and `CONOUT$` are the console handles.
 final RegExp _windowsReservedName = RegExp(
-  r'^(con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]) *(\..*)?$',
+  r'^(con|conin\$|conout\$|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]) *(\..*)?$',
   caseSensitive: false,
 );
 

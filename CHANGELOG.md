@@ -9,6 +9,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 ### Breaking
 
 - `changes(pollEvery:)` under 100 ms (`kChangesPollMin`) throws `ArgumentError`.
+- A folder entry whose name holds `*`, `?`, `"`, `<`, `>` or `|`, or is `CONIN$` or `CONOUT$`, is
+  refused as malformed on every folder store. The server already refused these names.
 - Server: the admin routes run only on `KODSYNC_ADMIN_ADDR`. Without it they do not run; the
   public port never serves them.
 - Server: a folder listing past 16384 names is refused with `413 listing_too_large`.

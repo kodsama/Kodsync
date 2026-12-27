@@ -607,7 +607,7 @@ these limits:
   between a check and its call can still redirect that call: a write can land outside the folder, and a
   delete can remove what the link names. The folder's writer is trusted not to race its own store. A
   segment that Win32 would trim, open as a device or read as a drive path (a trailing dot or space, a
-  `:`, `CON`, `NUL`, `COM1`) is refused on every OS, since a folder is shared across them. Written files
+  `:`, `*`, `?`, `"`, `<`, `>`, `|`, `CON`, `CONIN$`, `NUL`, `COM1`) is refused on every OS, since a folder is shared across them. Written files
   are owner-only where the file system keeps file modes; one that refuses them, such as exFAT or some
   network mounts, keeps the default mode. Every file is sealed or signed, so the mode only hides metadata
   from other local users. Device ids are checked at admission, so a stranger cannot pick a path.

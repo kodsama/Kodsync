@@ -61,6 +61,23 @@ void main() {
       }
     });
 
+    test('refuses names Win32 cannot hold, on every OS', () {
+      for (final bad in [
+        'a*b',
+        'a?b',
+        'a"b',
+        'a<b',
+        'a>b',
+        'a|b',
+        'CONIN\$',
+        'conout\$',
+        'conin\$.txt',
+        'CONOUT\$.log',
+      ]) {
+        expect(isSafeEntryName(bad), isFalse, reason: bad);
+      }
+    });
+
     test('accepts the names the feed layout writes', () {
       for (final good in ['dev1', '0.seg', 'x y', 'Ab-_9']) {
         expect(isSafeEntryName(good), isTrue, reason: good);
