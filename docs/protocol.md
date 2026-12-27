@@ -262,6 +262,11 @@ W       = derive(sign seed, "kit-wrap", L = 64)
 - The server holds the kit's two public keys and the package. The kit made at pool creation is
   recipient `recovery` in every wrap; a kit made later is `recovery-<tag>`, the tag the first 16
   bytes of the SHA-512 of its sign key in base64url, so the wraps of both kits can sit side by side.
+- A kit made later also writes a floor file, `wraps/recovery-<tag>.floor`, before its wraps. It holds
+  `cms(kit sign key, "kodsync/2/kit-floor" || lp(app) || lp(poolId) || u32(floor))`, where `floor` is
+  the lowest epoch its maker holds. A reader takes the first copy that verifies under the kit's sign
+  key, which the chain holds, and ignores the rest. A kit without a floor file is one made at pool
+  creation, or before floor files existed.
 
 Any member can make a new kit. `newRecoveryKit` writes a new package in a kit entry and the old
 `kitId` stops answering at once.
@@ -312,8 +317,8 @@ no epoch key, so it cannot add an epoch of its own.
 A recovering device has no earlier key, so it checks `auth_1` of the kit's epoch-1 wrap against
 the auth key derived from the kit's sign seed. The server knows the kit's public box key and could seal
 a key of its own to it, but it cannot make this tag, so it cannot hand a recovering device a pool
-it controls. The recovery opens the kit's wraps from epoch 1 to the chain's newest epoch, and a
-missing wrap stops it.
+it controls. The recovery opens the kit's wraps from its floor (epoch 1 without a floor file) to the
+chain's newest epoch, and a missing wrap stops it.
 
 ## Membership chain
 

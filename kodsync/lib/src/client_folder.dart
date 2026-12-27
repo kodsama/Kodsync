@@ -2805,7 +2805,12 @@ extension _FolderPools on Kodsync {
       random: _random,
       kitRecipient: kit == null
           ? kRecoveryRecipient
-          : await currentKitRecipient(_requireFolder.store, kit.signPub),
+          : await currentKitRecipient(
+              _requireFolder.store,
+              kit.signPub,
+              app: config.appId,
+              poolId: p.keys.poolId,
+            ),
     );
     final store = _requireFolder.store;
     for (final w in rotation.wraps.entries) {
@@ -3175,6 +3180,27 @@ extension _FolderPools on Kodsync {
         made = kit;
         final wrapCommit = await kitWrapCommitment(kit.wrapKey);
         final name = await kitRecipientFor(kit.signPub);
+        // The floor goes first: a reader that finds any of the kit's wraps then
+        // finds the epoch they start at. A retry of this write signs a new
+        // file, so an existing copy counts when it names the same floor.
+        final floorPath = await kitFloorPath(kit.signPub);
+        final floorFile = await signKitFloor(
+          app: config.appId,
+          poolId: poolId,
+          floor: p.keys.lowestEpoch,
+          sign: SignKey.fromSeed(pending.signSeed),
+          random: _random,
+        );
+        if (!await folder.store.writeOnce(floorPath, floorFile) &&
+            await readKitFloor(
+                  folder.store,
+                  app: config.appId,
+                  poolId: poolId,
+                  kitSignPub: kit.signPub,
+                ) !=
+                p.keys.lowestEpoch) {
+          throw KodsyncException('the folder already holds $floorPath');
+        }
         for (final w in recovery.wraps) {
           final authHash = w.epoch == 1
               ? null
@@ -3374,11 +3400,25 @@ extension _FolderPools on Kodsync {
     ChainView chain,
     FolderMode folder,
   ) async {
-    final name = await currentKitRecipient(folder.store, kit.sign.publicKey);
-    // Every kit opens from epoch 1. The epoch-1 wrap is the only one the kit
-    // proves on its own, and the rest follow it under the chain. Starting at
-    // the first wrap found would let a route that withholds the early wraps
-    // move the recovery past the gap with no error.
+    final name = await currentKitRecipient(
+      folder.store,
+      kit.sign.publicKey,
+      app: config.appId,
+      poolId: poolId,
+    );
+    // A kit made after pool creation starts at the epoch its maker held lowest,
+    // and its signed floor file names that epoch. A kit without one, made
+    // before floor files, starts at epoch 1, the only epoch it proves on its
+    // own. Starting at the first wrap found would let a route that withholds
+    // the early wraps move the recovery past the gap with no error.
+    final floor =
+        await readKitFloor(
+          folder.store,
+          app: config.appId,
+          poolId: poolId,
+          kitSignPub: kit.sign.publicKey,
+        ) ??
+        1;
     final held = <int, Uint8List>{};
     final auths = <int, Uint8List>{};
     final naming = await openEpochs(
@@ -3392,7 +3432,7 @@ extension _FolderPools on Kodsync {
       auths: auths,
       kitWrapKey: kit.wrapKey,
       kitRoot: kit.sign.seed,
-      from: 1,
+      from: floor,
     );
     // The app may retry this: a wrap that is not written yet lands later.
     if (naming == null || !held.containsKey(chain.epoch)) {

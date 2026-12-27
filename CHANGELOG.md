@@ -85,9 +85,11 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   device that stored an equivocating member's ack settles the fork as one that never stored it.
 - Security: a read older than the chain a device holds adopts no routes from that read and applies
   no record from a device that chain removed.
-- A recovery opens the kit's wraps from epoch 1 to the newest, not from the first wrap it finds. A
-  missing wrap throws `IntegrityException` with code `recovery_wraps_incomplete`, which a retry can
-  clear once the wrap lands.
+- A recovery kit made by a device that joined after a rotation recovers. The kit writes a signed
+  floor file naming the lowest epoch its maker holds, and recovery opens its wraps from that epoch to
+  the newest. A missing wrap throws `IntegrityException` with code `recovery_wraps_incomplete`, which
+  a retry can clear once the wrap lands. A kit made before this change without a floor file opens
+  from epoch 1 as before, so a kit of such a device must be made again.
 
 ### Changed
 

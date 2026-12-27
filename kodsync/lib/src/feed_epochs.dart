@@ -35,13 +35,69 @@ bool isKitRecipient(String recipient) =>
 Future<String> kitRecipientFor(Uint8List kitSignPub) async =>
     '$kRecoveryRecipient-${b64u((await sha512(kitSignPub)).sublist(0, 16))}';
 
+/// The folder path of a kit's floor file. Only a kit made after pool creation
+/// has one: its tagged name is the file's name.
+Future<String> kitFloorPath(Uint8List kitSignPub) async =>
+    'wraps/${await kitRecipientFor(kitSignPub)}.floor';
+
+/// What a kit's floor file signs: the lowest epoch the kit's wraps start at.
+Uint8List _kitFloorPrefix(String app, String poolId) =>
+    cat([versioned('kit-floor\n'), lpStr(app), lpStr(poolId)]);
+
+/// The floor file of a kit, signed by the kit's own sign key. The kit's wraps
+/// start at [floor]; a route cannot raise or lower it without the kit's seed.
+Future<Uint8List> signKitFloor({
+  required String app,
+  required String poolId,
+  required int floor,
+  required SignKey sign,
+  required Random random,
+}) => cmsSign(cat([_kitFloorPrefix(app, poolId), u32(floor)]), sign, random);
+
+/// The floor a kit's floor file names, or null when no copy verifies under the
+/// kit's sign key. A copy that a route planted does not count.
+Future<int?> readKitFloor(
+  FolderReader store, {
+  required String app,
+  required String poolId,
+  required Uint8List kitSignPub,
+}) async {
+  final prefix = _kitFloorPrefix(app, poolId);
+  for (final copy in await copiesOf(store, await kitFloorPath(kitSignPub))) {
+    final Uint8List content;
+    try {
+      content = await cmsVerify(copy, kitSignPub);
+    } on IntegrityException {
+      continue;
+    }
+    if (content.length == prefix.length + 4 &&
+        constantTimeEquals(content.sublist(0, prefix.length), prefix)) {
+      final floor = ByteData.sublistView(content).getUint32(prefix.length);
+      return floor < 1 ? null : floor;
+    }
+  }
+  return null;
+}
+
 /// The recipient name the current kit's wraps carry: the tagged name when the
-/// folder holds the tagged epoch-1 wrap, the creation kit's name otherwise.
+/// folder holds the kit's floor file or the tagged epoch-1 wrap, the creation
+/// kit's name otherwise.
 Future<String> currentKitRecipient(
-  FolderStore store,
-  Uint8List kitSignPub,
-) async {
+  FolderReader store,
+  Uint8List kitSignPub, {
+  required String app,
+  required String poolId,
+}) async {
   final tagged = await kitRecipientFor(kitSignPub);
+  if (await readKitFloor(
+        store,
+        app: app,
+        poolId: poolId,
+        kitSignPub: kitSignPub,
+      ) !=
+      null) {
+    return tagged;
+  }
   final found = await store.read(wrapPath(1, null, tagged));
   return found == null ? kRecoveryRecipient : tagged;
 }

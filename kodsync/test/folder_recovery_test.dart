@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:kodsync/kodsync.dart';
 import 'package:test/test.dart';
 
+import 'support/admit.dart';
 import 'support/folder_group.dart';
 
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
@@ -730,5 +731,194 @@ void main() {
       );
       expect(r.pool, isNull);
     });
+  });
+
+  group('a kit made by a device that joined after a rotation', () {
+    /// Admits [joiner] through the owner, as a folder group does for its own
+    /// devices.
+    Future<void> admit(
+      FolderGroup g,
+      Kodsync joiner,
+      MemoryAdapter adapter,
+    ) async {
+      await joiner.open();
+      final offer = await joiner.openOffer(adapter: adapter);
+      final approval = await g.owner.approveOffer(
+        await g.owner.readOffer(offer.qrText),
+      );
+      final (incoming, _) = await admitOffer(g.owner, approval, joiner, offer);
+      await joiner.acceptWelcome(
+        incoming!,
+        digits: incoming.digits,
+        adapter: adapter,
+      );
+    }
+
+    test('recovers every record its maker can read, across the rotations that '
+        'follow the kit', () async {
+      final clock = TestClock();
+      final store = ClockFolderStore(clock);
+      final g = await folderGroup(3, folder: store, clock: clock.call);
+      await g.owner.removeDevice(g.devices[1].device.id);
+      // Epoch 1 is dropped once every remaining member has read the rotation.
+      await g.devices[2].sync(g.adapters[2]);
+      await g.owner.sync(MemoryAdapter());
+
+      final lateSecrets = MemorySecretStore();
+      final late = folderDevice(
+        'late',
+        20,
+        secrets: lateSecrets,
+        folder: store,
+        clock: clock.call,
+      );
+      final lateAdapter = MemoryAdapter();
+      await admit(g, late, lateAdapter);
+      await late.sync(lateAdapter);
+      // The joiner holds only the epochs from its join on, so the kit it makes
+      // cannot start at epoch 1.
+      expect(await heldEpochs(lateSecrets, folderTestApp), {2});
+
+      final kit = await late.newRecoveryKit();
+      await late.confirmRecoveryKit();
+      lateAdapter.put('notes', 'before', 'sealed at epoch 2', modifiedMs: 1);
+      await late.sync(lateAdapter);
+
+      // A later rotation is made by the device that holds the new kit.
+      await late.removeDevice(g.devices[2].device.id);
+      await late.sync(lateAdapter);
+      lateAdapter.put('notes', 'after', 'sealed at epoch 3', modifiedMs: 2);
+      await late.sync(lateAdapter);
+
+      // Only the kit and the folder remain.
+      final r = folderDevice('recovering', 21, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: kit.wordsText,
+        route: PoolRoute.folder(_folderOf(g)),
+      );
+      clock.ms += _after(_wait).inMilliseconds;
+      final adapter = MemoryAdapter();
+      await r.completeRecovery(
+        poolId: g.poolId,
+        words: kit.wordsText,
+        adapter: adapter,
+        route: PoolRoute.folder(_folderOf(g)),
+      );
+      final report = await r.sync(adapter);
+      expect(report.unreadable, 0);
+      expect(adapter.text('notes', 'before'), 'sealed at epoch 2');
+      expect(adapter.text('notes', 'after'), 'sealed at epoch 3');
+    });
+  });
+
+  group('the floor file of a recovery kit', () {
+    test('a withheld epoch-1 wrap of a kit made later is refused with the '
+        'retryable code', () async {
+      final clock = TestClock();
+      final g = await folderGroup(
+        2,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+      final kit = await g.owner.newRecoveryKit();
+      await g.owner.confirmRecoveryKit();
+      final withheld = g.folder.files.keys
+          .where((k) => k.startsWith('wraps/1/') && k.contains('recovery-'))
+          .toList();
+      expect(withheld, isNotEmpty);
+      g.folder.files.removeWhere((k, _) => withheld.contains(k));
+
+      final r = folderDevice('recovering', 22, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: kit.wordsText,
+        route: PoolRoute.folder(_folderOf(g)),
+      );
+      await _memberCountersigns(g, clock);
+      await expectLater(
+        r.completeRecovery(
+          poolId: g.poolId,
+          words: kit.wordsText,
+          adapter: MemoryAdapter(),
+          route: PoolRoute.folder(_folderOf(g)),
+        ),
+        throwsA(
+          isA<IntegrityException>().having(
+            (e) => e.code,
+            'code',
+            'recovery_wraps_incomplete',
+          ),
+        ),
+      );
+      expect(r.pool, isNull);
+    });
+
+    test(
+      'a kit without a floor file recovers as it did before floor files',
+      () async {
+        final clock = TestClock();
+        final g = await folderGroup(
+          2,
+          folder: ClockFolderStore(clock),
+          clock: clock.call,
+        );
+        final kit = await g.owner.newRecoveryKit();
+        await g.owner.confirmRecoveryKit();
+        g.folder.files.removeWhere((k, _) => k.endsWith('.floor'));
+
+        final r = folderDevice('recovering', 23, clock: clock.call);
+        await r.open();
+        await r.recover(
+          poolId: g.poolId,
+          words: kit.wordsText,
+          route: PoolRoute.folder(_folderOf(g)),
+        );
+        await _memberCountersigns(g, clock);
+        await r.completeRecovery(
+          poolId: g.poolId,
+          words: kit.wordsText,
+          adapter: MemoryAdapter(),
+          route: PoolRoute.folder(_folderOf(g)),
+        );
+        expect(r.pool, isNotNull);
+      },
+    );
+
+    test(
+      'a junk floor file that a route plants does not change the kit',
+      () async {
+        final clock = TestClock();
+        final g = await folderGroup(
+          2,
+          folder: ClockFolderStore(clock),
+          clock: clock.call,
+        );
+        final kit = await g.owner.newRecoveryKit();
+        await g.owner.confirmRecoveryKit();
+        final path = g.folder.files.keys.singleWhere(
+          (k) => k.endsWith('.floor'),
+        );
+        g.folder.files[path] = Uint8List.fromList([1, 2, 3]);
+
+        final r = folderDevice('recovering', 24, clock: clock.call);
+        await r.open();
+        await r.recover(
+          poolId: g.poolId,
+          words: kit.wordsText,
+          route: PoolRoute.folder(_folderOf(g)),
+        );
+        await _memberCountersigns(g, clock);
+        await r.completeRecovery(
+          poolId: g.poolId,
+          words: kit.wordsText,
+          adapter: MemoryAdapter(),
+          route: PoolRoute.folder(_folderOf(g)),
+        );
+        expect(r.pool, isNotNull);
+      },
+    );
   });
 }

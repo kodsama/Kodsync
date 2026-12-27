@@ -290,7 +290,7 @@ side acts on it.
 - A completed recovery spends the kit as a veto does: the words that recovered once open no other
   recovery. The recovered device holds new words from the moment it completes, and makes them live
   with `confirmRecoveryKit()`. Until then the pool cannot be recovered at all.
-- The recovery kit is the pool's root credential. It opens every epoch from 1 to the newest, adds a
+- The recovery kit is the pool's root credential. It opens every epoch from its floor to the newest, adds a
   device after the wait, and replaces itself. Its controls, in order:
   1. The wait. It is 72 hours, fixed in the client and measured on the route's store clock
      (`x-kodsync-written-ms` on a server route). A server route holds it too: it applies a complete
@@ -470,9 +470,13 @@ What a removal protects, and from when:
   from before are gone. Until then a device that kept old keys and the old record can still read the
   blob's key and chunks.
 - **Recovery kit.** The kit gets wraps for every epoch from the pool's key floor up. A holder who saved
-  old wraps, or old epoch keys from a device, keeps those epochs. Recovery opens the kit's wraps from
-  epoch 1 to the newest. A missing wrap stops it with `recovery_wraps_incomplete`, so a recovered
-  device never completes with an epoch it cannot read.
+  old wraps, or old epoch keys from a device, keeps those epochs. A kit made after pool creation
+  names its floor, the lowest epoch its maker held, in a floor file signed by the kit's own key, so
+  a route cannot move the floor. Recovery opens the kit's wraps from that floor to the newest, or from
+  epoch 1 for a kit without a floor file. A missing wrap stops it with `recovery_wraps_incomplete`, so
+  a recovered device never completes with an epoch it cannot read. A route that withholds the floor
+  file, for a kit whose floor is above 1, leaves the kit to open under the creation kit's name, which
+  refuses it with an `IntegrityException` that has no code. Nothing completes.
 - **Joining and recovery.** A device that receives its first epoch above the floor has no earlier key
   to check the epoch's auth against. It checks `SHA-512(u32(e) || PK_e || auth)` against the chain's
   rotate commitment, and accepts the key. The commitment names the key, so a key substituted for the
