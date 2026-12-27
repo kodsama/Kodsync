@@ -1243,6 +1243,129 @@ void main() {
       expect(stored.divergence(view), 1);
       expect(await stored.admits(view), isTrue);
     });
+
+    group('commuted adds', () {
+      late _Person bob;
+      late _Person carol;
+      late _Person dave;
+      late _Person erin;
+      late ChainHead at;
+      late ({Uint8List raw, Uint8List hash, String actor, SignKey signer})
+      byAlice;
+      late ({Uint8List raw, Uint8List hash, String actor, SignKey signer})
+      byBob;
+
+      setUp(() async {
+        bob = await _Person.make('bob');
+        carol = await _Person.make('carol');
+        dave = await _Person.make('dave');
+        erin = await _Person.make('erin');
+        await chain.add(
+          ChainKind.add,
+          alice.id,
+          ChainPayload.add(
+            deviceId: bob.id,
+            signPub: bob.signPub,
+            boxPub: bob.boxPub,
+          ),
+          alice.sign,
+        );
+        at = await chain.head();
+        // Adds by two members for two devices at one seq commute, so both are
+        // applied and the lower hash heads the seq.
+        final rawAlice = await chain.build(
+          ChainKind.add,
+          alice.id,
+          ChainPayload.add(
+            deviceId: carol.id,
+            signPub: carol.signPub,
+            boxPub: carol.boxPub,
+          ),
+          alice.sign,
+          at: at,
+        );
+        final rawBob = await chain.build(
+          ChainKind.add,
+          bob.id,
+          ChainPayload.add(
+            deviceId: dave.id,
+            signPub: dave.signPub,
+            boxPub: dave.boxPub,
+          ),
+          bob.sign,
+          at: at,
+        );
+        byAlice = (
+          raw: rawAlice,
+          hash: await sha512(rawAlice),
+          actor: alice.id,
+          signer: alice.sign,
+        );
+        byBob = (
+          raw: rawBob,
+          hash: await sha512(rawBob),
+          actor: bob.id,
+          signer: bob.sign,
+        );
+      });
+
+      test('a fork that settles on the commuted add the stored chain holds '
+          'beside its head is admitted', () async {
+        final stored = ChainState.fromVerifiedView(
+          await evaluateChain(
+            app: _app,
+            poolId: _pool,
+            raw: [...chain.raws, byAlice.raw, byBob.raw],
+          ),
+          app: _app,
+          poolId: _pool,
+        );
+        final sides = [byAlice, byBob]
+          ..sort((a, b) => _lowerHash(a.hash, b.hash) ? -1 : 1);
+        final kept = sides.first;
+        final other = sides.last;
+        // A rival by the other add's actor does not commute with it, so the
+        // view settles the fork without the kept head.
+        final rival = await chain.build(
+          ChainKind.add,
+          other.actor,
+          ChainPayload.add(
+            deviceId: erin.id,
+            signPub: erin.signPub,
+            boxPub: erin.boxPub,
+          ),
+          other.signer,
+          at: at,
+        );
+        final view = await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: [...chain.raws, other.raw, rival],
+        );
+        expect(view.forks.single.seq, at.nextSeq);
+        expect(stored.divergence(view), at.nextSeq);
+        expect(kept.hash, isNot(other.hash));
+        expect(await stored.admits(view), isTrue);
+      });
+
+      test('an ack that names the commuted add the stored chain holds beside '
+          'its head confirms that seq', () async {
+        final sides = [byAlice, byBob]
+          ..sort((a, b) => _lowerHash(a.hash, b.hash) ? -1 : 1);
+        final other = sides.last;
+        final view = await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: [...chain.raws, byAlice.raw, byBob.raw],
+        );
+        final confirmed = ChainState.confirmedAfter(
+          held: null,
+          view: view,
+          acks: {bob.id: (feedSeq: 1, head: ChainHead(at.nextSeq, other.hash))},
+        );
+        expect(confirmed[bob.id], at.nextSeq);
+      });
+    });
   });
 
   group('rule facts', () {

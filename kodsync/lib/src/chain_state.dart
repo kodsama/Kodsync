@@ -98,10 +98,12 @@ class ChainState with ChainMembership implements ChainFacts {
     this.pending,
     this.kitSpent = false,
     this.deleted = false,
+    Map<int, List<Uint8List>> siblings = const {},
   }) : devices = Map.unmodifiable(devices),
        epochs = Map.unmodifiable(epochs),
        acks = Map.unmodifiable(acks),
-       confirmed = Map.unmodifiable(confirmed);
+       confirmed = Map.unmodifiable(confirmed),
+       siblings = Map.unmodifiable(siblings);
 
   /// Before genesis. The first entry must have sequence 0 and a zero prev,
   /// which is what [ChainHead]'s next values give here.
@@ -178,6 +180,7 @@ class ChainState with ChainMembership implements ChainFacts {
       kitReceivedAt: kitReceivedAt,
       acks: acks,
       confirmed: confirmed,
+      siblings: view.siblingHashes,
     );
   }
 
@@ -204,6 +207,17 @@ class ChainState with ChainMembership implements ChainFacts {
     return out;
   }
 
+  /// Whether this chain holds [hash] at [seq], as its head or beside it.
+  bool hasEntry(int seq, Uint8List hash) {
+    if (seq < hashes.length && constantTimeEquals(hashes[seq], hash)) {
+      return true;
+    }
+    for (final sibling in siblings[seq] ?? const <Uint8List>[]) {
+      if (constantTimeEquals(sibling, hash)) return true;
+    }
+    return false;
+  }
+
   /// The first seq where [view] lacks the entry this chain holds there, or null
   /// when it holds them all.
   int? divergence(ChainView view) {
@@ -216,15 +230,21 @@ class ChainState with ChainMembership implements ChainFacts {
   /// Whether [view] may replace this chain. It holds every entry here, or the
   /// first entry it drops is one that a fork in [view] listed as a contender:
   /// the fork settled the other way, and the entries after it were built on the
-  /// loser. Any other drop is a read that lacks entries, such as a folder that
-  /// withholds a segment the archive does not hold, and the chain stays.
+  /// loser. The fork may settle on any add this chain applied at that seq, the
+  /// head or a commuted sibling. Any other drop is a read that lacks entries,
+  /// such as a folder that withholds a segment the archive does not hold, and
+  /// the chain stays.
   Future<bool> admits(ChainView view) async {
     final cut = divergence(view);
     if (cut == null) return true;
+    final applied = [hashes[cut], ...?siblings[cut]];
     for (final fork in view.forks) {
       if (fork.seq != cut) continue;
       for (final raw in fork.entries) {
-        if (constantTimeEquals(await sha512(raw), hashes[cut])) return true;
+        final h = await sha512(raw);
+        for (final a in applied) {
+          if (constantTimeEquals(h, a)) return true;
+        }
       }
     }
     return false;
@@ -296,6 +316,10 @@ class ChainState with ChainMembership implements ChainFacts {
   /// that signed a sibling of such an entry loses its own (see [evaluateChain]).
   final Map<String, int> confirmed;
 
+  /// The commuted adds stored beside the head at a seq (see
+  /// [ChainView.siblingHashes]). A later read may settle a fork on one of them.
+  final Map<int, List<Uint8List>> siblings;
+
   /// The open recovery, if one is. Only one may be open.
   final PendingRecovery? pending;
 
@@ -318,6 +342,10 @@ class ChainState with ChainMembership implements ChainFacts {
   /// beside it: the entries it summarizes are signed, the store is not.
   Map<String, Object?> toJson() => {
     'hashes': [for (final h in hashes) b64u(h)],
+    'siblings': {
+      for (final e in siblings.entries)
+        '${e.key}': [for (final h in e.value) b64u(h)],
+    },
     'protocol': protocol,
     'kitSignPub': b64u(kitSignPub),
     'kitId': b64u(kitId),
@@ -443,6 +471,12 @@ class ChainState with ChainMembership implements ChainFacts {
       confirmed: {
         for (final e in (json['confirmed']! as Map<String, Object?>).entries)
           e.key: e.value! as int,
+      },
+      // Absent in states stored before commuted adds were kept.
+      siblings: {
+        for (final e
+            in (json['siblings'] as Map<String, Object?>? ?? const {}).entries)
+          int.parse(e.key): [for (final h in e.value! as List) bytes(h)],
       },
     );
   }

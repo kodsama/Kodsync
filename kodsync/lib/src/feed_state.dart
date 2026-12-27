@@ -135,6 +135,7 @@ class ChainView {
     required this.pendingRecovery,
     required this.pendingRecoveryStart,
     required this.entryHashes,
+    this.siblingHashes = const {},
     this.protocol = kProtocolMin,
     this.deleted = false,
     this.kitSpent = false,
@@ -200,9 +201,18 @@ class ChainView {
   /// names a seq can be checked against the entry this device verified there.
   final Map<int, Uint8List> entryHashes;
 
+  /// The other adds applied at a seq beside its head: adds by different members
+  /// for different devices commute, so each is applied and the lowest hash
+  /// heads the seq. They are kept so a later read still finds them.
+  final Map<int, List<Uint8List>> siblingHashes;
+
   bool hasEntry(int seq, Uint8List hash) {
     final held = entryHashes[seq];
-    return held != null && constantTimeEquals(held, hash);
+    if (held != null && constantTimeEquals(held, hash)) return true;
+    for (final sibling in siblingHashes[seq] ?? const <Uint8List>[]) {
+      if (constantTimeEquals(sibling, hash)) return true;
+    }
+    return false;
   }
 
   bool isActive(String deviceId) => members[deviceId]?.active ?? false;
@@ -236,6 +246,7 @@ class ChainView {
       pendingRecovery = null,
       pendingRecoveryStart = null,
       entryHashes = const {},
+      siblingHashes = const {},
       protocol = kProtocolMin,
       deleted = false,
       kitSpent = false;
@@ -349,10 +360,14 @@ class _Candidate {
 
 /// A candidate that verifies and follows the head, with the state it leads to.
 class _Contender {
-  _Contender(this.candidate, this.after);
+  _Contender(this.candidate, this.after, {this.siblings = const []});
 
   final _Candidate candidate;
   final _ChainState after;
+
+  /// The hashes of the other adds applied beside this one, when it headed a
+  /// commuted seq.
+  final List<Uint8List> siblings;
 }
 
 /// Candidates a read holds for one seq from carriers other than their actor's
@@ -525,6 +540,7 @@ Future<ChainView> evaluateChain({
   final forks = <ChainFork>[];
   final refusedEntries = <({int seq, String actor})>[];
   final hashes = <int, Uint8List>{};
+  final siblingHashes = <int, List<Uint8List>>{};
   while (true) {
     final contenders = await _contenders(
       bySeq[headSeq + 1] ?? const [],
@@ -555,6 +571,7 @@ Future<ChainView> evaluateChain({
     headSeq = chosen.candidate.entry.seq;
     headHash = chosen.candidate.hash;
     hashes[headSeq] = headHash;
+    if (chosen.siblings.isNotEmpty) siblingHashes[headSeq] = chosen.siblings;
   }
   final s = state;
   if (s == null) {
@@ -577,6 +594,7 @@ Future<ChainView> evaluateChain({
     pendingRecovery: s.pending,
     pendingRecoveryStart: s.pendingStart,
     entryHashes: Map.unmodifiable(hashes),
+    siblingHashes: Map.unmodifiable(siblingHashes),
     protocol: s.protocol,
     deleted: s.deleted,
     kitSpent: s.kitSpent,
@@ -756,7 +774,11 @@ Future<_Contender?> _commutedAdds(
     if (next == null) return null;
     after = next;
   }
-  return _Contender(ordered.first.candidate, after);
+  return _Contender(
+    ordered.first.candidate,
+    after,
+    siblings: [for (final c in ordered.skip(1)) c.candidate.hash],
+  );
 }
 
 /// The contender that settles the fork at [seq], or null before genesis, where
