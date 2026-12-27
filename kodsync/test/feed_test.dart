@@ -1139,6 +1139,89 @@ void main() {
       expect(withoutStored.chainAt[3]!.device, _owner);
     });
 
+    test('stored votes can settle a fork the read without them settles the '
+        'other way, so a delete is read only with them', () async {
+      final addCarol = await buildChainEntry(
+        app: _app,
+        poolId: _pool,
+        seq: 2,
+        prev: await sha512(w.addBobRaw),
+        kind: ChainKind.add,
+        actor: _owner,
+        payload: ChainPayload.add(
+          deviceId: _carol,
+          signPub: w.carol.publicKey,
+          boxPub: _boxFor(w.carol.publicKey),
+        ),
+        signer: w.owner,
+        random: _rnd,
+      );
+      final prev = await sha512(addCarol);
+      final ownerDeletes = await buildChainEntry(
+        app: _app,
+        poolId: _pool,
+        seq: 3,
+        prev: prev,
+        kind: ChainKind.delete,
+        actor: _owner,
+        payload: ChainPayload.delete(),
+        signer: w.owner,
+        random: _rnd,
+      );
+      final ownerRemovesBob = await buildChainEntry(
+        app: _app,
+        poolId: _pool,
+        seq: 3,
+        prev: prev,
+        kind: ChainKind.remove,
+        actor: _owner,
+        payload: ChainPayload.remove(deviceId: _bob),
+        signer: w.owner,
+        random: _rnd,
+      );
+      final ownerSeg1 = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 1,
+        prev: await sha512(w.ownerSeg0),
+        entries: [
+          _chainEntry(addCarol),
+          _chainEntry(ownerDeletes),
+          _chainEntry(ownerRemovesBob),
+        ],
+      );
+      final segments = [w.ownerSeg0, ownerSeg1, w.bobSeg0];
+      final withoutVotes = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: segments,
+        archive: MemoryFeedArchive(),
+      );
+      // The order settles the fork on one entry. Stored acks of a majority
+      // name the other, so the same segments read with them settle the other
+      // way, and only one of the two reads holds the delete.
+      final orderWinner = withoutVotes.chain.forks.single.winner!;
+      final voted =
+          b64u(await sha512(orderWinner)) == b64u(await sha512(ownerDeletes))
+          ? ownerRemovesBob
+          : ownerDeletes;
+      final votedHash = await sha512(voted);
+      final withVotes = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: segments,
+        archive: MemoryFeedArchive(),
+        acks: {
+          _owner: (feedSeq: 0, head: ChainHead(3, votedHash)),
+          _carol: (feedSeq: 0, head: ChainHead(3, votedHash)),
+        },
+      );
+      expect(withVotes.chain.head!.hash, isNot(withoutVotes.chain.head!.hash));
+      expect(withVotes.chain.deleted, isNot(withoutVotes.chain.deleted));
+    });
+
     test('two segments with one seq from one device refuse the feed', () async {
       final other = await _segment(
         device: _bob,
