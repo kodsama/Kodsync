@@ -885,7 +885,7 @@ extension _FolderPools on Kodsync {
       lastFullSync: synced == null
           ? null
           : DateTime.fromMillisecondsSinceEpoch(synced),
-      writesHeld: _staleRead(view) || p.chain.rotationDue,
+      writesHeld: _writesHeld(view),
       refusals: view.refusals,
       silentMembers: view.silentMembers,
     );
@@ -1584,7 +1584,7 @@ extension _FolderPools on Kodsync {
     // lands, a record sealed now would sit under a key a removed device may
     // still hold. A refused read holds writes the same way. Local edits wait in
     // the adapter.
-    final holding = stale || p.chain.rotationDue;
+    final holding = _writesHeld(view);
     final (:pushed, :conflicts, :pulled, :oversized) =
         await _exchangeFolderRecords(adapter, view, merged.records, holding);
     if (!stale) {
@@ -1677,6 +1677,17 @@ extension _FolderPools on Kodsync {
       pulled: pulled,
       oversized: oversized,
     );
+  }
+
+  /// Whether writes wait: a refused read, a due rotation, or keys behind the
+  /// chain's epoch. A record sealed under keys behind the chain would be
+  /// sealed under an epoch a removed device may still hold, and the next
+  /// rotation would not re-seal it.
+  bool _writesHeld(FeedView view) {
+    final p = _requirePool;
+    return _staleRead(view) ||
+        p.chain.rotationDue ||
+        p.keys.currentEpoch != p.chain.currentEpoch;
   }
 
   /// Whether [view] is a read this device refused to adopt: its chain is not
