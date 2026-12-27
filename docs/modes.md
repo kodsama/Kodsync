@@ -559,8 +559,10 @@ Each connection runs mutual TLS 1.3 through OpenSSL 3.5 or later. The profile is
   custom handshake and no pool key in the transport. The frames are in
   [protocol.md](protocol.md#peer-sessions).
 
-Segment exchange is a request for the seqs a peer has not archived. The receiver verifies every
-segment with the same rules as the folder. A peer's data is never trusted on its word.
+Segment exchange is a request for the seqs a peer has not archived. The receiver checks each segment
+as it arrives: one that does not parse, or that no device the local chain admits signed, is dropped
+and not held, and its bytes still count against the sync's 512 MiB. The read then verifies every
+segment it kept with the same rules as the folder. A peer's data is never trusted on its word.
 
 Limits to state plainly: data moves only while two devices are online together. Phones sleep in the
 background. Some networks block every direct path. A pool that needs its data everywhere should

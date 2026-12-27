@@ -390,6 +390,41 @@ void main() {
       expect(rb, isA<PeerException>());
       expect((rb as PeerException).message, 'answer repeats an epoch wrap');
     });
+
+    test('a segment that is no member\'s signed bytes is dropped on arrival, '
+        'and the sync still reads the rest', () async {
+      final p = await _pair();
+      final junk = Uint8List.fromList(List.filled(1024 * 1024, 7));
+      final (_, rb) = await _rawAnswer(p, (sa) async {
+        await sa.send(Uint8List.fromList([0x01, ...junk]));
+        await sa.send(Uint8List.fromList([0x02, 0, 0, 0, 1]));
+        await sa.send(Uint8List.fromList([0x04, 0, 0, 0, 0]));
+      });
+      expect(rb, isA<PeerSyncReport>());
+      expect((rb as PeerSyncReport).received, 0);
+      expect(rb.applied, 0);
+      expect(rb.refusals, isNotEmpty);
+    });
+
+    test('a real segment with a broken signature is dropped on arrival, '
+        'not held for the read', () async {
+      final p = await _pair();
+      p.adA.put('notes', 'n1', 'signed', modifiedMs: 1);
+      await p.a.sync(p.adA);
+      final feed = archiveKey(p.a.pool!.poolId, p.a.device.id);
+      final seq = (await p.archiveA.highestSeq(feed))!;
+      final raw = Uint8List.fromList((await p.archiveA.segment(feed, seq))!);
+      raw[raw.length - 1] ^= 0xff;
+      final (_, rb) = await _rawAnswer(p, (sa) async {
+        await sa.send(Uint8List.fromList([0x01, ...raw]));
+        await sa.send(Uint8List.fromList([0x02, 0, 0, 0, 1]));
+        await sa.send(Uint8List.fromList([0x04, 0, 0, 0, 0]));
+      });
+      expect(rb, isA<PeerSyncReport>());
+      expect((rb as PeerSyncReport).received, 0);
+      expect(rb.refusals.single.kind, FolderRefusalKind.badSignature);
+      expect(p.adB.text('notes', 'n1'), isNull);
+    });
   });
 
   group('a dialed peer', () {
@@ -605,11 +640,28 @@ void main() {
   });
 }
 
-/// A seen vector over its device cap, sent by A, then read by B. Returns each
-/// side's outcome: A's session, and B's error.
 /// A member that answers with the epoch wraps [wraps] names, as (epoch, size)
 /// pairs, after the seen vector and the segment and wrap ends of B.
-Future<(Object, Object)> _rawWraps(_Pair p, List<(int, int)> wraps) async {
+Future<(Object, Object)> _rawWraps(_Pair p, List<(int, int)> wraps) =>
+    _rawAnswer(p, (sa) async {
+      await sa.send(Uint8List.fromList([0x02, 0, 0, 0, 0]));
+      for (final (epoch, size) in wraps) {
+        await sa.send(
+          Uint8List.fromList([
+            0x03,
+            ...(ByteData(4)..setUint32(0, epoch)).buffer.asUint8List(),
+            ...List.filled(size, 7),
+          ]),
+        );
+      }
+    });
+
+/// A member that sends its answer through [answer]: the frames after B's seen
+/// vector. B reads them as a sync would. Returns A's session and B's outcome.
+Future<(Object, Object)> _rawAnswer(
+  _Pair p,
+  Future<void> Function(PeerSession sa) answer,
+) async {
   final listener = await listenPeer('127.0.0.1', 0);
   try {
     final accepted = listener.connections.first;
@@ -630,16 +682,7 @@ Future<(Object, Object)> _rawWraps(_Pair p, List<(int, int)> wraps) async {
       final frame = await sa.receive();
       if (frame.isNotEmpty && frame[0] == 0x04) break;
     }
-    await sa.send(Uint8List.fromList([0x02, 0, 0, 0, 0]));
-    for (final (epoch, size) in wraps) {
-      await sa.send(
-        Uint8List.fromList([
-          0x03,
-          ...(ByteData(4)..setUint32(0, epoch)).buffer.asUint8List(),
-          ...List.filled(size, 7),
-        ]),
-      );
-    }
+    await answer(sa);
     final result = await rb;
     await sa.close();
     await sb.close();
@@ -649,6 +692,8 @@ Future<(Object, Object)> _rawWraps(_Pair p, List<(int, int)> wraps) async {
   }
 }
 
+/// A seen vector over its device cap, sent by A, then read by B. Returns each
+/// side's outcome: A's session, and B's error.
 Future<(Object, Object)> _rawVector(_Pair p) async {
   final listener = await listenPeer('127.0.0.1', 0);
   try {

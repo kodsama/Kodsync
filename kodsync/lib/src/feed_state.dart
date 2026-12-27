@@ -2027,6 +2027,22 @@ Future<bool> _signedByMember(
   return false;
 }
 
+/// Whether [s] verifies under a signing key [device] has held, its current one
+/// or one from its rekeys. This is looser than a read, which also checks the
+/// seq each key covers, so a segment this passes may still be refused by the
+/// read. A segment that fails it would be refused by every read.
+Future<bool> segmentSignedByAnyKey(
+  Segment s,
+  ChainMemberRecord device,
+  SignatureCache signatures,
+) async {
+  if (await signatures.verifies(s, device.signPub)) return true;
+  for (final key in device.pastSignPubs) {
+    if (await signatures.verifies(s, key)) return true;
+  }
+  return false;
+}
+
 class _Checked {
   _Checked(this.segment, this.hash);
 

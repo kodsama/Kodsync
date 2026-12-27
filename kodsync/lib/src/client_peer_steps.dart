@@ -121,34 +121,64 @@ extension KodsyncPeerSteps on Kodsync {
   }
 
   /// Receives the peer's segments up to its count, within the folder's caps.
-  /// Returns them with their total bytes.
-  Future<(List<Uint8List>, int)> _receiveSegments(
+  /// Returns the ones this device's chain signs, with their total bytes and the
+  /// refusals of the rest. Each segment is checked as it arrives, so a peer
+  /// cannot make this device hold bytes no member signed. Bytes it drops still
+  /// count against the byte cap, so a peer that sends them uses its budget.
+  Future<(List<Uint8List>, int, List<FolderRefusal>)> _receiveSegments(
+    _Pool p,
     PeerSession session,
     FolderLimits limits,
   ) async {
     final received = <Uint8List>[];
+    final refusals = <FolderRefusal>[];
+    var count = 0;
     var inBytes = 0;
     while (true) {
       final frame = await session.receive();
       if (frame.isEmpty) throw const PeerException('empty answer frame');
       if (frame[0] == _tagEnd) {
         if (frame.length != 5 ||
-            ByteData.sublistView(frame, 1).getUint32(0) != received.length) {
+            ByteData.sublistView(frame, 1).getUint32(0) != count) {
           throw const PeerException('answer count does not match');
         }
-        return (received, inBytes);
+        return (received, inBytes, refusals);
       }
       if (frame[0] != _tagSegment) {
         throw const PeerException('unknown answer frame');
       }
-      if (received.length >= limits.filesPerSync) {
+      if (count >= limits.filesPerSync) {
         throw const PeerException('answer over the file cap');
       }
+      count++;
       inBytes += frame.length - 1;
       if (inBytes > limits.bytesPerSync) {
         throw const PeerException('answer over the byte cap');
       }
-      received.add(Uint8List.sublistView(frame, 1));
+      final raw = Uint8List.sublistView(frame, 1);
+      final Segment seg;
+      try {
+        seg = Segment.parse(raw);
+      } on FormatException {
+        refusals.add(const FolderRefusal(kind: FolderRefusalKind.malformed));
+        continue;
+      }
+      // A device this chain does not admit yet may be admitted by a segment of
+      // this same answer. Its segments are dropped now and asked for again by
+      // the next sync, which reads them under the chain that admits it.
+      final device = p.chain.devices[seg.deviceId];
+      if (device == null) continue;
+      if (!await segmentSignedByAnyKey(seg, device, _signatures)) {
+        refusals.add(
+          FolderRefusal(
+            kind: FolderRefusalKind.badSignature,
+            deviceId: seg.deviceId,
+            seq: seg.seq,
+          ),
+        );
+        continue;
+      }
+      received.add(raw);
     }
   }
 
@@ -211,7 +241,13 @@ extension KodsyncPeerSteps on Kodsync {
     final before = p.chain;
     final t = await _transferFeeds(session, p, folder);
 
-    final view = await _peerFeedView(p, folder, t.local, t.received);
+    final view = await _peerFeedView(
+      p,
+      folder,
+      t.local,
+      t.received,
+      t.refusals,
+    );
     final settled = await _settleFolderView(
       view,
       p.keys.poolId,
@@ -266,6 +302,7 @@ extension KodsyncPeerSteps on Kodsync {
       Map<String, int> local,
       Map<String, int> sent,
       List<Uint8List> received,
+      List<FolderRefusal> refusals,
       int inBytes,
       List<({int epoch, Uint8List blob})> wraps,
     })
@@ -284,19 +321,21 @@ extension KodsyncPeerSteps on Kodsync {
       await _sendWraps(session, p, peer.epoch);
     }();
     final receiving = () async {
-      final (received, inBytes) = await _receiveSegments(
+      final (received, inBytes, refusals) = await _receiveSegments(
+        p,
         session,
         folder.limits,
       );
       final wraps = await _receiveWraps(session, folder.limits, inBytes);
-      return (received, inBytes, wraps);
+      return (received, refusals, inBytes, wraps);
     }();
     await Future.wait<Object?>([sending, receiving]);
-    final (received, inBytes, wraps) = await receiving;
+    final (received, refusals, inBytes, wraps) = await receiving;
     return (
       local: local,
       sent: sent,
       received: received,
+      refusals: refusals,
       inBytes: inBytes,
       wraps: wraps,
     );
@@ -319,6 +358,7 @@ extension KodsyncPeerSteps on Kodsync {
     FolderMode folder,
     Map<String, int> local,
     List<Uint8List> received,
+    List<FolderRefusal> refusals,
   ) async {
     final segments = <Uint8List>[...received];
     for (final device in local.keys) {
@@ -334,7 +374,7 @@ extension KodsyncPeerSteps on Kodsync {
       poolId: p.keys.poolId,
       segments: segments,
       archive: folder.archive,
-      listingRefusals: const [],
+      listingRefusals: refusals,
       signatures: _signatures,
       knownChain: p.chain.hashes,
       acks: p.chain.acks,
@@ -351,13 +391,7 @@ extension KodsyncPeerSteps on Kodsync {
     List<Uint8List> received,
   ) async {
     for (final raw in received) {
-      // The read above refused a segment that does not parse. It is not kept.
-      final Segment seg;
-      try {
-        seg = Segment.parse(raw);
-      } on FormatException {
-        continue;
-      }
+      final seg = Segment.parse(raw);
       final archived = await folder.archive.segment(seg.deviceId, seg.seq);
       if (archived != null && constantTimeEquals(archived, raw)) {
         await folder.store.writeOnce(segmentPath(seg.deviceId, seg.seq), raw);

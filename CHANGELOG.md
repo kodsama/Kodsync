@@ -189,6 +189,10 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 - A folder entry whose name is not one entry on every OS, or a feed a folder refuses to list (a
   link), no longer stops a recovery's wait or a route add. The sync already refused them.
+- A peer exchange checks each received segment on arrival. A segment that does not parse, or that no
+  device the local chain admits signed, is dropped and not held, so a member cannot make a device
+  buffer up to 512 MiB of unsigned bytes. Such bytes still count against the sync's byte cap.
+  `PeerSyncReport.received` counts only the segments kept.
 - `completeRecovery` on a recovery a member still contests throws `KodsyncException` with code
   `recovery_waiting`, not an uncoded `IntegrityException`; a retry after the member countersigns
   completes. A chain that does not admit the device for another reason throws `IntegrityException`

@@ -148,7 +148,8 @@ side acts on it.
   non-loopback address unless the operator opts in to a public bind. The compose file binds it to
   the sync service's `front` address, so only the proxy reaches it, not the Postgres container.
 - **Peer to peer**: mutual TLS with pinned ML-DSA-87 keys. A listener admits only an active
-  member's key, or the chain's kit key for a recovery session.
+  member's key, or the chain's kit key for a recovery session. A peer's segments are checked on
+  arrival: one no device the local chain admits signed is dropped and never buffered for the read.
 - **Repository to release**: the release workflow. Build jobs hold no secret or write token, the
   provenance is signed in a job that runs no build code, and the signing key is read in one step
   of a job that needs a reviewer's approval (see [SECURITY.md](../SECURITY.md), "Release signing").
