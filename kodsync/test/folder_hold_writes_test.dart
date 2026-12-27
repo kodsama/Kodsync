@@ -1,7 +1,6 @@
 import 'dart:typed_data';
 
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
-import 'package:kodsync/testing.dart' show MemoryAdapter;
 import 'package:test/test.dart';
 
 import 'support/folder_group.dart';
