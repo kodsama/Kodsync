@@ -657,8 +657,9 @@ extension _FolderPools on Kodsync {
   /// A segment the archive holds was verified when it was stored, and segments
   /// are written once, so it is taken from the archive and not read from the
   /// folder. Only the segments the archive lacks are read, from every copy.
-  /// [full] reads every folder copy of every segment, and reports a copy that
-  /// differs from the archive as changed.
+  /// [full] reads every folder copy of every segment. A copy that differs from
+  /// the archive is reported as changed, and goes to the engine with the
+  /// archived copy.
   Future<_FolderListing> _listFolderSegments(
     FolderMode folder, {
     bool full = false,
@@ -739,13 +740,19 @@ extension _FolderPools on Kodsync {
             );
           }
           // A segment is written once, so a folder copy that differs from the
-          // archive was overwritten or torn. The archived copy was verified when
-          // it was stored, so it stands in for the folder's; the feed goes on.
+          // archive was overwritten, torn, or signed twice. The archived copy
+          // stays first. The engine drops a differing copy that does not verify
+          // and refuses the feed when one does: a second signed copy is
+          // equivocation, and every device must see it, not only the ones that
+          // lack the archive.
           if (archived != null) {
-            if (copies.any((raw) => !constantTimeEquals(archived, raw))) {
-              feedChanged.add(seq!);
-            }
+            final differing = [
+              for (final raw in copies)
+                if (!constantTimeEquals(archived, raw)) raw,
+            ];
+            if (differing.isNotEmpty) feedChanged.add(seq!);
             feed.add(archived);
+            feed.addAll(differing);
           } else {
             feed.addAll(copies);
           }
