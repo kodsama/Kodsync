@@ -342,6 +342,13 @@ pub(crate) async fn apply_entry(
     {
         return Ok(Outcome::Ignored);
     }
+    if let Payload::Rekey {
+        sign_pub, box_pub, ..
+    } = &payload
+        && !keys_free_for(conn, &pool.id, &entry.actor, &[sign_pub, box_pub]).await?
+    {
+        return Ok(Outcome::Ignored);
+    }
     if matches!(payload, Payload::Kit { .. }) && seq <= kit_seq {
         return Ok(Outcome::Ignored);
     }
@@ -460,7 +467,7 @@ pub(crate) async fn apply_entry(
         Payload::Rekey {
             sign_pub, box_pub, ..
         } => {
-            remember_keys(conn, &pool.id, &sign_pub, &box_pub).await?;
+            remember_keys(conn, &pool.id, &entry.actor, &sign_pub, &box_pub).await?;
             sqlx::query(
                 "UPDATE devices SET sign_pub = $1, box_pub = $2 WHERE pool_id = $3 AND id = $4",
             )
@@ -490,7 +497,7 @@ pub(crate) async fn apply_entry(
             {
                 return Ok(Outcome::Ignored);
             }
-            remember_keys(conn, &pool.id, &sign_pub, &box_pub).await?;
+            remember_keys(conn, &pool.id, KIT_DEVICE, &sign_pub, &box_pub).await?;
             sqlx::query(
                 "UPDATE pools SET recovery_sign_pub = $1, recovery_box_pub = $2, kit_seq = $3,
                  kit_spent = 0 WHERE id = $4",
@@ -653,7 +660,7 @@ async fn invite(
     .bind(crate::day(now))
     .execute(&mut *conn)
     .await?;
-    remember_keys(conn, &pool.id, sign_pub, box_pub).await?;
+    remember_keys(conn, &pool.id, device_id, sign_pub, box_pub).await?;
     Ok(true)
 }
 
@@ -701,19 +708,45 @@ async fn known_device(
     Ok(known.is_some())
 }
 
+/// Whether none of `keys` is held, or has been held, by a device of the pool
+/// other than `device_id`. A rekey may take a key its own device held before,
+/// but never one a removed or other device held: the device would sign in
+/// under its own id with that key.
+async fn keys_free_for(
+    conn: &mut AnyConnection,
+    pool_id: &str,
+    device_id: &str,
+    keys: &[&[u8]],
+) -> Result<bool, ApiError> {
+    let taken: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM pool_keys WHERE pool_id = $1 AND (public_key = $2 OR public_key = $3)
+         AND (device_id IS NULL OR device_id <> $4) LIMIT 1",
+    )
+    .bind(pool_id)
+    .bind(keys[0])
+    .bind(keys[1])
+    .bind(device_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(taken.is_none())
+}
+
 /// Records the keys a device of the pool holds, so no later device may take them.
 async fn remember_keys(
     conn: &mut AnyConnection,
     pool_id: &str,
+    device_id: &str,
     sign_pub: &[u8],
     box_pub: &[u8],
 ) -> Result<(), ApiError> {
     for key in [sign_pub, box_pub] {
         sqlx::query(
-            "INSERT INTO pool_keys (pool_id, public_key) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            "INSERT INTO pool_keys (pool_id, public_key, device_id) VALUES ($1, $2, $3)
+             ON CONFLICT DO NOTHING",
         )
         .bind(pool_id)
         .bind(key)
+        .bind(device_id)
         .execute(&mut *conn)
         .await?;
     }

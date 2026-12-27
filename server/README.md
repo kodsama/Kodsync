@@ -99,6 +99,9 @@ Upgrade note for migration 0019. Its `pool_keys` backfill holds only the keys de
 when the migration ran. A key a device rekeyed away before that is not recorded, so a new
 device could claim it. Replaying every feed at upgrade to rebuild the set was not worth it.
 
+Upgrade note for migration 0022. Keys recorded before it have no owner, so no rekey may take
+them, including the device's own earlier keys. Current keys get their owner at upgrade.
+
 Upgrade note for migration 0020. It drops the pool's owner column, its owner seq and the table
 of waiting chain entries. The server no longer records an owner: a pool's members keep the
 authority they have, and the owner a pool recorded before is not kept.
@@ -438,7 +441,8 @@ has no owner. An entry that fails this
 changes nothing, and the segment that carries it is still stored. A removal names a
 device the pool still holds; the kit's device is never removed by a chain entry.
 A device id the pool has held, removed ones included, cannot be added or recovered
-again, and neither can a public key a device of the pool has held, past keys included.
+again, and neither can a public key a device of the pool has held, past keys included. A rekey is
+held to the same rule, except that a device may rekey to a key its own device held before.
 
 Deleted pools. A delete entry from an active device sets the pool's deletion day. A file write to
 the pool then answers `410 pool_deleted`. Reads, listings, sign-in and file deletes still work, so

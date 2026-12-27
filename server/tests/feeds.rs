@@ -521,6 +521,76 @@ async fn a_rekey_the_new_key_did_not_sign_changes_nothing() {
     h.token(&pool.id, &bob).await;
 }
 
+/// A rekey may not take the keys of a removed device: the rekeying device would
+/// sign in under its own id with a key another device held.
+#[tokio::test]
+async fn a_rekey_cannot_take_the_keys_of_a_removed_device() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let carol = Dev::new();
+    add_member(&h, &pool, 1, &bob).await;
+    let carol_token = add_member(&h, &pool, 2, &carol).await;
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        3,
+        &[chain(
+            &pool,
+            &pool.owner,
+            103,
+            Kind::Remove,
+            &remove_payload(&bob.id),
+        )],
+    )
+    .await
+    .expect(201);
+    let message = kodsync::chain::rekey_message(
+        &pool.app,
+        &pool.id,
+        1,
+        &[0; 64],
+        &carol.id,
+        &bob.key.public(),
+        &bob.box_pub,
+        0,
+    )
+    .unwrap();
+    let signed = kodsync::cms::sign_p1(&bob.key, &message);
+    let payload = rekey_payload(&bob.key.public(), &bob.box_pub, 0, &signed);
+    h.write_segment(
+        &pool,
+        &carol_token,
+        &carol,
+        0,
+        &[(
+            SEG_CHAIN,
+            entry(
+                &pool.app,
+                &pool.id,
+                1,
+                &[0; 64],
+                Kind::Rekey,
+                &carol.id,
+                &payload,
+                &carol.key,
+            ),
+        )],
+    )
+    .await
+    .expect(201);
+    let as_bob_keys = Dev {
+        key: bob.key,
+        id: carol.id.clone(),
+        box_pub: bob.box_pub.clone(),
+    };
+    h.sign_in(&pool.id, &as_bob_keys)
+        .await
+        .expect_error(401, "signature_invalid");
+    h.sign_in(&pool.id, &carol).await.expect(200);
+}
+
 /// A folder lists the names one level below it, a name once even when a file
 /// and a folder share it, and a folder past the name cap is refused.
 #[tokio::test]

@@ -33,6 +33,7 @@ Postgres.
 | 0019_recovery_budget | 0019_recovery_budget | Kit recovery state |
 | 0020_drop_owner | 0020_drop_owner | Drops the owner, its seq and the waiting entries |
 | 0021_pool_delete | 0021_pool_delete | Pool delete day |
+| 0022_pool_key_owner | 0022_pool_key_owner | Owner of each recorded key |
 
 Compare by name, not by number. Do not renumber a file: sqlx records a checksum
 per version, and a renumbered file fails on every database that already ran it.

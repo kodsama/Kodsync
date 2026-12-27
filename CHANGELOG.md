@@ -22,6 +22,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   minute), so a segment of many entries can answer `429 rate_limited`.
 - Server: a registration carries at most 1024 chain entries after its genesis. More answers
   `400 invalid_request`.
+- Server: a rekey to a public key another device of the pool holds or has held is refused, so a
+  removed device's keys cannot sign in under an active id. A rekey to a key recorded before this
+  version, with no owner, is refused too, the device's own earlier keys included.
 - Server: a write whose chain entries change nothing, and a recovery file that is not an applied
   start or complete, stops at three quarters of the pool limit (`507 quota_exceeded`). Before, a
   verified entry that applied nothing earned the whole limit.

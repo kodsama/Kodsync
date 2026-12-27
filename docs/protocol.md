@@ -438,7 +438,7 @@ entry in a stored segment:
   removes it.
 - `kit` applies from any member, and `add` from any member, unless its device id or one of its keys
   has been held by a device of the pool, removed ones included. A `rekey` changes the actor's own
-  keys only.
+  keys only, and applies only when neither new key has been held by another device of the pool.
 - `delete` ends the pool when its actor is an active device and not the kit. See "A deleted pool".
 - `rotate` and `upgrade` change nothing on the server.
 
