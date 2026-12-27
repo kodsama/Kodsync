@@ -66,7 +66,8 @@ Write checks the server runs:
 - A recovery start or complete must be signed by the kit. The server applies it only after the
   signature checks.
 - A chain entry in a stored segment changes the server's rows only when its actor is a device that
-  is not removed (the kit, for recover-start and recover-complete alone). Any active member's `add`,
+  is not removed (the kit, for recover-start and recover-complete alone; the kit's device id is no
+  actor, so a kit-signed entry under it applies nothing). Any active member's `add`,
   `remove` of a device, `kit` and `rekey` apply, and the server's rows follow them; a `rekey` applies
   only when its new key signed it, and changes the actor's own keys. A `delete` applies when its
   actor is an active device, and it ends the pool. `rotate` and `upgrade` change no server row: the
@@ -74,6 +75,14 @@ Write checks the server runs:
   segment is still stored: devices judge the chain. An add or a recovery start for a
   device id the pool has held, removed ones included, or for a public key a device of the pool has
   held, is refused. A recovery complete admits the device it names and changes nothing else.
+- Within a segment, the entries after an applied `delete` apply nothing. A chain entry whose seq is
+  past 2^63 - 1 is not an entry. Each chain entry of a segment costs its writer one write of the
+  device budget, since the server verifies it.
+- An invited device (added, and not yet signed in here) keeps the authority its chain gives it, and
+  its entries apply as an active member's do. Writes need a session, and signing in makes the device
+  active, so such an entry reaches this server relayed by a member. Other routes of the pool may relay
+  entries from devices that have never signed in here, and refusing an invited actor would drop their
+  rekeys and removals on this server. The chain, not the server's rows, decides who is a member.
 - `POST /v1/feed-pools` applies the `entries` it carries by the same rules. The registering device
   must then be a member with the keys it sent, else `403 device_not_member`. It must also sign
   `create-pool` over a fresh challenge with the key the chain holds for it, else `401
@@ -97,7 +106,7 @@ Write checks the server runs:
 - A member's add is refused while a recovery of that device is open, as the devices refuse it.
 - A deleted pool stores nothing new: a file write answers `410 pool_deleted`. Reads, listings,
   sign-in and file deletes still work, so a device reads the tombstone and removes the rest. The
-  sweep purges the pool 90 days after its delete entry.
+  sweep purges the pool 90 days after the server applies its delete entry.
 - Writes are checked again inside the write transaction, so a device removed while its request
   waited for the lock cannot write.
 

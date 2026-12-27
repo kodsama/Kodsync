@@ -7,8 +7,9 @@ inside its own directory.
 Postgres has one file SQLite does not: `0003_rate_windows`. It holds the
 fixed-window counters shared by every process on that database. SQLite keeps
 its counters in memory because one process owns the file. Past it, the numbers
-differ by a shift of two (up to 0007), then one (from 0009), and server secrets
-sits at 0004 on Postgres.
+differ by a shift of two (up to 0007), then one (0009 to 0013). From 0015 they match again:
+SQLite has no 0014, and Postgres's 0014 is the offer answer. Server secrets sits at 0004 on
+Postgres.
 
 | SQLite | Postgres | Change |
 |---|---|---|
@@ -24,7 +25,14 @@ sits at 0004 on Postgres.
 | 0010_drop_kdf | 0011_drop_kdf | Drops the KDF column |
 | 0011_sweep_indexes | 0012_sweep_indexes | Sweep indexes |
 | 0012_rotation_due_by | 0013_rotation_due_by | Rotation due-by |
+| 0013_offer_answer | 0014_offer_answer | Offer answer |
+| 0015_pool_files | 0015_pool_files | Feed pool files |
+| 0016_offer_files | 0016_offer_files | Offer files |
+| 0017_drop_hosted | 0017_drop_hosted | Drops the hosted tables |
+| 0018_chain_seqs | 0018_chain_seqs | Kit chain seq |
+| 0019_recovery_budget | 0019_recovery_budget | Kit recovery state |
 | 0020_drop_owner | 0020_drop_owner | Drops the owner, its seq and the waiting entries |
+| 0021_pool_delete | 0021_pool_delete | Pool delete day |
 
 Compare by name, not by number. Do not renumber a file: sqlx records a checksum
 per version, and a renumbered file fails on every database that already ran it.

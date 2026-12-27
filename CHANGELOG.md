@@ -16,7 +16,11 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
   attests it.
 - Server: a member's `delete` chain entry ends the pool. Later writes answer `410 pool_deleted`;
   reads, listings, sign-in and file deletes still work, so devices read the tombstone. The pool is
-  purged 90 days after its delete. A recovery into a deleted pool is refused at its start.
+  purged 90 days after the server applies its delete. A recovery into a deleted pool is refused at its start.
+- Server: each chain entry of a segment counts as one write against its device's budget (2048 a
+  minute), so a segment of many entries can answer `429 rate_limited`.
+- Server: a registration carries at most 1024 chain entries after its genesis. More answers
+  `400 invalid_request`.
 
 ### Added
 
@@ -46,6 +50,11 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 - Server: a rekey's new signature is verified, device ids compare without case, and a device add
   is refused while a recovery is open.
 - Server: no `unsafe` code; release builds check integer overflow.
+- Server: a kit-signed entry that names the kit's device id applies nothing. Only `recover-start`
+  and `recover-complete` come from the kit.
+- Server: an entry after an applied `delete` in the same segment applies nothing.
+- Server: a chain entry whose seq is past 2^63 - 1 is refused at parse, so it cannot block later kit
+  entries.
 
 ### Changed
 
@@ -61,6 +70,17 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 - New `CODE_OF_CONDUCT.md`, `GOVERNANCE.md` and `docs/roadmap.md`. `CONTRIBUTING.md` says how to
   report a bug and names the coding standards; the README has a Support section.
 - `docs/security.md` lists the trust boundaries and says why TLS 1.2 is off.
+- Server: a registration verifies its entries before the write lock, as a segment does.
+- Server: a kit entry that names an id another pool holds is refused, and its segment is still stored.
+  The segment no longer answers `409 kit_exists`, except in the Postgres race where two pools write
+  one new id at the same instant.
+- Server: the admin pool delete runs in one transaction per pool, as the maintenance purge does.
+- Server: a give-back of a pool or presence slot after a refresh of its count no longer frees a slot
+  the refresh counted.
+- Server: `openapi.yaml` no longer lists `chain_conflict`, `device_exists` or `Error.head`, which the
+  server never sends.
+- Docs: a deleted pool is purged 90 days after the server applies its delete entry. The invited
+  devices' authority is in `docs/security.md`. `server/migrations/README.md` lists 0013 to 0021.
 
 ## 1.5.0 - 2026-12-26
 

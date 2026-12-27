@@ -102,8 +102,9 @@ Upgrade note for migration 0020. It drops the pool's owner column, its owner seq
 of waiting chain entries. The server no longer records an owner: a pool's members keep the
 authority they have, and the owner a pool recorded before is not kept.
 
-Each device may make 2048 file writes a minute, across all its pools. A device past
-it answers `429 rate_limited`. An address may write 40 offer files an hour (one
+Each device may make 2048 file writes a minute, across all its pools. The server verifies each
+chain entry of a segment, so each one counts as a write too. A device past it answers
+`429 rate_limited`. An address may write 40 offer files an hour (one
 pairing writes four) and make 60 relay connects a minute (per /48 for IPv6).
 
 Rate limits are per address, with IPv6 clients counted by their /64. The challenge
@@ -414,7 +415,8 @@ backlog never holds the write lock for long. It removes:
 - expired challenges and sessions, and expired presences;
 - offer files at their expiry (an offer's four files expire together);
 - removed devices after 90 days;
-- deleted pools, with their files, devices and keys, 90 days after their delete entry;
+- deleted pools, with their files, devices and keys, 90 days after the server applies their delete
+  entry;
 - on Postgres, rate counters past the longest window.
 
 ## What the server stores
@@ -439,7 +441,7 @@ again, and neither can a public key a device of the pool has held, past keys inc
 Deleted pools. A delete entry from an active device sets the pool's deletion day. A file write to
 the pool then answers `410 pool_deleted`. Reads, listings, sign-in and file deletes still work, so
 devices read the tombstone and remove the rest. The sweep purges the pool and everything under it
-90 days after that day, and its id stays retired.
+90 days after that day, the day the server applied the delete, and its id stays retired.
 
 Offer files. An `answer`, `reveal` or `welcome` file does not need the owner token.
 Every offer file is sealed and authenticated under keys derived from the QR secret,

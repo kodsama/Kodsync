@@ -14,7 +14,8 @@ info:
     padding (`b64u`). Every response carries `Kodsync-Api: 1`. A JSON body over
     1 MiB answers `413 body_too_large`; a pool file over 8 MiB answers
     `413 file_too_large`. Rate limits answer `429 rate_limited` with
-    `Retry-After` in seconds, and failed admin logins are limited the same way.
+    `Retry-After` in seconds, and failed admin logins are limited the same way. A segment's
+    chain entries each count as one write of the device's budget.
     Caps on challenges, offers and pools, and a server at its concurrency
     limit, answer `503 server_busy` with `Retry-After`.
 
@@ -605,10 +606,11 @@ components:
       description: >
         An error. `code` is stable. Codes: `invalid_request` (400, `field` names
         the input), `token_invalid` (401), `signature_invalid` (401),
-        `challenge_invalid` (401), `chain_invalid` (400), `chain_conflict` (409),
+        `challenge_invalid` (401), `chain_invalid` (400),
         `device_not_found` (404), `device_not_member` (403, a registration whose
         device is not a member after its entries), `device_removed` (410, with
-        `removal`), `pool_deleted` (410, a write to a pool a delete entry ended), `device_exists` (409), `pool_not_found` (404), `pool_exists`
+        `removal`), `pool_deleted` (410, a write to a pool a delete entry ended),
+        `pool_not_found` (404), `pool_exists`
         (409, a taken or retired pool id), `pool_mismatch` (400), `pool_creation_closed`
         (403), `entitlement_required` (403), `not_permitted` (403), `not_found` (404),
         `file_exists` (409), `file_too_large` (413), `body_too_large` (413),
@@ -870,12 +872,6 @@ components:
             message: { type: string }
             field: { type: string, description: "Set on `invalid_request`." }
             removal: { type: string, description: "On `device_removed`: the signed chain entry that removed the device, b64u." }
-            head:
-              type: object
-              description: "On `chain_conflict`, the chain head to sign again from."
-              properties:
-                seq: { type: integer }
-                hash: { type: string, description: "SHA-512 of the head entry, b64u." }
 
     FeedPoolCreate:
       type: object
@@ -890,7 +886,7 @@ components:
         entries:
           type: array
           default: []
-          description: The chain entries after genesis, in seq order. Applied as a segment's entries are.
+          description: The chain entries after genesis, in seq order. Applied as a segment's entries are. At most 1024; past that the registration answers `400 invalid_request`.
           items: { $ref: "#/components/schemas/B64u" }
         challenge: { $ref: "#/components/schemas/B64u", description: "A fresh challenge from POST /v1/challenges, spent by this request." }
         signature: { $ref: "#/components/schemas/Signature", description: "The registering device's create-pool signature over the challenge." }

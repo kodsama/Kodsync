@@ -249,8 +249,10 @@ W       = derive(sign seed, "kit-wrap", L = 64)
   (see Membership chain). Every member therefore holds the current package.
 - Server route: the server indexes the package of the chain's current kit under `kitId`. A
   recovering device calls the public `GET /v1/kits/{kitId}` and gets `{"package": b64u}`. A retired
-  or unknown id answers `404 kit_not_found`. An id that another pool holds is refused when the
-  entry is stored (`409 kit_exists`).
+  or unknown id answers `404 kit_not_found`. An id that another pool holds refuses the kit entry,
+  which then applies nothing; its segment is still stored. A registration that names such an id
+  answers `409 kit_exists`. On Postgres, two pools writing one new id at the same instant can still
+  answer `409 kit_exists` for the segment, which is then not stored.
 - Shared folders: the package is read from the chain's kit entry in a feed.
 - Peers: members post a recovery presence under the recovery topic, and each carries the package
   (see Rendezvous).
@@ -335,7 +337,9 @@ On the wire the entry is `b64u(P1)` with no prefix.
 - The leading `u8` of the body is the protocol version.
 - `seq` is 0 for the genesis entry and counts up by one. The hash of an entry is SHA-512 of its
   bytes as received, never of a re-encoding.
-- `actor` is a device id, or the literal `recovery` for entries signed by the recovery kit.
+- `actor` is a device id, or the literal `recovery` for entries signed by the recovery kit. The kit's
+  own device id is no actor: its device row holds the kit's key, and an entry under that name applies
+  nothing.
 - An entry is about 5 KB for a body with no keys, about 9 KB for one carrying a device's keys (an
   add or a rekey), and about 14 KB for the genesis, with the kit's keys and package. That is the P1
   overhead plus the body. The server refuses one over 20 KiB.
@@ -404,18 +408,25 @@ actor's right to make the change. A server route checks less:
     device's removal proof.
   - `rekey`: replaces the device's stored keys.
   - `kit`: replaces the pool's kit package and recovery keys, unless a `kit` entry with a higher
-    chain seq already applied. A kit id that another pool holds is refused (`409 kit_exists`).
+    chain seq already applied. A kit id that another pool holds refuses the entry, which applies
+    nothing.
     Signed entries stay valid and snapshots carry old ones again, so the seq keeps an old `kit`
     entry from undoing a later one.
 
 The server applies no other chain rule. A genesis entry on `POST /v1/feed-pools` must parse as a
-genesis entry (`400 chain_invalid`).
+genesis entry (`400 chain_invalid`). A registration carries at most 1024 entries after its genesis,
+as a segment does (`400 invalid_request`).
+
+A chain entry's seq is at most 2^63 - 1; a larger one is not an entry. Within one segment, the
+entries after an applied `delete` apply nothing. Each chain entry of a segment counts as one write
+against its writer's budget, since the server verifies it (`429 rate_limited`).
 
 Server authority. The server tracks no owner. Every active member holds the same authority. For an
 entry in a stored segment:
 
 - The actor must be a device the server has not removed. Only `recover-start` and
-  `recover-complete` come from the kit, which signs as `recovery`; the kit signs no other type.
+  `recover-complete` come from the kit, which signs as `recovery`; the kit signs no other type, and
+  its device id is no actor of any type.
 - `remove` applies when the device it names is still in the pool, so any member removes any
   device, itself included. The kit's device is in the pool's rows but is no member, so no entry
   removes it.
@@ -429,10 +440,11 @@ An entry that fails a check changes nothing and is not an error. The segment is 
 the devices judge the chain. The server's rows only decide who may write; they do not decide
 membership.
 
-A deleted pool. A delete entry sets the pool's deletion day. From then on a file write answers
-`410 pool_deleted`, and nothing new is stored. Reads, listings, sign-in and file deletes still work,
-so a device reads the tombstone and removes the rest of the folder. The sweep purges the pool, with
-its files, devices and keys, 90 days after that day (`REMOVED_KEEP_DAYS`). Its id stays retired.
+A deleted pool. A delete entry sets the pool's deletion day, the day the server applies it. From
+then on a file write answers `410 pool_deleted`, and nothing new is stored. Reads, listings, sign-in
+and file deletes still work, so a device reads the tombstone and removes the rest of the folder. The
+sweep purges the pool, with its files, devices and keys, 90 days after that day
+(`REMOVED_KEEP_DAYS`). Its id stays retired.
 
 Who may sign each type. Clients refuse any other signer:
 
@@ -933,7 +945,8 @@ signature = b64u(P1(message)) by the device's key
 - An invited device activates on its first sign-in.
 - A server has no route that deletes a pool on request. A pool is deleted by a `delete` chain entry
   from an active member, then the removal of its files by any member. The operator's admin route
-  deletes a pool's row at once. The server purges a deleted pool 90 days after its delete entry.
+  deletes a pool's row at once. The server purges a deleted pool 90 days after the day it applied the
+  delete entry.
 - A session token is 64 random bytes, `b64u`, valid one hour. The server stores its SHA-512 only.
   A device holds at most 8 live sessions; a sign-in past that ends its oldest. A removed device's
   sessions end when its removal is applied.
@@ -1396,7 +1409,7 @@ their own listener, which the public listener then never serves.
 
 | Data | Why | Kept until |
 | --- | --- | --- |
-| Pool id, app, protocol, created day, last write day, byte count, deletion day | Ordering, limits, versions, the admin view | The admin delete, or 90 days after a delete entry |
+| Pool id, app, protocol, created day, last write day, byte count, deletion day | Ordering, limits, versions, the admin view | The admin delete, or 90 days after the server applies a delete entry |
 | Devices: id, public keys, status, client and library strings, protocol range, join versions, last-seen day, removal day | Sessions, rotation, version gates | Removal, then 90 days as `removed` so the device learns it was removed |
 | Removal entries: the signed remove entry for each removed device | Proof for `device_removed` | Pool deletion |
 | Recovery kit: its public keys, its kit id and its sealed package | Letting a device with the words fetch its kit keys. The server cannot open it. | Replaced by a new kit, or pool deletion |
