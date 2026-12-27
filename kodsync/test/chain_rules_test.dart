@@ -109,6 +109,10 @@ class _NoRecoveryFacts implements ChainFacts {
   Uint8List? memberSignPub(String deviceId) => null;
   @override
   bool holdsKey(Uint8List signPub, Uint8List boxPub) => false;
+
+  @override
+  bool holdsKeyOfOther(String deviceId, Uint8List signPub, Uint8List boxPub) =>
+      false;
 }
 
 void main() {
@@ -641,6 +645,29 @@ void main() {
         log,
         await log.entry(ChainKind.rekey, bob.id, payload, bob.sign),
         'rekey signed by another key',
+      );
+    });
+
+    test('a rekey onto the keys of a removed device', () async {
+      final newSign = SignKey.fromSeed(_bytes(32));
+      final h = await log.head();
+      final payload = await ChainPayload.rekey(
+        app: _app,
+        poolId: _pool,
+        seq: h.nextSeq,
+        prev: h.nextPrev,
+        actor: bob.id,
+        newSigner: newSign,
+        signPub: newSign.publicKey,
+        // Carol was removed in setUp, and she still holds this box key.
+        boxPub: carol.boxPub,
+        fromSeq: 0,
+        random: _rand,
+      );
+      await _expectRefused(
+        log,
+        await log.entry(ChainKind.rekey, bob.id, payload, bob.sign),
+        'rekey onto a removed device\'s keys',
       );
     });
 

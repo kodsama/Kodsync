@@ -54,6 +54,10 @@ abstract interface class ChainFacts {
   /// Whether a device the chain ever admitted holds [signPub] or [boxPub], now
   /// or before one of its rekeys.
   bool holdsKey(Uint8List signPub, Uint8List boxPub);
+
+  /// Whether a device other than [deviceId] holds [signPub] or [boxPub], as
+  /// [holdsKey] reads them.
+  bool holdsKeyOfOther(String deviceId, Uint8List signPub, Uint8List boxPub);
 }
 
 /// One device as a chain reader holds it, for the membership queries of
@@ -98,14 +102,25 @@ mixin ChainMembership implements ChainFacts {
       isActive(deviceId) ? devices[deviceId]!.signPub : null;
 
   @override
-  bool holdsKey(Uint8List signPub, Uint8List boxPub) => devices.values.any(
-    (d) =>
-        [
-          d.signPub,
-          ...d.pastSignPubs,
-        ].any((k) => constantTimeEquals(k, signPub)) ||
-        [d.boxPub, ...d.pastBoxPubs].any((k) => constantTimeEquals(k, boxPub)),
-  );
+  bool holdsKey(Uint8List signPub, Uint8List boxPub) =>
+      devices.values.any((d) => _holds(d, signPub, boxPub));
+
+  @override
+  bool holdsKeyOfOther(String deviceId, Uint8List signPub, Uint8List boxPub) =>
+      devices.entries.any(
+        (e) => e.key != deviceId && _holds(e.value, signPub, boxPub),
+      );
+
+  static bool _holds(
+    ChainMemberRecord d,
+    Uint8List signPub,
+    Uint8List boxPub,
+  ) =>
+      [
+        d.signPub,
+        ...d.pastSignPubs,
+      ].any((k) => constantTimeEquals(k, signPub)) ||
+      [d.boxPub, ...d.pastBoxPubs].any((k) => constantTimeEquals(k, boxPub));
 }
 
 /// The signature verdicts of one read's chain entries. A verdict depends on the
@@ -249,6 +264,11 @@ Future<String?> _refuseRule({
       }
       return null;
     case ChainKind.rekey:
+      // A rekey may not move a device onto keys another device holds, or one
+      // a removed device still holds would open the pool's records.
+      if (facts.holdsKeyOfOther(entry.actor, body.signPub!, body.boxPub!)) {
+        return 'the keys belong to another device the chain admitted';
+      }
       return _refuseRekey(app, poolId, entry, body);
     case ChainKind.recoverStart:
       final id = body.deviceId!;
