@@ -134,6 +134,7 @@ jobs:
   build:
     needs: gate
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -176,6 +177,7 @@ jobs:
     # never in reach of the image build, cargo-cyclonedx or any other third-party build code.
     needs: [gate, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
@@ -217,6 +219,7 @@ jobs:
     # the jobs only; it says nothing about how this job built the archive.
     needs: gate
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     outputs:
@@ -250,6 +253,7 @@ jobs:
     # readable only here, after the reviewer approves, and only for a v* tag.
     environment: release
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       # SHA-256 of .github/release-signing.pub.pem; SECURITY.md, "Release signing", prints it.
       RELEASE_KEY_SHA256: 84dd74bb84c1f386af2aca6c24ef7ee373e3cab43236c053252dbb098bbfc03e

@@ -37,6 +37,7 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 - Compose: the admin listener binds the sync service's `front` address, so the Postgres container on
   `data` cannot reach it.
+- Release: every job has a time limit, so a stalled build cannot hold the signing job open.
 - Release: started by dispatching the workflow on `main` with the tag as input. The workflow file,
   the gate and the signing key come from `main`, so a tag cannot change them.
 - Dependabot waits seven days after a release before it proposes a version update.
