@@ -69,15 +69,22 @@ hooks:
 
 `openssl: false` bundles nothing, for an app that ships its own OpenSSL, a FIPS 140-3 validated build for example, and passes its paths in `SyncConfig`.
 
+What an app must do, by target:
+
+- Android, iOS, macOS, Linux x64 or arm64, and Windows x64 with the default hook: nothing. The bundled library loads.
+- `openssl: false`, or a target outside the list above (32-bit Linux, Android x86, and so on): pass `openSslLibssl` and `openSslLibcrypto` in `SyncConfig`, or set `KODSYNC_OPENSSL_DIR` to an absolute folder that holds the platform's file names. Without either, the first call that needs OpenSSL throws `OpenSslFailure`.
+- A system libssl 4 that the app used to find on the loader path (Linux desktop, macOS with a system copy) is no longer searched for. Pass its paths as above.
+- With the default hook, `KODSYNC_OPENSSL_DIR` no longer replaces the bundled library. To test another build, use the `openssl:` user-define, or the `SyncConfig` paths.
+
 Three optional `SyncConfig` fields say where the library and the trust roots come from. All default to null.
 
 - `openSslLibssl`: path to `libssl` 3.5 or later.
 - `openSslLibcrypto`: path to `libcrypto` 3.5 or later.
 - `trustAnchorsPem`: `List<String>` of PEM certificates that anchor the server's chain instead of OpenSSL's default verify paths, for a private CA. The hostname is still checked. The bundled proxy serves an ML-DSA-87 certificate that no public CA issues, so a server set up as in `server/README.md` needs its CA here.
 
-The order is: the `SyncConfig` paths when set, then the directory in the `KODSYNC_OPENSSL_DIR` environment variable, then the bundled library, then the platform's default names:
+The order is: the `SyncConfig` paths when set, then the OpenSSL the app bundles, then the directory in the `KODSYNC_OPENSSL_DIR` environment variable. A bundled library wins over the variable, so a variable set on a device cannot replace the hash-pinned one. The directory holds the platform's file name:
 
-| Platform | Name searched |
+| Platform | File name in the directory |
 | --- | --- |
 | macOS | `libssl.4.dylib`, `libcrypto.4.dylib` |
 | Linux | `libssl.so.4`, `libcrypto.so.4` |
@@ -85,7 +92,7 @@ The order is: the `SyncConfig` paths when set, then the directory in the `KODSYN
 | Android | `libssl.so`, `libcrypto.so` |
 | iOS | the process itself, no path |
 
-On Windows, a bare DLL name resolves in the working directory, so the library does not search for `libssl-4-x64.dll` by name there. With no bundled library, set `KODSYNC_OPENSSL_DIR` to an absolute folder or the `SyncConfig` paths; without either, loading throws `OpenSslFailure` and says what to set. macOS and Linux still search the system loader paths.
+No platform searches the loader path for a bare name. With no bundled library and no `KODSYNC_OPENSSL_DIR`, set the variable to an absolute folder or the `SyncConfig` paths; without either, loading throws `OpenSslFailure` and says what to set.
 
 On this machine, with Homebrew: `export KODSYNC_OPENSSL_DIR=$(brew --prefix openssl@4)/lib`. `tool/check.sh` and `tool/coverage.sh` set it to that Homebrew path when it is unset.
 

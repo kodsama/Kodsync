@@ -137,33 +137,33 @@ final class OpenSsl {
     }
   }
 
-  /// Opens one library. A null [path] means the library is in the directory
-  /// named by [kOpenSslDirVariable] when that is set, or on the loader's search
-  /// path otherwise.
-  /// An explicit [path] wins, then `KODSYNC_OPENSSL_DIR`, then the OpenSSL the
-  /// build hook bundled, then the platform's default name.
+  /// Opens one library. An explicit [path] wins, then the OpenSSL the build
+  /// hook bundled, then the library in the directory [kOpenSslDirVariable]
+  /// names. The bundled library comes first, so a variable set on a device
+  /// cannot replace the hash-pinned one a shipped app carries. With neither
+  /// bundled nor configured, loading fails rather than searching the loader path.
   static DynamicLibrary _open(String? path, String lib) {
     final name = _defaultName(lib);
     try {
       if (path != null) return DynamicLibrary.open(path);
-      final dir = Platform.environment[kOpenSslDirVariable];
-      if (dir == null || dir.isEmpty) {
-        // Unreachable: the suite always names its OpenSSL in KODSYNC_OPENSSL_DIR;
-        // tool/openssl/probe.sh loads the bundled one on every CI platform
-        // coverage:ignore-start
-        final bundled = bundledOpenSslPaths();
-        if (bundled != null) {
-          return DynamicLibrary.open(lib == 'ssl' ? bundled.$1 : bundled.$2);
-        }
-        // coverage:ignore-end
+      // Unreachable: the suite bundles no OpenSSL and names its own in
+      // KODSYNC_OPENSSL_DIR; tool/openssl/probe.sh loads the bundled one on
+      // every CI platform
+      // coverage:ignore-start
+      final bundled = bundledOpenSslPaths();
+      if (bundled != null) {
+        return DynamicLibrary.open(lib == 'ssl' ? bundled.$1 : bundled.$2);
       }
+      // coverage:ignore-end
       // Unreachable: iOS process loading; the suite runs on macOS and Linux only
       // coverage:ignore-start
       if (Platform.isIOS) {
         return DynamicLibrary.process();
       }
       // coverage:ignore-end
-      return DynamicLibrary.open(openSslLibraryPath(name, dir));
+      return DynamicLibrary.open(
+        openSslLibraryPath(name, Platform.environment[kOpenSslDirVariable]),
+      );
     } on ArgumentError catch (e) {
       throw TlsFailure('cannot load ${path ?? name}: $e');
     }
@@ -1166,23 +1166,20 @@ const int ctrlSetSigalgsList = 98;
 /// loader's search path. Explicit `SyncConfig` paths take precedence over it.
 const String kOpenSslDirVariable = 'KODSYNC_OPENSSL_DIR';
 
-/// The path to open for the library file [name]: inside [dir] when it is set,
-/// the bare name (the loader's search) when not. A relative [dir] would resolve
-/// against the working directory, so it is refused.
+/// The path to open for the library file [name], inside [dir]. A relative [dir]
+/// would resolve against the working directory, so it is refused.
 ///
-/// Windows resolves a bare DLL name in the current directory too, so with no
-/// [dir] there it refuses: a copy planted there would load in place of the
-/// library. The other systems search their loader paths only, which is safe.
-String openSslLibraryPath(String name, String? dir, {String? operatingSystem}) {
+/// With no [dir] this throws on every system. A bare name is left to the loader,
+/// which searches the working directory on Windows and the fallback paths
+/// elsewhere (`DYLD_FALLBACK_LIBRARY_PATH`, `$HOME/lib`, `LD_LIBRARY_PATH`), so a
+/// copy planted in one of them would load in place of the library.
+String openSslLibraryPath(String name, String? dir) {
   if (dir == null || dir.isEmpty) {
-    if ((operatingSystem ?? Platform.operatingSystem) == 'windows') {
-      throw OpenSslFailure(
-        'no OpenSSL library is bundled for this platform, and none is '
-        'configured: set $kOpenSslDirVariable to an absolute folder holding '
-        '$name, or pass openSslLibssl and openSslLibcrypto in SyncConfig',
-      );
-    }
-    return name;
+    throw OpenSslFailure(
+      'no OpenSSL library is bundled for this platform, and none is '
+      'configured: set $kOpenSslDirVariable to an absolute folder holding '
+      '$name, or pass openSslLibssl and openSslLibcrypto in SyncConfig',
+    );
   }
   if (!File(dir).isAbsolute) {
     throw TlsFailure('$kOpenSslDirVariable must be an absolute path: $dir');

@@ -195,7 +195,9 @@ them. Folders and peers set no limit beyond the record and blob sizes.
    ```
 
    OpenSSL comes with it: a build hook bundles a prebuilt OpenSSL 4.1.1 for the target, checked
-   against its pinned SHA-256. The app installs nothing.
+   against its pinned SHA-256. The app installs nothing on Android, iOS, macOS, Linux x64 and arm64,
+   or Windows x64. Any other target, or `openssl: false`, needs `openSslLibssl` and
+   `openSslLibcrypto` in `SyncConfig` (see [integration.md](docs/integration.md#openssl-and-trust-anchors)).
 
 3. **Wire it and sync.** The app supplies a `SyncAdapter` over its own database and a
    `SecretStore` over the platform's secure storage. It also gives the `Kodsync` constructor a

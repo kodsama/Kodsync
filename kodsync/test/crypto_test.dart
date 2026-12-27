@@ -96,14 +96,28 @@ void main() {
       );
     });
 
-    test('a library opens inside the configured directory, else by name', () {
-      expect(
-        openSslLibraryPath('libssl.3.dylib', '/opt/ssl/lib'),
-        '/opt/ssl/lib/libssl.3.dylib',
-      );
-      expect(openSslLibraryPath('libssl.3.dylib', null), 'libssl.3.dylib');
-      expect(openSslLibraryPath('libssl.3.dylib', ''), 'libssl.3.dylib');
-    });
+    test(
+      'a library opens inside the configured directory, never by bare name',
+      () {
+        expect(
+          openSslLibraryPath('libssl.3.dylib', '/opt/ssl/lib'),
+          '/opt/ssl/lib/libssl.3.dylib',
+        );
+        for (final dir in [null, '']) {
+          expect(
+            () => openSslLibraryPath('libssl.3.dylib', dir),
+            throwsA(
+              isA<OpenSslFailure>().having(
+                (e) => e.message,
+                'message',
+                allOf(contains('KODSYNC_OPENSSL_DIR'), contains('SyncConfig')),
+              ),
+            ),
+            reason: 'dir: $dir',
+          );
+        }
+      },
+    );
 
     test('a relative library directory is refused, not read from the cwd', () {
       expect(
@@ -112,47 +126,19 @@ void main() {
       );
     });
 
-    test('Windows with no directory refuses a bare DLL name, which the loader '
-        'would read from the working directory', () {
-      expect(
-        () => openSslLibraryPath(
-          'libssl-4-x64.dll',
-          null,
-          operatingSystem: 'windows',
-        ),
-        throwsA(
-          isA<OpenSslFailure>().having(
-            (e) => e.message,
-            'message',
-            allOf(
-              contains('KODSYNC_OPENSSL_DIR'),
-              contains('libssl-4-x64.dll'),
-              contains('SyncConfig'),
-            ),
-          ),
-        ),
-      );
-      expect(
-        openSslLibraryPath(
-          'libssl-4-x64.dll',
-          '/opt/kodsync',
-          operatingSystem: 'windows',
-        ),
-        '/opt/kodsync/libssl-4-x64.dll',
-      );
-    });
-
-    test('macOS and Linux keep the loader search for a bare library name', () {
-      for (final os in ['macos', 'linux', 'android']) {
+    test('a library name with no directory is refused on every system, since '
+        'each loader searches paths a planted copy could sit in', () {
+      for (final os in ['windows', 'macos', 'linux', 'android']) {
         expect(
-          openSslLibraryPath(
-            defaultLibraryName('crypto', os),
-            null,
-            operatingSystem: os,
-          ),
-          defaultLibraryName('crypto', os),
+          () => openSslLibraryPath(defaultLibraryName('crypto', os), null),
+          throwsA(isA<OpenSslFailure>()),
+          reason: os,
         );
       }
+      expect(
+        openSslLibraryPath('libssl-4-x64.dll', '/opt/kodsync'),
+        '/opt/kodsync/libssl-4-x64.dll',
+      );
     });
   });
 

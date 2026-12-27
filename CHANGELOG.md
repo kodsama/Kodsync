@@ -37,6 +37,10 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - Server: a write whose chain entries change nothing, and a recovery file that is not an applied
   start or complete, stops at three quarters of the pool limit (`507 quota_exceeded`). Before, a
   verified entry that applied nothing earned the whole limit.
+- OpenSSL: the bundled library now wins over `KODSYNC_OPENSSL_DIR`. With no bundled library (`openssl: false`
+  or a target the hook does not bundle), set `openSslLibssl` and `openSslLibcrypto` or `KODSYNC_OPENSSL_DIR`;
+  otherwise loading throws `OpenSslFailure`. No platform searches the loader path for libssl 4 any more, so a
+  system copy (Linux desktop, macOS) is no longer found by itself.
 - `Kodsync.close()` ends the HTTPS requests in flight, which fail. A request made after the close
   of an instance that made its HTTP client throws `http.ClientException`.
 
@@ -78,6 +82,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   Forgetting the device stops the peer server too. `PeerServer.close` waits up to 10 s for the
   connections it serves.
 - The offer listener holds a capped number of handshakes per source address.
+- The OpenSSL the app bundles wins over `KODSYNC_OPENSSL_DIR`. Without a bundled library or that
+  variable, loading fails with `OpenSslFailure`; no system loader path is searched for a bare name.
 - Archived segment files are readable by their owner only.
 - A local folder store checks for links again right before each write and removal. A removal of a
   folder does not enter a link inside it, and an owner-only mode is never set through a link. The

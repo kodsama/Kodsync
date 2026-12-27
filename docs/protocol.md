@@ -1050,12 +1050,12 @@ the server, the relay's WebSocket, WebDAV and peer sessions. The profile is fixe
 The library refuses to start a session when libssl or libcrypto is older than 3.5.0, or when a
 fresh libssl context does not accept `MLKEM1024` and `mldsa87`. It loads
 them from `SyncConfig.openSslLibssl` and `openSslLibcrypto` when set. Without them, the directory
-named by `KODSYNC_OPENSSL_DIR` is searched, and a relative value there is refused. Without that
-variable, the OpenSSL the build hook bundles is used when the app bundles one (4.1.1, one combined
-file), and otherwise the platform's default names are used (`libssl.4.dylib` on macOS, `libssl.so.4` on
-Linux, `libssl-4-x64.dll` on Windows, `libssl.so` on Android, the process itself on iOS). On Windows a
-bare DLL name is resolved in the working directory, so with no bundled library and no directory the
-library refuses to load (`OpenSslFailure`) and names what to set, rather than open a DLL from there.
+named by `KODSYNC_OPENSSL_DIR` is searched, and a relative value there is refused. Without
+`SyncConfig` paths, the OpenSSL the build hook bundles is used when the app bundles one (4.1.1, one
+combined file), and it wins over the variable. Otherwise the directory named by the variable is searched
+for the platform's file name, and the process itself is used on iOS. With neither a bundled library nor
+the variable, the library refuses to load (`OpenSslFailure`) and names what to set. No system searches
+the loader path for a bare name, since a copy planted on one of those paths would load in its place.
 A process loads one pair of libraries: a second, different pair is refused.
 
 - Server connections verify the server's X.509 chain against `SyncConfig.trustAnchorsPem`, and
