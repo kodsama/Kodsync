@@ -17,8 +17,6 @@ import 'package:kodsync/src/pool_keys.dart';
 import 'package:kodsync/src/pool_store.dart';
 import 'package:kodsync/src/wrap.dart';
 
-import 'support/kit_keys.dart';
-
 import 'package:test/test.dart';
 
 import 'support/memory_feed_archive.dart';
@@ -39,6 +37,10 @@ SignKey _sign(int b) =>
 KemKey _box(int b) => KemKey.fromSeed(Uint8List.fromList(List.filled(64, b)));
 
 Uint8List _kitRoot = Uint8List.fromList(List.filled(64, 7));
+
+/// The keys of the test kit: its signing and box keys, and the wrap key the
+/// words' root derives.
+typedef _TestKit = ({SignKey sign, KemKey box, Uint8List wrapKey});
 
 /// A folder in memory: write once, as the folder contract says.
 class _MemoryFolder implements FolderStore {
@@ -125,7 +127,7 @@ class _Pool {
   late KemKey ownerBox;
   late KemKey bobBox;
   late KemKey carolBox;
-  late KitKeys kit;
+  late _TestKit kit;
   final chain = _Chain();
   final folder = _MemoryFolder();
   final Uint8List key1 = Uint8List.fromList(List.filled(64, 3));
@@ -137,12 +139,10 @@ class _Pool {
     ownerBox = _box(11);
     bobBox = _box(12);
     carolBox = _box(13);
-    kit = await kitKeys(
-      root: _kitRoot,
-      app: _app,
-      poolId: _pool,
-      signSeed: Uint8List.fromList(List.filled(32, 41)),
-      kemSeed: Uint8List.fromList(List.filled(64, 42)),
+    kit = (
+      sign: SignKey.fromSeed(Uint8List.fromList(List.filled(32, 41))),
+      box: KemKey.fromSeed(Uint8List.fromList(List.filled(64, 42))),
+      wrapKey: await derive(_kitRoot, 'recovery-wrap', [_app, _pool]),
     );
     kitSign = kit.sign;
     await chain.add(
@@ -180,14 +180,26 @@ class _Pool {
         boxPub: carolBox.publicKey,
       ),
     );
-    final genesis = await kitGenesisWrap(
+    final genesisAuth = await recoveryEpochAuth(
+      kitKey: _kitRoot,
       app: _app,
       poolId: _pool,
-      kit: kit,
       firstKey: key1,
+    );
+    folder.files[wrapPath(1, null, kRecoveryRecipient)] = await wrapEpochKey(
+      app: _app,
+      poolId: _pool,
+      recipient: kRecoveryRecipient,
+      recipientPub: kit.box.publicKey,
+      chain: kit.wrapKey,
+      epochKey: EpochKey(
+        epoch: 1,
+        key: key1,
+        auth: genesisAuth,
+        naming: await poolNaming(_app, _pool, key1),
+      ),
       random: _rnd,
     );
-    folder.files[genesis.path] = genesis.bytes;
   }
 
   /// Removes bob, so carol stays and a rotation is due.

@@ -12,29 +12,9 @@ import 'pool_keys.dart';
 import 'pool_store.dart' show copiesOf;
 import 'wrap.dart';
 
-/// Epoch wraps, and the kit's keys. They are files beside the feeds, written
-/// once.
+/// Epoch wraps. They are files beside the feeds, written once.
 /// A rotate entry in the chain names each epoch and commits to `SHA-512(auth)`,
 /// so a wrap that the chain does not vouch for is refused.
-
-/// The recovery kit's keys. The signing and box keys are random seeds, stored in
-/// the kit package; only [root] comes from the words.
-class KitKeys {
-  KitKeys({
-    required this.root,
-    required this.sign,
-    required this.box,
-    required this.wrapKey,
-  });
-
-  /// The words' entropy. It proves the first epoch key and is never stored.
-  final Uint8List root;
-  final SignKey sign;
-  final KemKey box;
-
-  /// `W`: the symmetric secret every kit wrap is sealed under.
-  final Uint8List wrapKey;
-}
 
 /// The folder path of one wrap. Epoch 1 has no rotate entry, so its wrap sits
 /// under `genesis`; later epochs sit under the tag their rotate entry commits to.
@@ -64,40 +44,6 @@ Future<String> currentKitRecipient(
   final tagged = await kitRecipientFor(kitSignPub);
   final found = await store.read(wrapPath(1, null, tagged));
   return found == null ? kRecoveryRecipient : tagged;
-}
-
-/// The kit's wrap of epoch 1. Its auth proves the kit vouches for the first
-/// key, so the server cannot seal a pool of its own to the kit.
-Future<({String path, Uint8List bytes})> kitGenesisWrap({
-  required String app,
-  required String poolId,
-  required KitKeys kit,
-  required Uint8List firstKey,
-  required Random random,
-}) async {
-  final auth = await recoveryEpochAuth(
-    kitKey: kit.root,
-    app: app,
-    poolId: poolId,
-    firstKey: firstKey,
-  );
-  return (
-    path: wrapPath(1, null, kRecoveryRecipient),
-    bytes: await wrapEpochKey(
-      app: app,
-      poolId: poolId,
-      recipient: kRecoveryRecipient,
-      recipientPub: kit.box.publicKey,
-      chain: kit.wrapKey,
-      epochKey: EpochKey(
-        epoch: 1,
-        key: firstKey,
-        auth: auth,
-        naming: await poolNaming(app, poolId, firstKey),
-      ),
-      random: random,
-    ),
-  );
 }
 
 /// One rotation ready to publish. Write every wrap first, then the segment
