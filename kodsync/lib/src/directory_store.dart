@@ -34,25 +34,8 @@ class DirectoryStore implements FolderStore {
   final int maxEntries;
   static const _random = OpenSslRandom();
 
-  /// The absolute path of [path], refusing a link at any component. The final
-  /// component may be a link only when [allowFinalLink] is set, so that delete
-  /// can remove the link itself. The joined path needs no containment check:
-  /// [checkFolderPath] makes each segment one name, never `.`, `..` or a
-  /// separator, so the join stays under the root, and no link at any component
-  /// means the joined path is the resolved one.
-  Future<String> _locate(String path, {bool allowFinalLink = false}) async {
-    checkFolderPath(path);
-    final parts = path.split('/');
-    var current = _root.path;
-    for (var i = 0; i < parts.length; i++) {
-      current = '$current/${parts[i]}';
-      if (i == parts.length - 1 && allowFinalLink) break;
-      if (await _typeOf(current) == FileSystemEntityType.link) {
-        throw KodsyncException('a link in the folder is refused: $path');
-      }
-    }
-    return current;
-  }
+  Future<String> _locate(String path, {bool allowFinalLink = false}) =>
+      locateInFolder(_root.path, path, allowFinalLink: allowFinalLink);
 
   static Future<FileSystemEntityType> _typeOf(String path) =>
       FileSystemEntity.type(path, followLinks: false);
@@ -170,6 +153,31 @@ class DirectoryStore implements FolderStore {
     if (await _typeOf(p) != FileSystemEntityType.file) return null;
     return (await File(p).lastModified()).millisecondsSinceEpoch;
   }
+}
+
+/// The absolute path of [path] under the folder at [root], refusing a link at
+/// any component. The final component may be a link only when [allowFinalLink]
+/// is set, so that delete can remove the link itself. The joined path needs no
+/// containment check: [checkFolderPath] makes each segment one name, never `.`,
+/// `..` or a separator, so the join stays under the root, and no link at any
+/// component means the joined path is the resolved one.
+Future<String> locateInFolder(
+  String root,
+  String path, {
+  bool allowFinalLink = false,
+}) async {
+  checkFolderPath(path);
+  final parts = path.split('/');
+  var current = root;
+  for (var i = 0; i < parts.length; i++) {
+    current = '$current/${parts[i]}';
+    if (i == parts.length - 1 && allowFinalLink) break;
+    final type = await FileSystemEntity.type(current, followLinks: false);
+    if (type == FileSystemEntityType.link) {
+      throw KodsyncException('a link in the folder is refused: $path');
+    }
+  }
+  return current;
 }
 
 /// Owner-only access where the platform has file modes, so another local user

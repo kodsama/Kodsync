@@ -114,4 +114,72 @@ Future<void> main() async {
     }
     expect(root.listSync(recursive: true).whereType<File>(), isEmpty);
   });
+
+  group('a link in the archive', () {
+    const id = 'BOBAAAAAAAAAAAAAAAAAAA';
+    late Directory outside;
+    late File victim;
+
+    setUp(() {
+      outside = Directory('${root.path}/outside')..createSync();
+      victim = File('${outside.path}/secret')..writeAsStringSync('keep');
+    });
+
+    test(
+      'a device directory that is a link is refused, never entered',
+      () async {
+        final archive = DirectoryFeedArchive('${root.path}/archive');
+        Directory('${root.path}/archive').createSync();
+        Link('${root.path}/archive/$id').createSync(outside.path);
+        await expectLater(
+          archive.store(id, 0, _bytes('evil')),
+          throwsA(isA<KodsyncException>()),
+        );
+        await expectLater(
+          archive.highestSeq(id),
+          throwsA(isA<KodsyncException>()),
+        );
+        expect(outside.listSync().map((e) => e.path), [victim.path]);
+      },
+    );
+
+    test(
+      'a segment that is a link is neither read nor written through',
+      () async {
+        final archive = DirectoryFeedArchive('${root.path}/archive');
+        await archive.store(id, 1, _bytes('one'));
+        Link('${root.path}/archive/$id/0.seg').createSync(victim.path);
+        await expectLater(
+          archive.segment(id, 0),
+          throwsA(isA<KodsyncException>()),
+        );
+        await expectLater(
+          archive.store(id, 0, _bytes('evil')),
+          throwsA(isA<KodsyncException>()),
+        );
+        expect(victim.readAsStringSync(), 'keep');
+      },
+    );
+
+    test(
+      'a link named like a segment is no segment the archive holds',
+      () async {
+        final archive = DirectoryFeedArchive('${root.path}/archive');
+        await archive.store(id, 0, _bytes('zero'));
+        Link('${root.path}/archive/$id/5.seg').createSync(victim.path);
+        expect(await archive.highestSeq(id), 0);
+      },
+    );
+
+    test('a lock that is a link is not opened', () async {
+      final archive = DirectoryFeedArchive('${root.path}/archive');
+      Directory('${root.path}/archive/$id').createSync(recursive: true);
+      Link('${root.path}/archive/$id/.lock').createSync(victim.path);
+      await expectLater(
+        archive.store(id, 0, _bytes('evil')),
+        throwsA(isA<KodsyncException>()),
+      );
+      expect(victim.readAsStringSync(), 'keep');
+    });
+  });
 }

@@ -82,6 +82,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - Release: the signing step takes the key out of its environment before it runs any program, so
   only the signing call receives it.
 - A folder path with a control character in a segment is refused.
+- `DirectoryFeedArchive` refuses a link on the path of a device's directory, segment or lock, as
+  `DirectoryStore` does, and never counts a link as a segment. A planted link could otherwise
+  redirect the archive's reads and writes outside its root.
 - A folder segment that Win32 would trim or open as a device (a trailing dot or space, a `:`, a
   reserved name such as `CON` or `COM1`) is refused on every OS. A peer file frame could otherwise
   write outside the folder on Windows.

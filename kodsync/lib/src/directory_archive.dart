@@ -20,10 +20,13 @@ class DirectoryFeedArchive implements FeedArchive {
 
   @override
   Future<int?> highestSeq(String deviceId) async {
-    final dir = _dir(deviceId);
+    final dir = await _dir(deviceId);
     if (!await dir.exists()) return null;
     int? high;
     await for (final e in dir.list(followLinks: false)) {
+      // A link is refused when read, so the archive holds no segment under it
+      // and must not report one.
+      if (e is Link) continue;
       final name = e.uri.pathSegments.where((s) => s.isNotEmpty).last;
       final m = _segName.firstMatch(name);
       if (m == null) continue;
@@ -35,7 +38,7 @@ class DirectoryFeedArchive implements FeedArchive {
 
   @override
   Future<Uint8List?> segment(String deviceId, int seq) async {
-    final f = _file(deviceId, seq);
+    final f = await _file(deviceId, seq);
     if (!await f.exists()) return null;
     return f.readAsBytes();
   }
@@ -47,9 +50,9 @@ class DirectoryFeedArchive implements FeedArchive {
   /// processes of one device racing for one seq cannot overwrite each other.
   @override
   Future<void> store(String deviceId, int seq, Uint8List raw) async {
-    final f = _file(deviceId, seq);
+    final f = await _file(deviceId, seq);
     await f.parent.create(recursive: true);
-    final lock = await File('${f.parent.path}/.lock')
+    final lock = await File(await locateInFolder(_root.path, '$deviceId/.lock'))
         .open(mode: FileMode.append);
     try {
       await lock.lock(FileLock.blockingExclusive);
@@ -68,16 +71,23 @@ class DirectoryFeedArchive implements FeedArchive {
     }
   }
 
-  Directory _dir(String deviceId) {
+  /// The device's directory, refused when a link sits on the way to it, as the
+  /// directory store refuses one in a folder.
+  Future<Directory> _dir(String deviceId) async {
+    _checkDevice(deviceId);
+    return Directory(await locateInFolder(_root.path, deviceId));
+  }
+
+  Future<File> _file(String deviceId, int seq) async {
+    _checkDevice(deviceId);
+    if (seq < 0) throw KodsyncException('not a seq: $seq');
+    return File(await locateInFolder(_root.path, '$deviceId/$seq.seg'));
+  }
+
+  static void _checkDevice(String deviceId) {
     if (!_validDevice(deviceId)) {
       throw KodsyncException('not a device id: $deviceId');
     }
-    return Directory('${_root.path}/$deviceId');
-  }
-
-  File _file(String deviceId, int seq) {
-    if (seq < 0) throw KodsyncException('not a seq: $seq');
-    return File('${_dir(deviceId).path}/$seq.seg');
   }
 
   static bool _validDevice(String id) =>

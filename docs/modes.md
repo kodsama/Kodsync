@@ -446,7 +446,8 @@ clock/<probe>.probe             a probe file the recovery clock writes and remov
   clock and a route add read the same way: a name that is not a device id is no member, a feed the
   store refuses to list keeps a recovery's wait going, and a route add skips that feed. Links inside
   the folder are refused when the store checks a path and again before each write or removal
-  (`DirectoryStore`). A writer that swaps a component for a link in the gap after a check is outside
+  (`DirectoryStore`). The device's own archive on disk (`DirectoryFeedArchive`) takes the same checks
+  and never counts a link as a segment. A writer that swaps a component for a link in the gap after a check is outside
   this check, so the folder's writer is trusted not to race its own store (see Hostile folder in
   `security.md`). Device ids are checked at admission: 22 canonical base64url characters, no
   case-insensitive collision with a known device.
