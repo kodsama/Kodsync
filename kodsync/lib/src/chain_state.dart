@@ -207,17 +207,6 @@ class ChainState with ChainMembership implements ChainFacts {
     return out;
   }
 
-  /// Whether this chain holds [hash] at [seq], as its head or beside it.
-  bool hasEntry(int seq, Uint8List hash) {
-    if (seq < hashes.length && constantTimeEquals(hashes[seq], hash)) {
-      return true;
-    }
-    for (final sibling in siblings[seq] ?? const <Uint8List>[]) {
-      if (constantTimeEquals(sibling, hash)) return true;
-    }
-    return false;
-  }
-
   /// The first seq where [view] lacks the entry this chain holds there, or null
   /// when it holds them all.
   int? divergence(ChainView view) {

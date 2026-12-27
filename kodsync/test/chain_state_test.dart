@@ -1346,6 +1346,13 @@ void main() {
         expect(stored.divergence(view), at.nextSeq);
         expect(kept.hash, isNot(other.hash));
         expect(await stored.admits(view), isTrue);
+        // The commuted add is kept across a restart.
+        final reloaded = ChainState.fromJson(
+          app: _app,
+          poolId: _pool,
+          json: jsonDecode(jsonEncode(stored.toJson())) as Map<String, Object?>,
+        );
+        expect(await reloaded.admits(view), isTrue);
       });
 
       test('an ack that names the commuted add the stored chain holds beside '
