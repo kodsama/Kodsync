@@ -46,6 +46,12 @@ attaches the image archive (`kodsync-server-<tag>.tar.gz`), an SBOM of the Rust 
 (`kodsync-server-<tag>.intoto.jsonl`; releases up to 1.5.0 have no bundle, and their provenance is
 in the repository's attestations only). Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
 
+## Dependencies
+
+Dependabot proposes version updates weekly, and only once a release is seven days old, so a release
+that is yanked or found malicious in that week is not picked up. Security updates are proposed as soon
+as an advisory lands. The schedule and the cryptographic groups are in `.github/dependabot.yml`.
+
 ## Release signing
 
 `SHA512SUMS` lists the SHA-512 of each release file. `SHA512SUMS.sig` is its ML-DSA-87
