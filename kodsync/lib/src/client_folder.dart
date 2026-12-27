@@ -2572,7 +2572,11 @@ extension _FolderPools on Kodsync {
       if (!m.active || addSeq == null) continue;
       // A device that has written any segment is proven: its own member record
       // is one. The add's provider clock is read only for the rest.
-      final proven = view.seen.containsKey(m.id);
+      // A device whose feed this read refused still proved itself: its verified
+      // segments are in the archive.
+      final proven =
+          view.seen.containsKey(m.id) ||
+          await folder.archive.highestSeq(m.id) != null;
       final at = proven ? null : view.chainAt[addSeq];
       final receivedMs = at == null
           ? null

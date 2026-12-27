@@ -30,6 +30,39 @@ _invite(FolderGroup g, ClockFolderStore store, TestClock clock) async {
 }
 
 void main() {
+  group('an invite whose feed the folder no longer holds', () {
+    test('is not lapsed while the archive proves its segments', () async {
+      final clock = TestClock();
+      final store = ClockFolderStore(clock);
+      final g = await folderGroup(2, folder: store, clock: clock.call);
+      final invite = await _invite(g, store, clock);
+      final (welcome, digits) = await admitOffer(
+        g.owner,
+        invite.approval,
+        invite.device,
+        invite.offer,
+      );
+      await invite.device.acceptWelcome(
+        welcome!,
+        digits: digits,
+        adapter: invite.adapter,
+      );
+      final invitee = invite.device.device.id;
+      await g.owner.sync(g.ownerAdapter);
+      // The folder drops the invitee's feed; the owner's archive still holds it.
+      store.files.removeWhere((path, _) => path.startsWith('feeds/$invitee/'));
+
+      clock.ms += kInviteWindow.inMilliseconds + 1000;
+      await g.owner.sync(g.ownerAdapter);
+
+      expect((await g.owner.status()).currentEpoch, 1);
+      expect(
+        (await g.owner.status()).members.map((m) => m.id),
+        contains(invitee),
+      );
+    });
+  });
+
   group('an invite that never completes in a folder pool', () {
     late TestClock clock;
     late ClockFolderStore store;
