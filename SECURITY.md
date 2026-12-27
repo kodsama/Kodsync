@@ -77,13 +77,17 @@ The signature is made in a container of `alpine/openssl`, an OpenSSL 3.5 CLI ima
 `RELEASE_SIGNER_IMAGE` in `release.yml`. The container has no network, a read-only root, no
 capabilities and no new privileges. The key arrives on stdin and sits in the container's tmpfs until
 the run ends. It is in no argument, environment variable or mount, so `docker inspect` does not show
-it. The signer reads no configuration file, runs as the runner's user, sees `SHA512SUMS` read-only and
-can write only the signature. Before signing, the release job checks each file against `SHA512SUMS`.
+it. The signer reads no configuration file, runs as the runner's user and sees `SHA512SUMS`
+read-only. It can write only an empty directory that receives the signature, and its tmpfs. Before signing, the release job checks each file against `SHA512SUMS`.
 The signing step then verifies the new signature with the public key from `main` and checks the files
 against `SHA512SUMS` again.
 
 The signature shows that the key was used on `SHA512SUMS`. It does not show that the files came
-from the tagged code. The gate and CI on the tag are what tie the files to it. The public key is
+from the tagged code. The build job builds the image twice from the tag and stops when the two
+differ, so one tampered build alone cannot change the archive. The tools that run in that job,
+`cargo-cyclonedx` and Docker, could still change both builds, and the provenance names that job as
+the one that built the files. A rebuild from the tag, below, is the check that needs no trust in the
+runner. The public key is
 checked against the fingerprint below. Each release also carries a build provenance attestation
 for the image archive, the SBOM and `SHA512SUMS`, signed in a job of its own that runs no build
 code. It is published as `kodsync-server-<tag>.intoto.jsonl` and in the repository's
@@ -127,12 +131,16 @@ echo "84dd74bb84c1f386af2aca6c24ef7ee373e3cab43236c053252dbb098bbfc03e  release-
 openssl pkeyutl -verify -pubin -inkey release-signing.pub.pem -rawin \
   -in SHA512SUMS -sigfile SHA512SUMS.sig
 sha512sum -c SHA512SUMS
-gh attestation verify kodsync-server-<tag>.tar.gz --repo kodsama/Kodsync
+gh attestation verify kodsync-server-<tag>.tar.gz --repo kodsama/Kodsync \
+  --signer-workflow kodsama/Kodsync/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
 The fingerprint check prints `release-signing.pub.pem: OK`. The signature check prints
 `Signature Verified Successfully`. The third command prints `OK` for each file. The attestation
-check names the workflow run that built the archive. Add
+check names the workflow run that built the archive. The two last flags refuse an attestation made
+by any other workflow, or by a run from any branch but `main`, since a person with write access can
+run an edited workflow from a branch. Releases up to v1.5.0 were made by a tag push: check them with
+`--source-ref refs/tags/<tag>`. Add
 `--bundle kodsync-server-<tag>.intoto.jsonl` to check it against the bundle from the release
 instead of the repository's attestation store. On macOS, use `shasum -a 256 -c -` for the first
 check and `shasum -a 512 -c SHA512SUMS` for the third. The key is only as trusted as the
@@ -168,7 +176,8 @@ The workflow builds each file once, so the attestation shows where a file came f
 show that a rebuild gives the same bytes. To check a file:
 
 ```sh
-gh attestation verify linux-x64-libkodsync_openssl.so --repo kodsama/Kodsync
+gh attestation verify linux-x64-libkodsync_openssl.so --repo kodsama/Kodsync \
+  --signer-workflow kodsama/Kodsync/.github/workflows/openssl.yml --source-ref refs/heads/main
 ```
 
 Any file of that release works, `SHA256SUMS` and `OPENSSL-LICENSE.txt` included.

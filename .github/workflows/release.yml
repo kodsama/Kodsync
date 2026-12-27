@@ -109,7 +109,9 @@ jobs:
           fi
       - name: Run CI on the tag
         # The tag's own run: a push to main cannot cancel it, and a commit behind main's
-        # head gets one too.
+        # head gets one too. The run uses the tag's own ci.yml, so a tag behind main's head
+        # passes the checks it was made under, not later ones. Releasing such a tag is a
+        # choice of the person who dispatches the release.
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -133,7 +135,7 @@ jobs:
   build:
     needs: gate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
@@ -145,14 +147,26 @@ jobs:
         with:
           tool: cargo-cyclonedx@0.5.10
       - name: Build the server image
-        # Dated to the tag's commit, so anyone can rebuild the same image ID from the tag.
+        # Dated to the tag's commit, so anyone can rebuild the same image from the tag. It is
+        # built twice, the second time with no cache, and the release stops when the two differ:
+        # a build that went wrong once cannot reach the signature. The fields are the ones CI
+        # and SECURITY.md compare, not the image ID, which the image store changes with the
+        # attestations it adds.
         env:
           TAG: ${{ needs.gate.outputs.tag }}
         run: |
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           export SOURCE_DATE_EPOCH
           docker build --build-arg SOURCE_DATE_EPOCH --tag "kodsync:${TAG}" server
-          docker image inspect --format '{{.Id}}' "kodsync:${TAG}"
+          docker build --no-cache --build-arg SOURCE_DATE_EPOCH --tag kodsync:rebuilt server
+          fields='{{json .RootFS.Layers}} {{.Created}} {{json .Config}}'
+          first=$(docker image inspect --format "$fields" "kodsync:${TAG}")
+          second=$(docker image inspect --format "$fields" kodsync:rebuilt)
+          if [ "$first" != "$second" ]; then
+            echo "::error title=Build::Two builds of $TAG differ. Nothing was published." >&2
+            exit 1
+          fi
+          echo "$first"
       - name: Write the artifacts
         env:
           TAG: ${{ needs.gate.outputs.tag }}
