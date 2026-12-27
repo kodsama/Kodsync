@@ -1375,6 +1375,12 @@ void main() {
     });
   });
 
+  test('an empty stored chain has the head before genesis', () {
+    final empty = ChainState.empty(app: _app, poolId: _pool);
+    expect(empty.head.seq, -1);
+    expect(empty.head.hash, ChainHead.zeroHash);
+  });
+
   group('rule facts', () {
     test('a stored chain, saved and reloaded, answers the rule facts its '
         'entries set', () async {

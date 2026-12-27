@@ -402,6 +402,14 @@ void main() {
       expect(await SyncBackup.open(sealed, again), body);
     });
 
+    test('disposing a key made from words wipes its key bytes', () async {
+      final key = await BackupKey.generate(random: random);
+      final material = key.material;
+      expect(material.any((b) => b != 0), isTrue);
+      key.dispose();
+      expect(material.every((b) => b == 0), isTrue);
+    });
+
     test('a disposed key cannot seal or open a backup', () async {
       final key = BackupKey.fromBytes(bytes(64, 3));
       final sealed = await SyncBackup.seal(

@@ -83,6 +83,32 @@ void main() {
       );
     });
 
+    test('recovery files over the sync byte cap are refused, not read as no '
+        'recovery open', () async {
+      final folder = MemoryFolderStore();
+      final archive = MemoryFeedArchive();
+      final g = await folderGroup(2, folder: folder, ownerArchive: archive);
+      await g.syncAll();
+      const cap = 1024 * 1024;
+      folder.files['recover/big.start'] = Uint8List(cap + 1);
+      final owner = folderDevice(
+        'owner',
+        1,
+        secrets: g.secrets[0],
+        folder: folder,
+        archive: archive,
+        limits: const FolderLimits(bytesPerSync: cap),
+      );
+      await owner.open();
+
+      final report = await owner.sync(g.ownerAdapter);
+
+      expect(
+        _refusedWithoutDevice(report, FolderRefusalKind.overLimit),
+        isTrue,
+      );
+    });
+
     test('a recovery listing the store cannot read takes the route down, not '
         'read as no recovery open', () async {
       final folder = MemoryFolderStore();
