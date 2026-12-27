@@ -143,6 +143,7 @@ class TestDevice {
     List<String> peerHosts = const [],
     bool loopbackPeers = true,
     Future<PeerListener> Function(String? host, int port)? listen,
+    Future<void> Function()? offerAdmitted,
     LocalDiscovery? localDiscovery,
     Duration requestTimeout = kRequestTimeout,
   }) async {
@@ -178,6 +179,7 @@ class TestDevice {
       // refused; a test that wants them passes loopbackPeers.
       peerHosts: loopbackPeers ? () async => peerHosts : null,
       listen: listen,
+      offerAdmitted: offerAdmitted,
     );
     await sync.open();
     final d = TestDevice._(sync, MemoryAdapter(), store, replica, peerHosts);

@@ -152,6 +152,43 @@ void main() {
     );
 
     test(
+      'an offer that ends as its handshake is admitted serves no session',
+      () async {
+        final admitted = Completer<void>();
+        final gate = Completer<void>();
+        var gaveUp = false;
+        final b = await TestDevice.create(
+          env,
+          'B',
+          sleep: _yield,
+          deviceFolder: _folder(_store()),
+          peerHosts: const ['127.0.0.1'],
+          offerAdmitted: () async {
+            admitted.complete();
+            await gate.future;
+          },
+        );
+        final qr = Completer<String>();
+        final joiner = b.sync.joinPool(
+          adapter: b.adapter,
+          showQr: qr.complete,
+          confirmDigits: (_) => true,
+          cancelled: () => gaveUp,
+        );
+        final added = qr.future.then(
+          (text) => a.sync.addDevice(text, confirmDigits: (_) async => true),
+        );
+        await admitted.future;
+        gaveUp = true;
+        final ended = b.sync.resetDevice();
+        gate.complete();
+        await ended;
+        await expectLater(added, throwsA(isA<KodsyncException>()));
+        expect(await joiner, isNull);
+      },
+    );
+
+    test(
       'a person slower than one network read still completes the join',
       () async {
         final b = await _peer(env, 'B');

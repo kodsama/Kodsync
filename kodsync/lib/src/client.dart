@@ -293,6 +293,7 @@ class Kodsync {
     // network addresses and listens on all of them.
     @visibleForTesting this._peerHosts,
     @visibleForTesting ListenPeer? listen,
+    @visibleForTesting this._offerAdmitted,
   }) : _listenPeer = listen ?? listenPeer,
        _clock = clock ?? DateTime.now,
        _random = random ?? const OpenSslRandom(),
@@ -333,6 +334,10 @@ class Kodsync {
 
   /// Opens a peer listener on a host and port. A test replaces it.
   final ListenPeer _listenPeer;
+
+  /// Runs once an offer's handshake is admitted and before the offer checks
+  /// whether it ended meanwhile. A test holds it to end the offer in that gap.
+  final Future<void> Function()? _offerAdmitted;
 
   /// Whether an endpoint another member supplied may be loopback. Only a test
   /// that runs its peers on this machine sets [_peerHosts], so only then.

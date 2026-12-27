@@ -479,18 +479,15 @@ extension _PeerOffers on Kodsync {
           return null;
         },
       );
+      await _offerAdmitted?.call();
       await sub.cancel();
       if (found == null) return;
       // The offer may have ended while its handshake completed: its session
       // then never serves, and the identity it used is already being freed.
-      // Unreachable: in tests, only a handshake that completes as its offer
-      // ends gets here, a timing no test can hold.
-      // coverage:ignore-start
       if (peer.ended.isCompleted) {
         await found.session.close();
         return;
       }
-      // coverage:ignore-end
       peer.session = found.session;
       // The handshake proved the joiner holds the offer secret. The session
       // that follows waits for the member's snapshot and the reveal.
