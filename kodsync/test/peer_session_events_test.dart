@@ -4,7 +4,8 @@ import 'dart:io';
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/client.dart' show KodsyncPeerSteps;
-import 'package:kodsync/src/peer_socket_io.dart' show dialPeer;
+import 'package:kodsync/src/peer_session.dart' show PeerChannel;
+import 'package:kodsync/src/peer_socket_io.dart' show PeerListener, dialPeer;
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
@@ -128,6 +129,34 @@ void main() {
     expect(event.report, isNull);
     expect(event.error, isNotNull);
   });
+
+  test(
+    'a listener that fails reports its error and closes the server',
+    () async {
+      final listening = StreamController<PeerChannel>();
+      final d = await TestDevice.create(
+        env,
+        'L',
+        deviceFolder: _folder(),
+        peerHosts: const ['127.0.0.1'],
+        listen: (host, port) async => PeerListener.fake(
+          port: 1,
+          connections: listening.stream,
+          close: () async {},
+        ),
+      );
+      await d.sync.createPool(routes: const [PoolRoute.peers()]);
+      final server = await d.sync.servePeers(
+        adapter: d.adapter,
+        host: '127.0.0.1',
+      );
+      final events = server.sessions.toList();
+      listening.addError(const SocketException('the listener failed'));
+      final reported = await events;
+      expect(reported, hasLength(1));
+      expect(reported.single.error, isA<SocketException>());
+    },
+  );
 
   test('close() ends the sessions stream', () async {
     final a = await device('A');

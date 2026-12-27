@@ -292,7 +292,9 @@ class Kodsync {
     // A test listens on loopback only, where production finds the device's
     // network addresses and listens on all of them.
     @visibleForTesting this._peerHosts,
-  }) : _clock = clock ?? DateTime.now,
+    @visibleForTesting ListenPeer? listen,
+  }) : _listenPeer = listen ?? listenPeer,
+       _clock = clock ?? DateTime.now,
        _random = random ?? const OpenSslRandom(),
        _sleep = sleep ?? Future<void>.delayed,
        _http =
@@ -328,6 +330,9 @@ class Kodsync {
   final bool _directJoin;
   final LocalDiscovery? _localDiscovery;
   final Future<List<String>> Function()? _peerHosts;
+
+  /// Opens a peer listener on a host and port. A test replaces it.
+  final ListenPeer _listenPeer;
 
   /// Whether an endpoint another member supplied may be loopback. Only a test
   /// that runs its peers on this machine sets [_peerHosts], so only then.

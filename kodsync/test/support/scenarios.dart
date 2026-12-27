@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/config.dart' show kRequestTimeout;
 import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
+import 'package:kodsync/src/peer_socket_io.dart' show PeerListener;
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
 
@@ -141,6 +142,7 @@ class TestDevice {
     List<Map<String, Object?>> joinFolders = const [],
     List<String> peerHosts = const [],
     bool loopbackPeers = true,
+    Future<PeerListener> Function(String? host, int port)? listen,
     LocalDiscovery? localDiscovery,
     Duration requestTimeout = kRequestTimeout,
   }) async {
@@ -175,6 +177,7 @@ class TestDevice {
       // Production names no test hosts, so a member's loopback endpoints are
       // refused; a test that wants them passes loopbackPeers.
       peerHosts: loopbackPeers ? () async => peerHosts : null,
+      listen: listen,
     );
     await sync.open();
     final d = TestDevice._(sync, MemoryAdapter(), store, replica, peerHosts);

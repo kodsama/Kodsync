@@ -961,11 +961,19 @@ extension _PeerServing on Kodsync {
         unawaited(_withdrawLocal(local));
       }, token);
       _peerServer = server;
-      server._subscription = listener.connections.listen((channel) {
-        server._track(
-          _queueInbound(server, channel, adapter, endpoint: server.endpoint),
-        );
-      });
+      server._subscription = listener.connections.listen(
+        (channel) {
+          server._track(
+            _queueInbound(server, channel, adapter, endpoint: server.endpoint),
+          );
+        },
+        // A listener that fails takes no more connections. The error is reported
+        // as a session event, and the server closes so the device can serve again.
+        onError: (Object error) {
+          server._report(PeerSessionEvent(error: error));
+          unawaited(server.close());
+        },
+      );
       if (relay) unawaited(_keepRelayListening(server, adapter));
       return server;
     } finally {
@@ -982,12 +990,12 @@ extension _PeerServing on Kodsync {
     final kept = await _secrets.read(_peerPortKey);
     if (port == null && kept != null) {
       try {
-        listener = await listenPeer(host, int.parse(utf8.decode(kept)));
+        listener = await _listenPeer(host, int.parse(utf8.decode(kept)));
       } on Object {
         // Taken by another socket, or not a port: a free one does instead.
       }
     }
-    listener ??= await listenPeer(host, port ?? 0);
+    listener ??= await _listenPeer(host, port ?? 0);
     await _secrets.write(
       _peerPortKey,
       Uint8List.fromList(utf8.encode('${listener.port}')),

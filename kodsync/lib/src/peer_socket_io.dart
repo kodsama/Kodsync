@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart';
+
 import 'errors.dart';
 import 'peer_session.dart';
 
@@ -198,20 +200,33 @@ Future<Socket> _connectAny(
 
 /// Accepts peers on one TCP port.
 class PeerListener {
-  PeerListener._(this._server);
+  PeerListener._(ServerSocket server)
+    : port = server.port,
+      connections = server.map(socketChannel),
+      _closeFn = (() => server.close().then((_) {}));
 
-  final ServerSocket _server;
+  /// A listener over [connections] that stands in for a socket, for a test of
+  /// what the server does when its listening fails.
+  @visibleForTesting
+  PeerListener.fake({
+    required this.port,
+    required this.connections,
+    required Future<void> Function() close,
+  }) : _closeFn = close;
 
-  int get port => _server.port;
+  final int port;
+  final Stream<PeerChannel> connections;
+  final Future<void> Function() _closeFn;
 
-  Stream<PeerChannel> get connections => _server.map(socketChannel);
-
-  Future<void> close() => _server.close();
+  Future<void> close() => _closeFn();
 }
 
 /// Opens a listening socket on an address and port, as [ServerSocket.bind]
 /// does. [listenPeer] takes one so a test can fail the IPv6 bind.
 typedef ServerBind = Future<ServerSocket> Function(Object address, int port);
+
+/// Opens a [PeerListener] on [host] and [port], as [listenPeer] does.
+typedef ListenPeer = Future<PeerListener> Function(String? host, int port);
 
 /// Listens on [host] and [port]. Port 0 picks a free port. With no [host],
 /// on every interface: IPv6 and IPv4 on one socket, or IPv4 alone where the
