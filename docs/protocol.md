@@ -312,7 +312,8 @@ no epoch key, so it cannot add an epoch of its own.
 A recovering device has no earlier key, so it checks `auth_1` of the kit's epoch-1 wrap against
 the auth key derived from the kit's sign seed. The server knows the kit's public box key and could seal
 a key of its own to it, but it cannot make this tag, so it cannot hand a recovering device a pool
-it controls.
+it controls. The recovery opens the kit's wraps from epoch 1 to the chain's newest epoch, and a
+missing wrap stops it.
 
 ## Membership chain
 

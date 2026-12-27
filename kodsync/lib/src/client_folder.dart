@@ -3375,21 +3375,10 @@ extension _FolderPools on Kodsync {
     FolderMode folder,
   ) async {
     final name = await currentKitRecipient(folder.store, kit.sign.publicKey);
-    // The kit made at pool creation covers epoch 1. A withheld first wrap
-    // would otherwise start the chain at a later epoch, with epoch 1 silently
-    // missing. A kit made later starts at its floor, which the chain does not
-    // record, so only the first kit's cover is checked here.
-    int? from;
-    for (var e = 1; e <= chain.epoch && from == null; e++) {
-      final authHash = e == 1 ? null : chain.rotations[e]?.authHash;
-      if (e > 1 && authHash == null) continue;
-      if (await folder.store.read(wrapPath(e, authHash, name)) != null) {
-        from = e;
-      }
-    }
-    if (from == null || (name == kRecoveryRecipient && from != 1)) {
-      throw const IntegrityException('recovery wraps are incomplete');
-    }
+    // Every kit opens from epoch 1. The epoch-1 wrap is the only one the kit
+    // proves on its own, and the rest follow it under the chain. Starting at
+    // the first wrap found would let a route that withholds the early wraps
+    // move the recovery past the gap with no error.
     final held = <int, Uint8List>{};
     final auths = <int, Uint8List>{};
     final naming = await openEpochs(
@@ -3403,10 +3392,14 @@ extension _FolderPools on Kodsync {
       auths: auths,
       kitWrapKey: kit.wrapKey,
       kitRoot: kit.sign.seed,
-      from: from,
+      from: 1,
     );
+    // The app may retry this: a wrap that is not written yet lands later.
     if (naming == null || !held.containsKey(chain.epoch)) {
-      throw const IntegrityException('recovery wraps are incomplete');
+      throw const IntegrityException(
+        'recovery wraps are incomplete',
+        code: 'recovery_wraps_incomplete',
+      );
     }
     return (held: held, auths: auths, naming: naming);
   }

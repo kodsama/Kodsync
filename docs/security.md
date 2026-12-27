@@ -290,7 +290,7 @@ side acts on it.
 - A completed recovery spends the kit as a veto does: the words that recovered once open no other
   recovery. The recovered device holds new words from the moment it completes, and makes them live
   with `confirmRecoveryKit()`. Until then the pool cannot be recovered at all.
-- The recovery kit is the pool's root credential. It reads every epoch from the floor up, adds a
+- The recovery kit is the pool's root credential. It opens every epoch from 1 to the newest, adds a
   device after the wait, and replaces itself. Its controls, in order:
   1. The wait. It is 72 hours, fixed in the client and measured on the route's store clock
      (`x-kodsync-written-ms` on a server route). A server route holds it too: it applies a complete
@@ -470,8 +470,9 @@ What a removal protects, and from when:
   from before are gone. Until then a device that kept old keys and the old record can still read the
   blob's key and chunks.
 - **Recovery kit.** The kit gets wraps for every epoch from the pool's key floor up. A holder who saved
-  old wraps, or old epoch keys from a device, keeps those epochs. Recovery needs the kit's current wraps
-  only, so a recovered device reads every live record.
+  old wraps, or old epoch keys from a device, keeps those epochs. Recovery opens the kit's wraps from
+  epoch 1 to the newest. A missing wrap stops it with `recovery_wraps_incomplete`, so a recovered
+  device never completes with an epoch it cannot read.
 - **Joining and recovery.** A device that receives its first epoch above the floor has no earlier key
   to check the epoch's auth against. It checks `SHA-512(u32(e) || PK_e || auth)` against the chain's
   rotate commitment, and accepts the key. The commitment names the key, so a key substituted for the

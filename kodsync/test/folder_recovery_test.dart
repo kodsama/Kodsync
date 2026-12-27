@@ -683,4 +683,52 @@ void main() {
       );
     });
   });
+
+  group('a route that withholds the first wraps of a kit', () {
+    test('refuses the recovery with a code the app can retry, after a rotation '
+        'has moved the pool past epoch 1', () async {
+      final clock = TestClock();
+      final g = await folderGroup(
+        3,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+      await g.owner.removeDevice(g.devices[2].device.id);
+      final r = folderDevice('recovering', 14, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        route: PoolRoute.folder(_folderOf(g)),
+      );
+      await _memberCountersigns(g, clock);
+      final withheld = g.folder.files.keys
+          .where((k) => k.startsWith('wraps/1/') && k.contains('recovery'))
+          .toList();
+      expect(withheld, isNotEmpty);
+      expect(
+        g.folder.files.keys.where((k) => k.startsWith('wraps/2/')),
+        isNotEmpty,
+        reason: 'the later epochs must still be there to skip to',
+      );
+      g.folder.files.removeWhere((k, _) => withheld.contains(k));
+
+      await expectLater(
+        r.completeRecovery(
+          poolId: g.poolId,
+          words: g.wordsText,
+          adapter: MemoryAdapter(),
+          route: PoolRoute.folder(_folderOf(g)),
+        ),
+        throwsA(
+          isA<IntegrityException>().having(
+            (e) => e.code,
+            'code',
+            'recovery_wraps_incomplete',
+          ),
+        ),
+      );
+      expect(r.pool, isNull);
+    });
+  });
 }

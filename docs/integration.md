@@ -359,6 +359,7 @@ A start is contested only when another device's write lands on the route between
 | `DigitsMismatchException` from `acceptWelcome` | "The digits do not match. Cancel and start again on both devices. If you did not scan it yourself, someone else may have answered." |
 | `WrongRecoveryWordsException` (an `InvalidCodeException`) from `recover` or `completeRecovery` | "These words are not this pool's recovery kit." |
 | `KodsyncException` with `code == 'recovery_waiting'` | "This recovery is not open yet. Come back at `completesAt`, or later." A peers-only recovery, or one a member first saw late, also waits for a member's countersign. Retry `completeRecovery` later; nothing is lost. |
+| `IntegrityException` with `code == 'recovery_wraps_incomplete'` | "The pool's files for this recovery are not all here yet. Retry `completeRecovery` later, or from another device; nothing is lost." |
 | `KodsyncException` with `code == 'kit_spent'` | "These words have already recovered the pool once. Ask a member to make a new kit, then try again." |
 | `KodsyncException` with `code == 'no_recovery'` | "No recovery is open for this device. Start it again with the words." |
 | `KodsyncException` with `code == 'not_permitted'` | "Only an active member of this pool can do that." Covers making a kit, removing a device and deleting the pool, when this device is no longer a member. Any active member may do these. |
