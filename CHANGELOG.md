@@ -36,6 +36,8 @@ workflow, which publishes the server image, its SBOM and checksums, signed with 
 ### Security
 
 - Dependabot waits seven days after a release before it proposes a version update.
+- CI: the build hook probe resolves the bundled OpenSSL check against the package's lockfile, so
+  a new dependency release cannot change what the check loads.
 - Release: build provenance is signed in a job of its own that runs no build code. The image build
   no longer holds the token that signs provenance. The bundle ships as a release file,
   `kodsync-server-<tag>.intoto.jsonl`.
