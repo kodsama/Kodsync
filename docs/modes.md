@@ -85,8 +85,10 @@ A reader builds the chain from the entries it can verify, whichever segment carr
   1. Adds by different members, each for a different new device, commute. Every one is applied, in
      ascending SHA-512 order, each on the state the others left: its actor must still be active and
      its device still new. The smallest hash is the head that the next entry names.
-  2. Acknowledged. A member's ack is the head named in the newest seen entry of its feed. Each
-     member active before the fork votes for the entry on the path from its ack back down to the
+  2. Acknowledged. A member's ack is the head named in the newest seen entry of its feed. Only a
+     member whose feed this read accepts votes: a stored ack of a member whose feed the read refuses
+     (equivocation, rollback, broken) counts for nothing, as its fresh ack would not. Each
+     remaining member active before the fork votes for the entry on the path from its ack back down to the
      fork's seq. An entry that more than half of those members voted for wins. A member with no
      ack past the fork counts against every entry. So an entry the pool has built on keeps its seq
      against a sibling that arrives later.
@@ -113,7 +115,9 @@ A reader builds the chain from the entries it can verify, whichever segment carr
 
   Acks are stored with the chain on each device, and a device keeps the newest ack it verified of
   each member, so a route that withholds or compacts segments cannot make it forget one. A read
-  merges the acks of the segments it verifies and settles its forks again with them.
+  merges the acks of the segments it verifies and settles its forks again with them. A stored ack
+  votes in a read only while its member's feed is accepted there, so the fork settles the same on a
+  device that stored the ack and on one that never did.
 
   A device follows the chain the rules pick. When its stored head lost a fork, it stores the winner
   and writes on from there. A read that would drop a stored entry that no fork in that read settled

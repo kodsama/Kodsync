@@ -1258,7 +1258,13 @@ Future<FeedView> readFeeds({
       excluded.addAll(unbacked);
       continue;
     }
-    final merged = mergeFeedAcks(acks, _claimedAcks(verified.accepted));
+    // A stored ack counts only while its member's feed is accepted in this read.
+    // A member whose feed this read refuses casts no vote, so every device that
+    // reads the same segments settles the fork the same way.
+    final merged = mergeFeedAcks({
+      for (final e in acks.entries)
+        if (verified.accepted.containsKey(e.key)) e.key: e.value,
+    }, _claimedAcks(verified.accepted));
     if (chain.forks.isEmpty ||
         rereads == _forkAckRereads ||
         sameFeedAcks(merged, used)) {

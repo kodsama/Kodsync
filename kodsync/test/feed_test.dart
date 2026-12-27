@@ -1034,6 +1034,105 @@ void main() {
       });
     });
 
+    test('a stored ack of a member whose feed this read refuses casts no vote', () async {
+      // Owner, Bob and Carol are members. Bob's stored ack and Carol's fresh
+      // ack name Bob's removal of the owner, so with Bob's vote the fork has a
+      // majority. Bob then signs two segments at seq 0, and his feed is refused.
+      final addCarol = await buildChainEntry(
+        app: _app,
+        poolId: _pool,
+        seq: 2,
+        prev: await sha512(w.addBobRaw),
+        kind: ChainKind.add,
+        actor: _owner,
+        payload: ChainPayload.add(
+          deviceId: _carol,
+          signPub: w.carol.publicKey,
+          boxPub: _boxFor(w.carol.publicKey),
+        ),
+        signer: w.owner,
+        random: _rnd,
+      );
+      final prev = await sha512(addCarol);
+      final bobRemovesOwner = await buildChainEntry(
+        app: _app,
+        poolId: _pool,
+        seq: 3,
+        prev: prev,
+        kind: ChainKind.remove,
+        actor: _bob,
+        payload: ChainPayload.remove(deviceId: _owner),
+        signer: w.bob,
+        random: _rnd,
+      );
+      final ownerRemovesBob = await buildChainEntry(
+        app: _app,
+        poolId: _pool,
+        seq: 3,
+        prev: prev,
+        kind: ChainKind.remove,
+        actor: _owner,
+        payload: ChainPayload.remove(deviceId: _bob),
+        signer: w.owner,
+        random: _rnd,
+      );
+      final ownerSeg1 = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 1,
+        prev: await sha512(w.ownerSeg0),
+        entries: [
+          _chainEntry(addCarol),
+          _chainEntry(ownerRemovesBob),
+          _chainEntry(bobRemovesOwner),
+        ],
+      );
+      final carolAck = await _segment(
+        device: _carol,
+        signer: w.carol,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [
+          FeedEntry(
+            FeedKind.seen,
+            encodeSeenVector(
+              ChainHead(3, await sha512(bobRemovesOwner)),
+              const {},
+            ),
+          ),
+        ],
+      );
+      final bobAlt = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 0,
+        prev: _zeros(64),
+        entries: [await _recordEntry(w.keys, 'b', 'other history')],
+      );
+      final segments = [w.ownerSeg0, ownerSeg1, carolAck, w.bobSeg0, bobAlt];
+      final storedAck = {
+        _bob: (feedSeq: 0, head: ChainHead(3, await sha512(bobRemovesOwner))),
+      };
+      final withStored = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: segments,
+        archive: MemoryFeedArchive(),
+        acks: storedAck,
+      );
+      final withoutStored = await readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: segments,
+        archive: MemoryFeedArchive(),
+      );
+      expect(withStored.refused[_bob], FeedRefusal.equivocation);
+      expect(withStored.chain.head!.hash, withoutStored.chain.head!.hash);
+      expect(withoutStored.chain.head!.hash, await sha512(ownerRemovesBob));
+    });
+
     test('two segments with one seq from one device refuse the feed', () async {
       final other = await _segment(
         device: _bob,
