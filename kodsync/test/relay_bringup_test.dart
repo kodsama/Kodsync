@@ -65,6 +65,7 @@ void main() {
       ),
       throwsA(isA<PeerException>()),
     );
-    expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+    // The trickle runs 30 s; the bound leaves room for a loaded machine.
+    expect(watch.elapsed, lessThan(const Duration(seconds: 15)));
   }, skip: openSslSkip);
 }

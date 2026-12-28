@@ -302,8 +302,16 @@ class Kodsync {
        _clock = clock ?? DateTime.now,
        _random = random ?? const OpenSslRandom(),
        _sleep = sleep ?? Future<void>.delayed,
+       // This client reaches only origins the app names: its configured
+       // server and the one it passes to [serverMeta]. A server on this
+       // machine is the app's own choice there; member-named origins go
+       // through [_memberHttp].
        _http =
-           httpClient ?? ProfileHttpClient(anchorsPem: config.trustAnchorsPem),
+           httpClient ??
+           ProfileHttpClient(
+             anchorsPem: config.trustAnchorsPem,
+             allowLoopback: true,
+           ),
        _memberHttp =
            httpClient ??
            ProfileHttpClient(
