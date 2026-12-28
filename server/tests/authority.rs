@@ -859,3 +859,47 @@ async fn a_kit_entry_seq_past_i64_is_refused_and_later_kits_still_apply() {
         .await
         .expect_error(404, "kit_not_found");
 }
+
+/// A kit may not take the keys of a removed member: its kit row would sign in
+/// as that device, which holds read access to the pool.
+#[tokio::test]
+async fn a_kit_may_not_take_a_removed_members_keys() {
+    let h = Harness::new().await;
+    let (pool, bob, _bob_token, _carol) = pool_with_members(&h).await;
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[chain(
+            &pool,
+            &pool.owner,
+            3,
+            Kind::Remove,
+            &remove_payload(&bob.id),
+        )],
+    )
+    .await
+    .expect(201);
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        3,
+        &[chain(
+            &pool,
+            &pool.owner,
+            4,
+            Kind::Kit,
+            &kit_payload(&bob.key, &kit_id_for(&bob.key.public()), &bob.box_pub),
+        )],
+    )
+    .await
+    .expect(201);
+    kit_session_with(&h, &pool, &bob.key)
+        .await
+        .expect_error(401, "signature_invalid");
+    kit_session_with(&h, &pool, &pool.recovery)
+        .await
+        .expect(200);
+}

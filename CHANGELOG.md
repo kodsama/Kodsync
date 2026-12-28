@@ -25,6 +25,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - Server: a connection whose peer takes no bytes for 30 seconds while a response waits is closed.
 - Server: each chain entry of a segment counts as one write against its device's budget (2048 a
   minute), so a segment of many entries can answer `429 rate_limited`.
+- Server: a kit entry naming a public key a device of the pool holds or has held changes nothing, as a
+  rekey to one already does.
 - Server: a registration carries at most 1024 chain entries after its genesis. More answers
   `400 invalid_request`.
 - Server: a file path name Windows cannot keep is refused with `400 invalid_request`: one ending in

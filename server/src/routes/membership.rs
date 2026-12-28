@@ -486,6 +486,11 @@ pub(crate) async fn apply_entry(
             kit_package,
             ..
         } => {
+            // A kit may not take a key a device of the pool holds or has held:
+            // the kit row would then sign in as that device.
+            if !keys_free_for(conn, &pool.id, KIT_DEVICE, &[&sign_pub, &box_pub]).await? {
+                return Ok(Outcome::Ignored);
+            }
             // An id another pool holds refuses the entry, and nothing else of it applies.
             if !crate::routes::kits::replace(
                 conn,
