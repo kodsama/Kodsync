@@ -48,8 +48,9 @@ void main() {
 }
 EOF
 # The package's lockfile pins the hook's dependencies, so this app loads the versions the
-# package is tested with, not whatever pub resolves to on the day the check runs.
+# package is tested with, not whatever pub resolves to on the day the check runs. Not
+# enforced: the app adds the package itself as a path dependency, which that lockfile lacks.
 cp "$root/kodsync/pubspec.lock" "$app/pubspec.lock"
 cd "$app"
-dart pub get --enforce-lockfile >/dev/null
+dart pub get >/dev/null
 env -u KODSYNC_OPENSSL_DIR dart run bin/probe.dart
