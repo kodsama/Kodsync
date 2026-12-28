@@ -66,6 +66,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 ### Security
 
+- Server: the creator's and the kit's keys from a registration are recorded as held, so no add or
+  rekey takes them. Migration 0023 records them for pools registered before.
 - Server: an add naming the keys of an open recovery, under another device id, is not admitted. A
   recovery complete spends the kit only when it admitted the recovering device.
 - An epoch wrap whose key a device already held was accepted without checking its auth against

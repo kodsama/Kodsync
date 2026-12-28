@@ -903,3 +903,88 @@ async fn a_kit_may_not_take_a_removed_members_keys() {
         .await
         .expect(200);
 }
+
+/// The creator's keys come from the genesis, not an add, and are held like any
+/// device's: an add naming them under another id admits nothing.
+#[tokio::test]
+async fn an_add_cannot_take_the_creators_keys() {
+    let h = Harness::new().await;
+    let seed = random::<32>();
+    let owner = Dev::new();
+    let owner = Dev {
+        key: kodsync::sign::SignKey::from_seed(&seed),
+        ..owner
+    };
+    let copy = Dev {
+        key: kodsync::sign::SignKey::from_seed(&seed),
+        id: Dev::new().id,
+        box_pub: owner.box_pub.clone(),
+    };
+    let pool = h.create_pool_owned_by("app", owner).await;
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        1,
+        &[chain(
+            &pool,
+            &pool.owner,
+            1,
+            Kind::Add,
+            &device_payload(&copy),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &copy)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+/// Migration 0023 records the keys a registration left out of `pool_keys` before
+/// it recorded them, each with its device as owner.
+#[tokio::test]
+async fn the_genesis_key_migration_records_each_devices_keys() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("app").await;
+    sqlx::query("DELETE FROM pool_keys WHERE pool_id = $1")
+        .bind(&pool.id)
+        .execute(&h.state.db)
+        .await
+        .expect("drop the keys");
+    let backfill = match backend_under_test() {
+        kodsync::db::Backend::Postgres => {
+            include_str!("../migrations/postgres/0023_genesis_keys.sql")
+        }
+        kodsync::db::Backend::Sqlite => include_str!("../migrations/sqlite/0023_genesis_keys.sql"),
+    };
+    let sql: String = backfill
+        .lines()
+        .filter(|line| !line.starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for statement in sql.split(';').filter(|s| s.contains("INSERT")) {
+        sqlx::query(sqlx::AssertSqlSafe(statement.to_owned()))
+            .execute(&h.state.db)
+            .await
+            .expect("backfill");
+    }
+    let owner: Option<String> = sqlx::query_scalar(
+        "SELECT device_id FROM pool_keys WHERE pool_id = $1 AND public_key = $2",
+    )
+    .bind(&pool.id)
+    .bind(pool.owner.key.public())
+    .fetch_optional(&h.state.db)
+    .await
+    .expect("read the owner");
+    assert_eq!(owner.as_deref(), Some(pool.owner.id.as_str()));
+    let kit: Option<String> = sqlx::query_scalar(
+        "SELECT device_id FROM pool_keys WHERE pool_id = $1 AND public_key = $2",
+    )
+    .bind(&pool.id)
+    .bind(pool.recovery.public())
+    .fetch_optional(&h.state.db)
+    .await
+    .expect("read the kit");
+    assert_eq!(kit.as_deref(), Some(KIT_DEVICE));
+}

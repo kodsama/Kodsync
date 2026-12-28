@@ -763,7 +763,7 @@ async fn keys_free_for(
 }
 
 /// Records the keys a device of the pool holds, so no later device may take them.
-async fn remember_keys(
+pub(crate) async fn remember_keys(
     conn: &mut AnyConnection,
     pool_id: &str,
     device_id: &str,

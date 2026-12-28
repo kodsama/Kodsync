@@ -221,6 +221,16 @@ async fn register_feed_pool(
     .execute(&mut *tx)
     .await?;
     put_device(&mut tx, &body.pool_id, &creator, "invited", protocol, now).await?;
+    // The genesis keys are held like any device's, so no later add or rekey
+    // takes them over once they are superseded.
+    crate::routes::membership::remember_keys(
+        &mut tx,
+        &body.pool_id,
+        &creator.id,
+        &creator.sign_pub,
+        &creator.box_pub,
+    )
+    .await?;
     let kit = crate::wire::Device {
         id: crate::routes::files::KIT_DEVICE.to_owned(),
         sign_pub: kit_sign.clone(),
@@ -232,6 +242,14 @@ async fn register_feed_pool(
         protocol_max: protocol,
     };
     put_device(&mut tx, &body.pool_id, &kit, "active", protocol, now).await?;
+    crate::routes::membership::remember_keys(
+        &mut tx,
+        &body.pool_id,
+        &kit.id,
+        &kit.sign_pub,
+        &kit.box_pub,
+    )
+    .await?;
     if !crate::routes::kits::replace(&mut tx, &body.pool_id, &b64u(&kit_id), &kit_package).await? {
         return Err(crate::routes::kits::kit_in_use());
     }
