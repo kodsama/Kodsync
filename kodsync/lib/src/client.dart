@@ -1247,6 +1247,10 @@ class Kodsync {
             ),
             initiator: true,
             expectPeer: deviceId,
+            // A member's listener drops a handshake not done by then, so a
+            // longer wait only holds the round on an address that answers the
+            // connect and says nothing.
+            timeout: kInboundHandshakeMax,
           ),
           dialed: endpoint,
         );

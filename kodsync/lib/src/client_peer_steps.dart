@@ -6,12 +6,14 @@ part of 'client.dart';
 /// `package:kodsync/kodsync.dart` shows them.
 extension KodsyncPeerSteps on Kodsync {
   /// A peer session on [channel]. A dialer pins [expectPeer]'s device key from
-  /// the chain. A listener accepts only an active member, which it names by its
-  /// key. Throws [PeerException] for any refusal.
+  /// the chain and gives the handshake [timeout]. A listener accepts only an
+  /// active member, which it names by its key. Throws [PeerException] for any
+  /// refusal.
   Future<PeerSession> openPeerSession(
     PeerChannel channel, {
     required bool initiator,
     String? expectPeer,
+    Duration timeout = kPeerTimeout,
   }) async {
     final p = _requirePool;
     if (initiator) {
@@ -25,6 +27,7 @@ extension KodsyncPeerSteps on Kodsync {
         channel,
         memberKey: member.signPub,
         identity: _deviceTls,
+        timeout: timeout,
       );
       return PeerSession(tls, peerKey: tls.peerPublicKey, peerDeviceId: id);
     }
@@ -440,6 +443,10 @@ extension KodsyncPeerSteps on Kodsync {
       // An exchange may have forgotten the pool: a member adopted this device's
       // removal, or a member's delete. Nothing is left to dial for.
       if (_pool == null) break;
+      // The targets were chosen before the round. An earlier exchange may have
+      // brought a removal, and a removed member's address may still answer
+      // the connect and then hold the handshake.
+      if (_requirePool.chain.devices[peer.id]?.active == false) continue;
       outcomes.add(
         await _dialPeer(
           peer.id,

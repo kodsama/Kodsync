@@ -510,9 +510,9 @@ remembers. None is required, and the failure of one does not fail the round.
   device id order, then remembered ones. A member's endpoints are tried in the order its presence names
   them, then the remembered ones, then the local network's, capped at eight. A local endpoint that names
   a host the presence also names goes before the other local ones, because anyone on the network can
-  advertise under a member's name. Each dialed peer gets one exchange over its own session. A peer no
-  endpoint reaches, or that refuses the handshake, is reported for that peer; the rest of the round still
-  runs. An inbound connection is served by one exchange as well. Its first read is due within one second
+  advertise under a member's name. Each dialed peer gets one exchange over its own session. A member that
+  an earlier exchange of the same round showed as removed is skipped. A peer no endpoint reaches, or that
+  refuses the handshake, is reported for that peer; the rest of the round still runs. An inbound connection is served by one exchange as well. Its first read is due within one second
   and its TLS handshake within 10 seconds (`kInboundHandshakeMax`), both counted from accept. Once
   admitted, the exchange has 10 minutes (`kPeerConnectionMax`), counted from admission, and a peer that
   runs past it is cut off. At most 8 inbound connections wait or run at
@@ -527,7 +527,9 @@ remembers. None is required, and the failure of one does not fail the round.
 
 Transport is pluggable. The package ships TCP to any directly reachable address, and a relay for
 peers that cannot reach each other. A dial tries the presence's direct addresses first, each with a 5
-second connect timeout, then the relay.
+second connect timeout (`kPeerDirectTimeout`), then the relay. A direct address that connects gets 10
+seconds for the TLS handshake (`kInboundHandshakeMax`), the time a member's listener waits for it, so an
+address that takes the connection and says nothing costs the round at most 15 seconds.
 
 - **Relay.** A device that serves peers listens on a relay token, a fresh random 32 bytes per serve,
   carried in its sealed presence. A dialer whose direct addresses all fail pairs with that listener

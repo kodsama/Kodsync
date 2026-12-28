@@ -191,6 +191,10 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 ### Fixed
 
+- A removed member's address that takes the connection and says nothing no longer stalls a sync for
+  up to 20 seconds per address. A member that an earlier exchange of the round showed as removed is
+  no longer dialed, and a direct dial's TLS handshake gets 10 seconds, the time the member's listener
+  allows it.
 - A folder entry whose name is not one entry on every OS, or a feed a folder refuses to list (a
   link), no longer stops a recovery's wait or a route add. The sync already refused them.
 - A peer exchange checks each received segment on arrival. A segment that does not parse, or that no
