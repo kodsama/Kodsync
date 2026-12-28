@@ -619,6 +619,7 @@ void main() {
         final channel = await dialPeer(
           '127.0.0.1',
           int.parse(serve.endpoint.split(':').last),
+          allowLoopback: true,
         );
         // The member refuses in the handshake. The joiner's client side
         // finishes first, so the refusal shows at its first read.
@@ -646,7 +647,11 @@ void main() {
       final listener = await listenPeer('127.0.0.1', 0);
       addTearDown(listener.close);
       final accepted = listener.connections.first;
-      final dialed = await dialPeer('127.0.0.1', listener.port);
+      final dialed = await dialPeer(
+        '127.0.0.1',
+        listener.port,
+        allowLoopback: true,
+      );
       final served = await accepted;
       final r = await Future.wait<Object>([
         dialKitTls(
@@ -1077,7 +1082,11 @@ void main() {
         final listener = await listenPeer('127.0.0.1', 0);
         addTearDown(listener.close);
         final accepted = listener.connections.first;
-        final dialed = await dialPeer('127.0.0.1', listener.port);
+        final dialed = await dialPeer(
+          '127.0.0.1',
+          listener.port,
+          allowLoopback: true,
+        );
         final served = await accepted;
         final res = await Future.wait<Object>([
           dialKitTls(

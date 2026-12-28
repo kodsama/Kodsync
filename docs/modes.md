@@ -535,7 +535,10 @@ second connect timeout, then the relay.
   to the server, upgrades to a WebSocket on the token, and runs the peer TLS session inside it. The
   relay copies bytes it cannot read, so the peer TLS session inside it is end to end. The server must
   run with `KODSYNC_PEERS=true`; without it the rendezvous and relay routes answer `404`, so devices
-  dial and listen directly only. The relay is capped per pairing (64 MiB, 10 minutes) and per address.
+  dial and listen directly only. The relay's bring-up (TCP, TLS to the server and the WebSocket upgrade) gets
+20 seconds in all, so a server that trickles bytes cannot hold the sync lane. After the upgrade a dialer's
+relay runs for at most 10 minutes, and a listener's for an hour of waiting plus 10 minutes. The relay is
+capped per pairing (64 MiB, 10 minutes) and per address.
 - **Hole punch.** Runs only inside a relayed session, so it needs the relay. Once the handshake over the
   relay completes, each side posts a presence from a fresh source port (it binds one port, so the
   server's answer names the NAT mapping of that port), and both sides send the endpoint the server saw

@@ -11,6 +11,10 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - `changes(pollEvery:)` under 100 ms (`kChangesPollMin`) throws `ArgumentError`.
 - A folder entry whose name holds `*`, `?`, `"`, `<`, `>` or `|`, or is `CONIN$` or `CONOUT$`, is
   refused as malformed on every folder store. The server already refused these names.
+- A loopback address is refused by default by `WebDavStore`, the peer dials and listens, and the relay.
+  Pass `WebDavStore(allowLoopback: true)` for a WebDAV server the app configured on this machine. A
+  store built from a descriptor a member sealed must keep the default. The `allowLoopback` parameters
+  of `dialPeer`, `dialPeerFrom`, `dialRelay` and `listenRelay` default to `false`.
 - Server: the admin routes run only on `KODSYNC_ADMIN_ADDR`. Without it they do not run; the
   public port never serves them.
 - Server: a folder listing past 16384 names is refused with `413 listing_too_large`.
@@ -196,6 +200,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - A peer message must arrive at 16 KiB/s or faster after its 20 second grace, in all, not per chunk.
   A peer that trickles bytes can no longer hold the sync lane for the connection's 10 minutes.
   `PeerChannel.read` takes its timeout as the time for the whole read.
+- Relay bring-up (TCP, TLS to the server, WebSocket upgrade) gets one 20 second budget in all. A
+  server that trickles its bytes can no longer hold the sync lane through the handshake.
 - `completeRecovery` on a recovery a member still contests throws `KodsyncException` with code
   `recovery_waiting`, not an uncoded `IntegrityException`; a retry after the member countersigns
   completes. A chain that does not admit the device for another reason throws `IntegrityException`

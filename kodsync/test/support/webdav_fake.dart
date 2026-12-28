@@ -53,7 +53,7 @@ class WebDavFake {
   WebDavStore store({Map<String, String> headers = const {}}) => WebDavStore(
     root,
     headers: headers,
-    client: ProfileHttpClient(anchorsPem: _front.anchors),
+    client: ProfileHttpClient(anchorsPem: _front.anchors, allowLoopback: true),
   );
 
   Future<void> close() async {

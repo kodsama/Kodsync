@@ -23,11 +23,24 @@ void main() {
         dialPeer('localhost', listener.port, allowLoopback: false),
         throwsA(isA<PeerException>()),
       );
-      final channel = await dialPeer('127.0.0.1', listener.port);
+      final channel = await dialPeer(
+        '127.0.0.1',
+        listener.port,
+        allowLoopback: true,
+      );
       addTearDown(channel.close);
       (await accepted).close();
     },
   );
+
+  test('a loopback endpoint is refused unless the caller allows it', () async {
+    final listener = await listenPeer('127.0.0.1', 0);
+    addTearDown(listener.close);
+    await expectLater(
+      dialPeer('127.0.0.1', listener.port),
+      throwsA(isA<PeerException>()),
+    );
+  });
 
   test(
     'a name that does not resolve within the dial timeout is unreachable',
@@ -40,6 +53,7 @@ void main() {
           9,
           timeout: const Duration(milliseconds: 200),
           lookup: (_) => never.future,
+          allowLoopback: true,
         ),
         throwsA(isA<PeerUnreachableException>()),
       ).timeout(const Duration(seconds: 5));
@@ -103,7 +117,11 @@ void main() {
       final listener = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(listener.close);
       final accepted = listener.first.timeout(const Duration(seconds: 5));
-      final channel = await dialPeer('::ffff:127.0.0.1', listener.port);
+      final channel = await dialPeer(
+        '::ffff:127.0.0.1',
+        listener.port,
+        allowLoopback: true,
+      );
       addTearDown(channel.close);
       expect((await accepted).remoteAddress.address, '127.0.0.1');
     },
@@ -134,7 +152,11 @@ void main() {
     );
     addTearDown(listener.close);
     expect(binds, [InternetAddress.anyIPv6, InternetAddress.anyIPv4]);
-    final channel = await dialPeer('127.0.0.1', listener.port);
+    final channel = await dialPeer(
+      '127.0.0.1',
+      listener.port,
+      allowLoopback: true,
+    );
     addTearDown(channel.close);
   });
 

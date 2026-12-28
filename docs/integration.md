@@ -26,7 +26,7 @@ final sync = Kodsync(
   ),
   openFolder: (descriptor) => FolderMode(
     store: WebDavStore(
-      /* address and login from descriptor */,
+      /* address and login from descriptor; loopback is refused unless allowLoopback: true */,
       trustAnchorsPem: /* the same PEM roots as SyncConfig.trustAnchorsPem */,
     ),
     archive: DirectoryFeedArchive('$appSupport/kodsync-folder'),

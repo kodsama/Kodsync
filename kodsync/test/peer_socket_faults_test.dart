@@ -49,7 +49,12 @@ void main() {
       final listener = await listenPeer('127.0.0.1', 0);
       addTearDown(listener.close);
       await expectLater(
-        dialPeer('127.0.0.1', listener.port, timeout: Duration.zero),
+        dialPeer(
+          '127.0.0.1',
+          listener.port,
+          timeout: Duration.zero,
+          allowLoopback: true,
+        ),
         throwsA(
           isA<PeerException>().having(
             (e) => e.message,
@@ -69,6 +74,7 @@ void main() {
           Uri.parse('https://127.0.0.1:${silent.port}'),
           Uint8List(32),
           timeout: const Duration(milliseconds: 200),
+          allowLoopback: true,
         ),
         throwsA(isA<PeerException>()),
       );
@@ -90,6 +96,7 @@ void main() {
         front.url,
         token,
         anchorsPem: front.anchors,
+        allowLoopback: true,
       ).then<void>((_) {}, onError: (Object _) {});
       expect(await target.future, '/v1/relay/${b64u(token)}?role=dial');
     });
@@ -105,8 +112,10 @@ void main() {
         });
       });
       await expectLater(
-        ProfileHttpClient(timeout: const Duration(seconds: 2))
-            .get(Uri.parse('https://127.0.0.1:${tcp.port}/v1/rendezvous/x')),
+        ProfileHttpClient(
+          timeout: const Duration(seconds: 2),
+          allowLoopback: true,
+        ).get(Uri.parse('https://127.0.0.1:${tcp.port}/v1/rendezvous/x')),
         throwsA(isA<Object>()),
       );
       // 0x16 is a TLS handshake record; a plain request would start with 'G'.
@@ -123,6 +132,7 @@ void main() {
         ProfileHttpClient(
           timeout: const Duration(seconds: 1),
           anchorsPem: front.anchors,
+          allowLoopback: true,
         ).get(front.url.resolve('/v1/rendezvous/x')),
         throwsA(
           isA<PeerException>().having(
@@ -141,8 +151,10 @@ void main() {
         addTearDown(tcp.close);
         tcp.listen((_) {});
         await expectLater(
-          ProfileHttpClient(timeout: const Duration(milliseconds: 200))
-              .get(Uri.parse('https://127.0.0.1:${tcp.port}/v1/rendezvous/x')),
+          ProfileHttpClient(
+            timeout: const Duration(milliseconds: 200),
+            allowLoopback: true,
+          ).get(Uri.parse('https://127.0.0.1:${tcp.port}/v1/rendezvous/x')),
           throwsA(isA<PeerException>()),
         );
       },
@@ -170,6 +182,7 @@ void main() {
           maxBodyBytes: kMaxRendezvousBytes,
           timeout: const Duration(seconds: 5),
           anchorsPem: front.anchors,
+          allowLoopback: true,
         ).get(front.url.resolve('/v1/rendezvous/x')),
         throwsA(
           isA<PeerException>().having(
@@ -354,7 +367,7 @@ void main() {
         'any packet', () async {
       for (final host in ['64:ff9b::a9fe:a9fe', '::a9fe:a9fe']) {
         await expectLater(
-          dialPeer(host, 9),
+          dialPeer(host, 9, allowLoopback: true),
           throwsA(
             isA<PeerException>().having(
               (e) => e.message,
@@ -383,12 +396,12 @@ void main() {
         '3758096385',
       ]) {
         await expectLater(
-          dialPeer(host, listener.port),
+          dialPeer(host, listener.port, allowLoopback: true),
           throwsA(isA<PeerException>()),
           reason: host,
         );
         await expectLater(
-          dialPeerFrom(host, listener.port, 0),
+          dialPeerFrom(host, listener.port, 0, allowLoopback: true),
           throwsA(isA<PeerException>()),
           reason: host,
         );
@@ -400,7 +413,12 @@ void main() {
       addTearDown(server.close);
       final accepted = server.first;
       await expectLater(
-        dialPeer('127.0.0.1', server.port, timeout: Duration.zero),
+        dialPeer(
+          '127.0.0.1',
+          server.port,
+          timeout: Duration.zero,
+          allowLoopback: true,
+        ),
         throwsA(isA<PeerException>()),
       );
       final peer = await accepted.timeout(const Duration(seconds: 5));

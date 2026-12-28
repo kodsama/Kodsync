@@ -101,7 +101,11 @@ void main() {
       });
       await expectSocketsReleased(() async {
         for (var i = 0; i < _requests; i++) {
-          final channel = await dialPeer('127.0.0.1', server.port);
+          final channel = await dialPeer(
+            '127.0.0.1',
+            server.port,
+            allowLoopback: true,
+          );
           await channel.read(4, _wait);
           // Long enough for the peer's end to reach this socket.
           await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -116,7 +120,11 @@ void main() {
       server.listen((socket) => socket.destroy());
       await expectSocketsReleased(() async {
         for (var i = 0; i < _requests; i++) {
-          await (await dialPeer('127.0.0.1', server.port)).close();
+          await (await dialPeer(
+            '127.0.0.1',
+            server.port,
+            allowLoopback: true,
+          )).close();
         }
       }, sockets: _requests);
     });
@@ -143,6 +151,7 @@ void main() {
         anchorsPem: [pem],
         timeout: timeout,
         maxBodyBytes: maxBodyBytes,
+        allowLoopback: true,
       );
       addTearDown(client.close);
       return client;
@@ -323,8 +332,14 @@ void main() {
           dial: (uri) async {
             dialing.complete();
             await release.future;
-            return dialPeer('127.0.0.1', listener.port, timeout: _wait);
+            return dialPeer(
+              '127.0.0.1',
+              listener.port,
+              timeout: _wait,
+              allowLoopback: true,
+            );
           },
+          allowLoopback: true,
         );
         final pending = client.get(
           Uri.parse('https://127.0.0.1:${listener.port}/'),

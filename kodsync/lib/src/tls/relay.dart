@@ -16,27 +16,39 @@ String _relayPath(Uint8List token, String role) =>
     '/v1/relay/${b64u(token)}?role=$role';
 
 /// The relay's byte stream over TLS to [server]: the peer's own TLS session
-/// runs inside it, so the server forwards ciphertext only.
+/// runs inside it, so the server forwards ciphertext only. The TCP, TLS and
+/// upgrade share one budget of [timeout] in all, so a server that trickles its
+/// bytes cannot hold the bring-up, which runs under the sync lane. Once the
+/// upgrade is done the stream may run for [afterUpgrade] more.
 Future<WebSocketChannel> _openRelay(
   Uri server,
   Uint8List token,
   String role, {
+  required Duration afterUpgrade,
   List<String>? anchorsPem,
   required Duration timeout,
   required bool allowLoopback,
 }) async {
-  final transport = await openProfileChannel(
+  final tcp = await openProfileTcp(
     server,
-    anchorsPem: anchorsPem,
     timeout: timeout,
     allowLoopback: allowLoopback,
   );
-  return WebSocketChannel.connect(
+  final bounded = DeadlineChannel(tcp, timeout);
+  final transport = await secureProfileChannel(
+    server,
+    bounded,
+    anchorsPem: anchorsPem,
+    timeout: timeout,
+  );
+  final socket = await WebSocketChannel.connect(
     transport,
     host: hostHeader(server),
     path: _relayPath(token, role),
     timeout: timeout,
   );
+  bounded.reset(afterUpgrade);
+  return socket;
 }
 
 /// Dials the peer that listens on [token] at the relay of [server]. The relay
@@ -46,11 +58,12 @@ Future<PeerChannel> dialRelay(
   Uint8List token, {
   List<String>? anchorsPem,
   Duration timeout = kPeerTimeout,
-  bool allowLoopback = true,
+  bool allowLoopback = false,
 }) => _openRelay(
   server,
   token,
   'dial',
+  afterUpgrade: kPeerConnectionMax,
   anchorsPem: anchorsPem,
   timeout: timeout,
   allowLoopback: allowLoopback,
@@ -64,12 +77,13 @@ Future<RelayListenChannel> listenRelay(
   Uint8List token, {
   List<String>? anchorsPem,
   Duration timeout = kPeerTimeout,
-  bool allowLoopback = true,
+  bool allowLoopback = false,
 }) async => RelayListenChannel(
   await _openRelay(
     server,
     token,
     'listen',
+    afterUpgrade: kRelayPairWait + kPeerConnectionMax,
     anchorsPem: anchorsPem,
     timeout: timeout,
     allowLoopback: allowLoopback,

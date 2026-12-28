@@ -16,6 +16,7 @@ import 'tls/support/tls_support.dart';
 WebDavStore _store(http.Response Function(http.Request) answer) => WebDavStore(
   Uri.parse('https://dav.example.com/root'),
   client: MockClient((r) async => answer(r)),
+  allowLoopback: true,
 );
 
 http.Response _multistatus(List<String> hrefs) => http.Response(
@@ -53,7 +54,11 @@ void main() {
     test(
       'the anchors the store is given are the ones it verifies with',
       () async {
-        final store = WebDavStore(front.url, trustAnchorsPem: front.anchors);
+        final store = WebDavStore(
+          front.url,
+          trustAnchorsPem: front.anchors,
+          allowLoopback: true,
+        );
         addTearDown(store.close);
         expect(await store.read('feeds/dev/0.seg'), isNull);
       },
@@ -61,7 +66,7 @@ void main() {
     );
 
     test('without anchors the private CA is not trusted', () async {
-      final store = WebDavStore(front.url);
+      final store = WebDavStore(front.url, allowLoopback: true);
       addTearDown(store.close);
       await expectLater(
         store.read('feeds/dev/0.seg'),
@@ -78,6 +83,7 @@ void main() {
         if (r.method == 'MKCOL') made.add(r.url.path);
         return http.Response('', r.method == 'HEAD' ? 404 : 201);
       }),
+      allowLoopback: true,
     );
     await store.writeOnce('feeds/dev/a', Uint8List(1));
     await store.writeOnce('feeds/dev/b', Uint8List(1));
@@ -99,9 +105,16 @@ void main() {
 
   test('close leaves a client the store was given open', () {
     final given = _TrackingClient();
-    WebDavStore(Uri.parse('https://dav.example.com'), client: given).close();
+    WebDavStore(
+      Uri.parse('https://dav.example.com'),
+      client: given,
+      allowLoopback: true,
+    ).close();
     expect(given.closed, isFalse);
-    WebDavStore(Uri.parse('https://dav.example.com')).close();
+    WebDavStore(
+      Uri.parse('https://dav.example.com'),
+      allowLoopback: true,
+    ).close();
   });
 
   test('list refuses an answer that is neither 207 nor 404', () async {
@@ -255,6 +268,7 @@ void main() {
               207,
             ),
           ),
+          allowLoopback: true,
         );
         await expectLater(
           store.list('feeds'),

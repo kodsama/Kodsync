@@ -52,7 +52,7 @@ final class ProfileHttpClient extends http.BaseClient {
     this.timeout = kPeerTimeout,
     this.exchangeMax = kHttpExchangeMax,
     this.maxBodyBytes = kDefaultMaxHttpBodyBytes,
-    this.allowLoopback = true,
+    this.allowLoopback = false,
     @visibleForTesting Future<PeerChannel> Function(Uri uri)? dial,
   }) : _dialFor = dial;
 
@@ -388,32 +388,35 @@ Future<String> readLine(
   return utf8.decode(out, allowMalformed: true);
 }
 
-/// A connection to the origin of [uri]: TCP from [sourcePort] when given, then
-/// TLS. Only https: plain http is refused, loopback included. A loopback
-/// address is dialed only with [allowLoopback], which the caller sets for an
-/// origin the app configured. The connection has no total budget; the relay
-/// holds it open for as long as it runs.
-Future<PeerChannel> openProfileChannel(
+/// The TCP connection to the origin of [uri], from [sourcePort] when given. Only
+/// https is allowed, and a loopback address only with [allowLoopback]. The
+/// caller bounds what follows; see [secureProfileChannel].
+Future<PeerChannel> openProfileTcp(
   Uri uri, {
-  List<String>? anchorsPem,
   int? sourcePort,
   Duration timeout = kPeerTimeout,
-  bool allowLoopback = true,
-}) async {
-  final tcp = await _dial(
-    uri,
-    sourcePort: sourcePort,
-    timeout: timeout,
-    allowLoopback: allowLoopback,
-  );
-  return _secure(uri, tcp, anchorsPem: anchorsPem, timeout: timeout);
-}
+  bool allowLoopback = false,
+}) => _dial(
+  uri,
+  sourcePort: sourcePort,
+  timeout: timeout,
+  allowLoopback: allowLoopback,
+);
+
+/// TLS over [tcp] to the origin of [uri], checked against [anchorsPem] when
+/// given.
+Future<PeerChannel> secureProfileChannel(
+  Uri uri,
+  PeerChannel tcp, {
+  List<String>? anchorsPem,
+  required Duration timeout,
+}) => _secure(uri, tcp, anchorsPem: anchorsPem, timeout: timeout);
 
 Future<PeerChannel> _dial(
   Uri uri, {
   int? sourcePort,
   Duration timeout = kPeerTimeout,
-  bool allowLoopback = true,
+  bool allowLoopback = false,
 }) async {
   if (uri.scheme != 'https') {
     throw const TlsFailure('only https is allowed');

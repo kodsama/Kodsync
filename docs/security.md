@@ -862,7 +862,9 @@ so a member cannot make a device probe its own machine. The recovery's epoch wra
 dial follow the same rule. A host name that resolves to loopback is refused the same way.
 The same holds for a server origin a member's route record names: the API client and the relay dial it with
 loopback refused. The origin the app configured in `SyncConfig.server` may be loopback, since the app chose
-it. Tests run their peers on loopback and are the only other exception. A device on one machine therefore
+it, and so may a WebDAV store the app builds with `WebDavStore(allowLoopback: true)`. Every other dial
+refuses loopback by default, including a WebDAV address read from a descriptor a member sealed into a
+welcome. Tests run their peers on loopback and are the only other exception. A device on one machine therefore
 reaches another through its LAN address or the relay, not through loopback.
 
 ### The relay

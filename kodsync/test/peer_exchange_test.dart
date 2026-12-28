@@ -150,7 +150,11 @@ Future<(Object, Object)> _handshake(Kodsync dialer, Kodsync acceptor) async {
   final listener = await listenPeer('127.0.0.1', 0);
   try {
     final accepted = listener.connections.first;
-    final dialed = await dialPeer('127.0.0.1', listener.port);
+    final dialed = await dialPeer(
+      '127.0.0.1',
+      listener.port,
+      allowLoopback: true,
+    );
     final served = await accepted;
     Future<Object> open(
       Kodsync d,
@@ -183,7 +187,11 @@ Future<(Object, Object)> _exchange(
   PeerSession? sy;
   try {
     final accepted = listener.connections.first;
-    final dialed = await dialPeer('127.0.0.1', listener.port);
+    final dialed = await dialPeer(
+      '127.0.0.1',
+      listener.port,
+      allowLoopback: true,
+    );
     final served = await accepted;
     // Both handshakes run at once: each side waits for the other's hello.
     final opened = await Future.wait([
@@ -434,7 +442,11 @@ void main() {
       final listener = await listenPeer('127.0.0.1', 0);
       try {
         for (final expect in ['NOTAMEMBERAAAAAAAAAAAA', p.a.device.id]) {
-          final dialed = await dialPeer('127.0.0.1', listener.port);
+          final dialed = await dialPeer(
+            '127.0.0.1',
+            listener.port,
+            allowLoopback: true,
+          );
           await expectLater(
             p.a.openPeerSession(dialed, initiator: true, expectPeer: expect),
             throwsA(isA<PeerException>()),
@@ -665,7 +677,11 @@ Future<(Object, Object)> _rawAnswer(
   final listener = await listenPeer('127.0.0.1', 0);
   try {
     final accepted = listener.connections.first;
-    final dialed = await dialPeer('127.0.0.1', listener.port);
+    final dialed = await dialPeer(
+      '127.0.0.1',
+      listener.port,
+      allowLoopback: true,
+    );
     final served = await accepted;
     final opened = await Future.wait([
       p.a.openPeerSession(dialed, initiator: true, expectPeer: p.b.device.id),
@@ -698,7 +714,11 @@ Future<(Object, Object)> _rawVector(_Pair p) async {
   final listener = await listenPeer('127.0.0.1', 0);
   try {
     final accepted = listener.connections.first;
-    final dialed = await dialPeer('127.0.0.1', listener.port);
+    final dialed = await dialPeer(
+      '127.0.0.1',
+      listener.port,
+      allowLoopback: true,
+    );
     final served = await accepted;
     final opened = await Future.wait([
       p.a.openPeerSession(dialed, initiator: true, expectPeer: p.b.device.id),

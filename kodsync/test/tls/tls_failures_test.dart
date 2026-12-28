@@ -71,7 +71,11 @@ void main() {
       final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(server.close);
       server.listen((_) {});
-      final transport = await dialPeer('127.0.0.1', server.port);
+      final transport = await dialPeer(
+        '127.0.0.1',
+        server.port,
+        allowLoopback: true,
+      );
       await expectLater(
         TlsSession.connectChain(
           transport,
@@ -89,7 +93,11 @@ void main() {
       final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(server.close);
       server.listen((_) {});
-      final transport = await dialPeer('127.0.0.1', server.port);
+      final transport = await dialPeer(
+        '127.0.0.1',
+        server.port,
+        allowLoopback: true,
+      );
       final good = certificatePemOf(TlsIdentity.fromSeed(seedOf(91)));
       await expectLater(
         TlsSession.connectChain(
@@ -187,7 +195,11 @@ void main() {
           'MLKEM1024',
         ]);
         addTearDown(served.kill);
-        final transport = await dialPeer('127.0.0.1', port);
+        final transport = await dialPeer(
+          '127.0.0.1',
+          port,
+          allowLoopback: true,
+        );
         await expectLater(
           TlsSession.connectChain(
             transport,
@@ -227,7 +239,11 @@ void main() {
           'MLKEM1024',
         ]);
         addTearDown(served.kill);
-        final transport = await dialPeer('127.0.0.1', port);
+        final transport = await dialPeer(
+          '127.0.0.1',
+          port,
+          allowLoopback: true,
+        );
         final session = await TlsSession.connectChain(
           transport,
           hostname: '127.0.0.1',
@@ -256,7 +272,7 @@ void main() {
         'MLKEM1024',
       ]);
       addTearDown(served.kill);
-      final transport = await dialPeer('127.0.0.1', port);
+      final transport = await dialPeer('127.0.0.1', port, allowLoopback: true);
       await expectLater(
         TlsSession.connectChain(
           transport,
@@ -284,7 +300,7 @@ void main() {
         'MLKEM1024',
       ]);
       addTearDown(served.kill);
-      final transport = await dialPeer('127.0.0.1', port);
+      final transport = await dialPeer('127.0.0.1', port, allowLoopback: true);
       final session = await TlsSession.connectChain(
         transport,
         hostname: 'localhost',

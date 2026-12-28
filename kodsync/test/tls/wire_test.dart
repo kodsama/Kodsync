@@ -70,7 +70,10 @@ void main() {
       final request = http.Request('POST', front.url.resolve('/x'))
         ..headers['content-length'] = '999'
         ..body = 'hi';
-      await ProfileHttpClient(anchorsPem: front.anchors).send(request);
+      await ProfileHttpClient(
+        anchorsPem: front.anchors,
+        allowLoopback: true,
+      ).send(request);
       final lengths = RegExp(
         r'content-length: (\d+)',
         caseSensitive: false,
@@ -99,8 +102,10 @@ void main() {
       });
       final front = await TlsFront.start(server.port);
       addTearDown(front.close);
-      final response = await ProfileHttpClient(anchorsPem: front.anchors)
-          .send(http.Request('GET', front.url.resolve('/e')));
+      final response = await ProfileHttpClient(
+        anchorsPem: front.anchors,
+        allowLoopback: true,
+      ).send(http.Request('GET', front.url.resolve('/e')));
       final events = <String>[];
       await for (final text in response.stream.transform(utf8.decoder)) {
         events.add(text);
@@ -117,7 +122,7 @@ void main() {
         final request = http.Request('GET', Uri.parse('https://127.0.0.1:9/x'))
           ..headers['X-Token'] = 'a\r\nInjected: yes';
         await expectLater(
-          ProfileHttpClient().send(request),
+          ProfileHttpClient(allowLoopback: true).send(request),
           throwsA(isA<ArgumentError>()),
         );
       },
@@ -137,7 +142,11 @@ void main() {
           socket.add([0x83, 0x00]);
           await socket.flush();
         });
-        final tcp = await dialPeer('127.0.0.1', server.port);
+        final tcp = await dialPeer(
+          '127.0.0.1',
+          server.port,
+          allowLoopback: true,
+        );
         final channel = await WebSocketChannel.connect(
           tcp,
           host: '127.0.0.1',

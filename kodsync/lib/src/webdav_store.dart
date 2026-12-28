@@ -13,14 +13,23 @@ import 'tls/https_client.dart';
 /// redirect could send them elsewhere.
 class WebDavStore implements FolderStore {
   /// [trustAnchorsPem] are the PEM roots the server's certificate must chain
-  /// to, for a server under a private CA. Null uses the system's roots. A
-  /// [client] the caller passes is used as it is, and its anchors are its own.
+  /// to, for a server under a private CA. Null uses the system's roots.
+  /// [allowLoopback] lets [base] name a loopback address; the app sets it only
+  /// for a server it configured itself, never for an origin a member supplied.
+  /// A [client] the caller passes is used as it is, and its anchors and loopback
+  /// policy are its own.
   WebDavStore(
     this.base, {
     this.headers = const {},
     http.Client? client,
     List<String>? trustAnchorsPem,
-  }) : _client = client ?? ProfileHttpClient(anchorsPem: trustAnchorsPem),
+    bool allowLoopback = false,
+  }) : _client =
+           client ??
+           ProfileHttpClient(
+             anchorsPem: trustAnchorsPem,
+             allowLoopback: allowLoopback,
+           ),
        _ownsClient = client == null {
     // Credentials in the URL would reach every request and any error text, so
     // they are refused here, and the message does not repeat them.

@@ -44,7 +44,11 @@ void main() {
     final source = await freePort();
     final api = SyncApi(
       front.url,
-      client: ProfileHttpClient(sourcePort: source, anchorsPem: front.anchors),
+      client: ProfileHttpClient(
+        sourcePort: source,
+        anchorsPem: front.anchors,
+        allowLoopback: true,
+      ),
     );
     final topic = Uint8List.fromList(List<int>.filled(32, 7));
 
@@ -63,7 +67,12 @@ void main() {
     final arrived = listener.first;
     final source = await freePort();
 
-    final left = await dialPeerFrom('127.0.0.1', listener.port, source);
+    final left = await dialPeerFrom(
+      '127.0.0.1',
+      listener.port,
+      source,
+      allowLoopback: true,
+    );
     addTearDown(left.close);
     final right = await arrived;
     addTearDown(right.destroy);
@@ -81,7 +90,12 @@ void main() {
     final dialer = deviceIdentity(41);
     final listened = deviceIdentity(42);
 
-    final left = await dialPeerFrom('127.0.0.1', listener.port, source);
+    final left = await dialPeerFrom(
+      '127.0.0.1',
+      listener.port,
+      source,
+      allowLoopback: true,
+    );
     final right = await arrived;
     addTearDown(right.destroy);
 

@@ -163,7 +163,7 @@ Future<PeerChannel> dialPeer(
   String host,
   int port, {
   Duration timeout = kPeerTimeout,
-  bool allowLoopback = true,
+  bool allowLoopback = false,
   @visibleForTesting Lookup? lookup,
 }) async {
   final socket = await _connectAny(
@@ -282,7 +282,7 @@ Future<PeerChannel> dialPeerFrom(
   int port,
   int sourcePort, {
   Duration timeout = kPunchAttemptTimeout,
-  bool allowLoopback = true,
+  bool allowLoopback = false,
 }) async {
   final socket = await _connectAny(
     await _dialable(host, allowLoopback: allowLoopback, timeout: timeout),
@@ -309,7 +309,7 @@ bool isPunchTarget(String host) {
 /// the name is resolved, so a name that resolves to loopback is refused too.
 Future<List<InternetAddress>> _dialable(
   String host, {
-  bool allowLoopback = true,
+  bool allowLoopback = false,
   required Duration timeout,
   Lookup? lookup,
 }) async {

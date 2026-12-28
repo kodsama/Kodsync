@@ -113,7 +113,7 @@ void main() {
   if (realUrl != null) {
     folderStoreContract(
       'WebDavStore (real server)',
-      () async => WebDavStore(Uri.parse(realUrl)),
+      () async => WebDavStore(Uri.parse(realUrl), allowLoopback: true),
       reset: (s) async {
         for (final dir in ['feeds', 'offers', 'blobs']) {
           await s.delete(dir);
@@ -239,7 +239,7 @@ void main() {
         'http://localhost/dav/',
       ]) {
         expect(
-          () => WebDavStore(Uri.parse(base)),
+          () => WebDavStore(Uri.parse(base), allowLoopback: true),
           throwsArgumentError,
           reason: base,
         );

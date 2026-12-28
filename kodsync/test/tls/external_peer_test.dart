@@ -341,7 +341,11 @@ void main() {
       ], once: false);
       // A probe that sends nothing waits out the server's start-up.
       await (await _dialWhenListening(port)).close();
-      final client = ProfileHttpClient(anchorsPem: [pem], timeout: _wait);
+      final client = ProfileHttpClient(
+        anchorsPem: [pem],
+        timeout: _wait,
+        allowLoopback: true,
+      );
       addTearDown(client.close);
       final response = await client.get(Uri.parse('https://localhost:$port/'));
       expect(response.statusCode, 200);

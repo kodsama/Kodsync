@@ -76,7 +76,11 @@ void main() {
           ),
         );
       });
-      final client = ProfileHttpClient(anchorsPem: [pem], timeout: _wait);
+      final client = ProfileHttpClient(
+        anchorsPem: [pem],
+        timeout: _wait,
+        allowLoopback: true,
+      );
       addTearDown(client.close);
       final response = await client.get(
         Uri.parse('https://localhost:${server.port}/x'),
@@ -100,7 +104,11 @@ void main() {
           ),
         );
       });
-      final client = ProfileHttpClient(anchorsPem: [pem], timeout: _wait);
+      final client = ProfileHttpClient(
+        anchorsPem: [pem],
+        timeout: _wait,
+        allowLoopback: true,
+      );
       addTearDown(client.close);
       final response = await client.get(
         Uri.parse('https://localhost:${server.port}/'),
@@ -121,7 +129,11 @@ void main() {
         );
         await session.close(); // close_notify ends the body
       });
-      final client = ProfileHttpClient(anchorsPem: [pem], timeout: _wait);
+      final client = ProfileHttpClient(
+        anchorsPem: [pem],
+        timeout: _wait,
+        allowLoopback: true,
+      );
       addTearDown(client.close);
       final response = await client.get(
         Uri.parse('https://localhost:${server.port}/'),
@@ -140,7 +152,11 @@ void main() {
         );
         raw.destroy(); // a cut connection: no close_notify
       }).catchError((Object _) {});
-      final client = ProfileHttpClient(anchorsPem: [pem], timeout: _wait);
+      final client = ProfileHttpClient(
+        anchorsPem: [pem],
+        timeout: _wait,
+        allowLoopback: true,
+      );
       addTearDown(client.close);
       await expectLater(
         client.get(Uri.parse('https://localhost:${server.port}/')),
@@ -162,7 +178,11 @@ void main() {
           ),
         );
       });
-      final client = ProfileHttpClient(anchorsPem: [pem], timeout: _wait);
+      final client = ProfileHttpClient(
+        anchorsPem: [pem],
+        timeout: _wait,
+        allowLoopback: true,
+      );
       addTearDown(client.close);
       final response = await client.post(
         Uri.parse('https://localhost:${server.port}/put'),
@@ -187,6 +207,7 @@ void main() {
         anchorsPem: [pem],
         timeout: _wait,
         maxBodyBytes: 4,
+        allowLoopback: true,
       );
       addTearDown(client.close);
       await expectLater(
@@ -204,7 +225,11 @@ void main() {
         identity,
         (_, _) async {},
       ).catchError((Object _) {});
-      final client = ProfileHttpClient(anchorsPem: [pem], timeout: _wait);
+      final client = ProfileHttpClient(
+        anchorsPem: [pem],
+        timeout: _wait,
+        allowLoopback: true,
+      );
       addTearDown(client.close);
       // The certificate names localhost; the IP address does not match it.
       await expectLater(
@@ -243,7 +268,7 @@ void main() {
         dialed = true;
         socket.destroy();
       });
-      final client = ProfileHttpClient(timeout: _wait);
+      final client = ProfileHttpClient(timeout: _wait, allowLoopback: true);
       addTearDown(client.close);
       for (final url in [
         'http://example.com/',
@@ -277,6 +302,7 @@ void main() {
         anchorsPem: [pem],
         sourcePort: source,
         timeout: _wait,
+        allowLoopback: true,
       );
       addTearDown(client.close);
       await client.get(Uri.parse('https://localhost:${server.port}/'));
@@ -299,8 +325,10 @@ void main() {
       final front = await TlsFront.start(server.port);
       addTearDown(front.close);
       try {
-        final response = await ProfileHttpClient(anchorsPem: front.anchors)
-            .get(front.url.resolve('/x'));
+        final response = await ProfileHttpClient(
+          anchorsPem: front.anchors,
+          allowLoopback: true,
+        ).get(front.url.resolve('/x'));
         return response.bodyBytes;
       } on Object catch (e) {
         return e;
@@ -404,8 +432,10 @@ void main() {
         });
         final front = await TlsFront.start(server.port);
         addTearDown(front.close);
-        final response = await ProfileHttpClient(anchorsPem: front.anchors)
-            .head(front.url.resolve('/x'));
+        final response = await ProfileHttpClient(
+          anchorsPem: front.anchors,
+          allowLoopback: true,
+        ).head(front.url.resolve('/x'));
         expect(response.statusCode, 200);
         expect(response.bodyBytes, isEmpty);
       },
@@ -438,7 +468,11 @@ void main() {
         }
         await socket.flush();
       });
-      final transport = await dialPeer('127.0.0.1', server.port);
+      final transport = await dialPeer(
+        '127.0.0.1',
+        server.port,
+        allowLoopback: true,
+      );
       final channel = await WebSocketChannel.connect(
         transport,
         host: '127.0.0.1',

@@ -647,6 +647,7 @@ void main() {
         final dialed = await dialPeer(
           '127.0.0.1',
           int.parse(serve.endpoint.split(':').last),
+          allowLoopback: true,
         );
         final session = await b.sync.openPeerSession(
           dialed,

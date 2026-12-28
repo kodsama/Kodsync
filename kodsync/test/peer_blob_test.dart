@@ -135,7 +135,7 @@ void main() {
       try {
         final (host, port) = _split(server.endpoint);
         Future<PeerSession> open() async => p.b.sync.openPeerSession(
-          await dialPeer(host, port),
+          await dialPeer(host, port, allowLoopback: true),
           initiator: true,
           expectPeer: p.a.sync.device.id,
         );
@@ -178,7 +178,11 @@ void main() {
       final PeerSession member;
       try {
         final accepted = listener.connections.first;
-        final dialed = await dialPeer('127.0.0.1', listener.port);
+        final dialed = await dialPeer(
+          '127.0.0.1',
+          listener.port,
+          allowLoopback: true,
+        );
         final served = await accepted;
         final opened = await Future.wait([
           p.b.sync.openPeerSession(

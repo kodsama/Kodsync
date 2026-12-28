@@ -13,8 +13,11 @@ String _propfind(List<String> hrefs) =>
     '${[for (final h in hrefs) '<D:response><D:href>$h</D:href></D:response>'].join()}'
     '</D:multistatus>';
 
-WebDavStore _store(http.Client client) =>
-    WebDavStore(Uri.parse('https://sync.test/dav/'), client: client);
+WebDavStore _store(http.Client client) => WebDavStore(
+  Uri.parse('https://sync.test/dav/'),
+  client: client,
+  allowLoopback: true,
+);
 
 void main() {
   group('listing hrefs', () {
@@ -121,7 +124,7 @@ void main() {
     test('userinfo is refused and the message does not repeat it', () {
       final url = Uri.parse('https://user:hunter2@sync.test/dav/');
       expect(
-        () => WebDavStore(url),
+        () => WebDavStore(url, allowLoopback: true),
         throwsA(
           isA<ArgumentError>().having(
             (e) => e.toString(),
@@ -134,7 +137,10 @@ void main() {
 
     test('userinfo on plain http is refused too', () {
       expect(
-        () => WebDavStore(Uri.parse('http://user:hunter2@127.0.0.1/dav/')),
+        () => WebDavStore(
+          Uri.parse('http://user:hunter2@127.0.0.1/dav/'),
+          allowLoopback: true,
+        ),
         throwsArgumentError,
       );
     });
