@@ -76,8 +76,9 @@ Write checks the server runs:
   device id the pool has held, removed ones included, or for a public key a device of the pool has
   held, is refused. A rekey to a public key another device of the pool holds or has held is refused
   too. A kit entry naming a public key a device of the pool holds or has held is refused, since the
-  kit's device row would sign in as that device. A recovery complete admits the device it names and
-  changes nothing else.
+  kit's device row would sign in as that device. An add naming the keys of an open recovery is refused
+  too. A recovery complete admits the device it names and changes nothing else; the kit is spent only
+  when that device got in.
 - Within a segment, the entries after an applied `delete` apply nothing. A chain entry whose seq is
   past 2^63 - 1 is not an entry. Each chain entry of a segment costs its writer one write of the
   device budget, since the server verifies it.

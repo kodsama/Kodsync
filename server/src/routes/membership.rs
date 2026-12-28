@@ -377,9 +377,11 @@ pub(crate) async fn apply_entry(
             // it cannot sign in or write. Recovery is not capped, since each kit
             // admits one device.
             // A recovery open for the device refuses its add, as the devices do.
-            let recovering = open_recovery(conn, &pool.id)
-                .await?
-                .is_some_and(|open| open.device_id == device_id);
+            // Its keys are refused too: an add under another id would take
+            // them, and the complete could then admit nothing.
+            let recovering = open_recovery(conn, &pool.id).await?.is_some_and(|open| {
+                open.device_id == device_id || open.sign_pub == sign_pub || open.box_pub == box_pub
+            });
             if !recovering && live_devices(conn, &pool.id).await? < max_devices {
                 invite(conn, pool, &device_id, &sign_pub, &box_pub, now).await?
             } else {
@@ -429,7 +431,9 @@ pub(crate) async fn apply_entry(
                 && open.device_id == device_id
                 && now_ms - open.started_ms >= RECOVERY_MIN_WAIT_MS
             {
-                invite(
+                // The kit is spent only when the device got in, so the chain's
+                // complete never burns the kit and admits nothing.
+                let invited = invite(
                     conn,
                     pool,
                     &open.device_id,
@@ -438,8 +442,10 @@ pub(crate) async fn apply_entry(
                     now,
                 )
                 .await?;
-                spend_kit(conn, &pool.id).await?;
-                true
+                if invited {
+                    spend_kit(conn, &pool.id).await?;
+                }
+                invited
             } else {
                 false
             }

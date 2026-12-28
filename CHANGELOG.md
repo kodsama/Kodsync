@@ -66,6 +66,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 ### Security
 
+- Server: an add naming the keys of an open recovery, under another device id, is not admitted. A
+  recovery complete spends the kit only when it admitted the recovering device.
 - An epoch wrap whose key a device already held was accepted without checking its auth against
   the chain, and that auth was then sealed into welcomes and kits. It is now checked first.
 - Release: the build job builds the image twice and stops when the two differ. CI resolves Dart

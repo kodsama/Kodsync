@@ -827,6 +827,66 @@ async fn a_recovery_start_admits_nothing_and_its_complete_admits_the_device() {
     h.sign_in(&pool.id, &lost).await.expect(200);
 }
 
+/// An add under another id with the keys of an open recovery would take them,
+/// and the complete could then admit nothing. It is refused, and the recovery
+/// completes.
+#[tokio::test]
+async fn an_add_cannot_take_the_keys_of_an_open_recovery() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let seed = random::<32>();
+    let lost = Dev::new();
+    let lost = Dev {
+        key: SignKey::from_seed(&seed),
+        ..lost
+    };
+    let twin = Dev {
+        key: SignKey::from_seed(&seed),
+        id: Dev::new().id,
+        box_pub: lost.box_pub.clone(),
+    };
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "lost.start", start)
+        .await
+        .expect(201);
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        0,
+        &[chain(
+            &pool,
+            &pool.owner,
+            1,
+            Kind::Add,
+            &device_payload(&twin),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &twin)
+        .await
+        .expect_error(401, "signature_invalid");
+    at(&now, START_MS + WAIT_MS);
+    let complete = kit_entry(
+        &pool,
+        &pool.recovery,
+        2,
+        Kind::RecoverComplete,
+        &remove_payload(&lost.id),
+    );
+    h.write_recovery(&pool, "lost.complete", complete)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost).await.expect(200);
+}
+
 #[tokio::test]
 async fn a_recovery_completes_only_once_the_wait_has_passed_on_the_store_clock() {
     let (h, now) = timed().await;
