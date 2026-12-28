@@ -43,6 +43,8 @@ void main() {
     // comes within the timeout, so only the bring-up's total can end the wait.
     unawaited(() async {
       final client = await server.first;
+      // The dialer resets the socket when it gives up: that is the cut.
+      unawaited(client.done.then<void>((_) {}, onError: (Object _) {}));
       try {
         client.add([0x16, 0x03, 0x03, 0x40, 0x00]);
         for (var i = 0; i < 150; i++) {

@@ -142,6 +142,8 @@ void main() {
     );
     final socket = await Socket.connect('127.0.0.1', port);
     addTearDown(socket.destroy);
+    // The listener may reset the socket when it cuts it: that is the cut.
+    unawaited(socket.done.then<void>((_) {}, onError: (Object _) {}));
     // A handshake record header that promises a 16 KiB body, so the listener
     // keeps reading while each byte that follows arrives late.
     socket.add([0x16, 0x03, 0x03, 0x40, 0x00]);
@@ -154,7 +156,10 @@ void main() {
     });
     addTearDown(trickle.cancel);
     await expectLater(
-      socket.drain<void>().timeout(const Duration(seconds: 20)),
+      socket
+          .drain<void>()
+          .then<void>((_) {}, onError: (Object _) {})
+          .timeout(const Duration(seconds: 20)),
       completes,
       reason: 'the handshake is cut at the inbound bound, before 30 s',
     );
