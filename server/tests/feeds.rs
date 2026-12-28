@@ -1580,8 +1580,9 @@ async fn a_device_past_its_byte_budget_is_refused_and_another_device_is_not() {
         .expect(200);
 }
 
-/// A read costs the file's size: with 1000 KiB left, a 1 MiB file is refused and
-/// a one-byte file, which costs one KiB, is not.
+/// A read costs the file's size: with 1000 KiB left, a one-byte file, which
+/// costs one KiB, is read, and a 1 MiB file is refused. The small read goes first:
+/// a shared limiter counts a refused read too.
 #[tokio::test]
 async fn a_read_is_charged_the_size_of_the_file() {
     let (h, _) = timed().await;
@@ -1599,12 +1600,12 @@ async fn a_read_is_charged_the_size_of_the_file() {
         .check_n(&owner_key, 128 * 1024 - 1000)
         .await
         .expect("the budget has room to spend");
-    h.get_file(&pool.id, &pool.token, "wraps/big")
-        .await
-        .expect_error(429, "rate_limited");
     h.get_file(&pool.id, &pool.token, "wraps/small")
         .await
         .expect(200);
+    h.get_file(&pool.id, &pool.token, "wraps/big")
+        .await
+        .expect_error(429, "rate_limited");
 }
 
 #[tokio::test]
