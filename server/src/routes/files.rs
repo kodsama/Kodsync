@@ -116,10 +116,21 @@ fn prefix_range(prefix: &str) -> (String, String) {
 /// Charges a read to the reader's device, so one device cannot hold the
 /// database connections with reads.
 async fn charge_read(state: &AppState, auth: &Auth) -> Result<(), ApiError> {
+    state.limits.device_reads.check(&read_key(auth)).await
+}
+
+fn read_key(auth: &Auth) -> String {
+    format!("{}/{}", auth.pool_id, auth.device_id)
+}
+
+/// Charges a file's size to the reader's device. It runs before the file is
+/// loaded, so a refused read costs the server a length and no file bytes.
+async fn charge_bytes(state: &AppState, auth: &Auth, len: i64) -> Result<(), ApiError> {
+    let kib = u32::try_from(len / 1024 + 1).unwrap_or(u32::MAX);
     state
         .limits
-        .device_reads
-        .check(&format!("{}/{}", auth.pool_id, auth.device_id))
+        .device_read_kib
+        .check_n(&read_key(auth), kib)
         .await
 }
 
@@ -223,15 +234,24 @@ pub async fn get(
     auth.for_pool(&pool_id)?;
     check_path(&path)?;
     charge_read(&state, &auth).await?;
-    let row: Option<(Vec<u8>, i64)> =
-        sqlx::query_as("SELECT data, written_ms FROM pool_files WHERE pool_id = $1 AND path = $2")
+    let sized: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT CAST(LENGTH(data) AS BIGINT), written_ms FROM pool_files WHERE pool_id = $1 AND path = $2",
+    )
+    .bind(&pool_id)
+    .bind(&path)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((len, written_ms)) = sized else {
+        return Err(ApiError::not_found());
+    };
+    charge_bytes(&state, &auth, len).await?;
+    let data: Vec<u8> =
+        sqlx::query_scalar("SELECT data FROM pool_files WHERE pool_id = $1 AND path = $2")
             .bind(&pool_id)
             .bind(&path)
             .fetch_optional(&state.db)
-            .await?;
-    let Some((data, written_ms)) = row else {
-        return Err(ApiError::not_found());
-    };
+            .await?
+            .ok_or_else(ApiError::not_found)?;
     let mut response = data.into_response();
     let headers = response.headers_mut();
     headers.insert(

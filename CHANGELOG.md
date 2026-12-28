@@ -20,6 +20,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   reads, listings, sign-in and file deletes still work, so devices read the tombstone. The pool is
   purged 90 days after the server applies its delete. A recovery into a deleted pool is refused at
   its start.
+- Server: a device may read 128 MiB of files a minute, each file counted by its size in KiB. Past it a
+  file read answers `429 rate_limited`, so a large blob download takes several minutes.
+- Server: a connection whose peer takes no bytes for 30 seconds while a response waits is closed.
 - Server: each chain entry of a segment counts as one write against its device's budget (2048 a
   minute), so a segment of many entries can answer `429 rate_limited`.
 - Server: a registration carries at most 1024 chain entries after its genesis. More answers

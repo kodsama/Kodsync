@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 
 use axum::Router;
 use axum::routing::get;
-use kodsync::routes::{HEADER_READ_TIMEOUT, serve};
+use kodsync::routes::{HEADER_READ_TIMEOUT, WRITE_STALL_TIMEOUT, serve};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -171,4 +171,61 @@ async fn shutdown_returns_while_a_stream_stays_open() {
         .await
         .expect("serve returns while the stream is open")
         .expect("serve task");
+}
+
+/// A peer that stops reading a body that never ends is cut at the stall timeout,
+/// so the body and its slot are freed. Small socket buffers on both ends make the
+/// body block at once: loopback buffers grow far larger than a test body.
+#[tokio::test]
+async fn a_peer_that_stops_reading_a_body_is_dropped() {
+    use axum::body::{Body, Bytes};
+    use tokio::net::TcpSocket;
+
+    let server = TcpSocket::new_v4().expect("socket");
+    server.set_send_buffer_size(4096).expect("send buffer");
+    server
+        .bind("127.0.0.1:0".parse().expect("address"))
+        .expect("bind");
+    let listener = server.listen(16).expect("listen");
+    let addr = listener.local_addr().expect("address");
+    let app = Router::new().route(
+        "/",
+        get(|| async {
+            let chunks = futures_util::stream::repeat(Ok::<_, std::convert::Infallible>(
+                Bytes::from(vec![0u8; 64 * 1024]),
+            ));
+            Body::from_stream(chunks)
+        }),
+    );
+    tokio::spawn(serve(listener, app, 1024, std::future::pending()));
+
+    let client = TcpSocket::new_v4().expect("socket");
+    client.set_recv_buffer_size(4096).expect("receive buffer");
+    let mut stream = client.connect(addr).await.expect("connect");
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: t\r\n\r\n")
+        .await
+        .expect("send a request");
+
+    tokio::time::sleep(WRITE_STALL_TIMEOUT + std::time::Duration::from_secs(5)).await;
+    let mut cut = false;
+    let mut received = 0;
+    let mut chunk = vec![0u8; 64 * 1024];
+    // Without the cut the body never ends, so the read stops at a byte limit.
+    while received < 64 * 1024 * 1024 {
+        let read = tokio::time::timeout(std::time::Duration::from_secs(5), stream.read(&mut chunk));
+        match read.await {
+            Ok(Ok(0) | Err(_)) => {
+                cut = true;
+                break;
+            }
+            Ok(Ok(read)) => received += read,
+            // Silence past the deadline: the server still holds the body open.
+            Err(_) => break,
+        }
+    }
+    assert!(
+        cut,
+        "the server kept a body open to a peer that read nothing"
+    );
 }

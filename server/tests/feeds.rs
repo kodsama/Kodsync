@@ -1494,6 +1494,59 @@ async fn a_device_past_its_read_budget_is_refused_and_another_device_is_not() {
         .expect(200);
 }
 
+/// The byte budget counts KiB, 128 MiB a minute: the owner's reads are refused
+/// once it is spent, and another device's are not.
+#[tokio::test]
+async fn a_device_past_its_byte_budget_is_refused_and_another_device_is_not() {
+    let (h, _) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    h.put_file(&pool.id, &pool.token, "wraps/small", vec![1])
+        .await
+        .expect(201);
+    let owner_key = format!("{}/{}", pool.id, pool.owner.id);
+    h.state
+        .limits
+        .device_read_kib
+        .check_n(&owner_key, 128 * 1024)
+        .await
+        .expect("the budget has room to spend");
+    h.get_file(&pool.id, &pool.token, "wraps/small")
+        .await
+        .expect_error(429, "rate_limited");
+    h.get_file(&pool.id, &bob_token, "wraps/small")
+        .await
+        .expect(200);
+}
+
+/// A read costs the file's size: with 1000 KiB left, a 1 MiB file is refused and
+/// a one-byte file, which costs one KiB, is not.
+#[tokio::test]
+async fn a_read_is_charged_the_size_of_the_file() {
+    let (h, _) = timed().await;
+    let pool = h.create_pool("notes").await;
+    h.put_file(&pool.id, &pool.token, "wraps/small", vec![1])
+        .await
+        .expect(201);
+    h.put_file(&pool.id, &pool.token, "wraps/big", vec![1; 1 << 20])
+        .await
+        .expect(201);
+    let owner_key = format!("{}/{}", pool.id, pool.owner.id);
+    h.state
+        .limits
+        .device_read_kib
+        .check_n(&owner_key, 128 * 1024 - 1000)
+        .await
+        .expect("the budget has room to spend");
+    h.get_file(&pool.id, &pool.token, "wraps/big")
+        .await
+        .expect_error(429, "rate_limited");
+    h.get_file(&pool.id, &pool.token, "wraps/small")
+        .await
+        .expect(200);
+}
+
 #[tokio::test]
 async fn a_recovery_file_that_is_not_a_kit_entry_is_stored_and_ignored() {
     let h = Harness::new().await;

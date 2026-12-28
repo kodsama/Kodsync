@@ -18,6 +18,11 @@ use crate::relay::Relay;
 const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
 const DAY: Duration = Duration::from_secs(86_400);
+/// 128 MiB a minute per device. A sync of a few MiB never reaches it, and a blob
+/// download of a gigabyte takes several minutes. A response the peer stops reading
+/// holds its slot until the stall timeout, so this caps how many one device can
+/// pin at once: 16 of 8 MiB files a minute.
+const DEVICE_READ_KIB_PER_MINUTE: u32 = 128 * 1024;
 
 /// Per address unless the name says otherwise. On Postgres every limit is
 /// shared by all processes; on SQLite each process counts its own requests.
@@ -51,6 +56,11 @@ pub struct Limits {
     /// Reads per device, keyed by pool and device. A sync reads every file it
     /// has not seen, so the budget is far above what a device writes.
     pub device_reads: RateLimiter,
+    /// Bytes of files read per device, in KiB, each file charged its size. Without
+    /// it a device's read budget counts requests, so 20,000 reads of 8 MiB files a
+    /// minute would pin the server's memory and slots. A file costs 1 KiB more than
+    /// its size in KiB, so an empty file still counts.
+    pub device_read_kib: RateLimiter,
     /// Failed bearer lookups per site. A bearer that matches no session costs a read;
     /// past the budget the site gets `429` instead.
     pub bearer_failures: RateLimiter,
@@ -84,6 +94,7 @@ impl Limits {
             admin_failures: limiter("admin_failures", 10, MINUTE),
             device_writes: limiter("device_writes", 2048, MINUTE),
             device_reads: limiter("device_reads", 20_000, MINUTE),
+            device_read_kib: limiter("device_read_kib", DEVICE_READ_KIB_PER_MINUTE, MINUTE),
             bearer_failures: limiter("bearer_failures", 300, MINUTE),
         }
     }

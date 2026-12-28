@@ -678,7 +678,12 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
   applies as a start or complete. A member relaying another device's segment does not move its cost.
   Files written before these budgets count against nobody. A recovery file is at most one chain entry, 20 KB.
 - **Read budget on a server route**: each device may make 20,000 file reads a minute, listing and
-  reading alike, and past it answers `429 rate_limited`. Writes have their own budget.
+  reading alike, and past it answers `429 rate_limited`. A file read also costs its size: each device
+  may read 128 MiB of files a minute, a file counted in KiB and one KiB more than its size. A read past
+  that answers `429 rate_limited` before the file is loaded. Writes have their own budget.
+- **Stalled responses on a server route**: a connection whose peer takes no bytes for 30 seconds while a
+  response waits is closed. The response's in-flight slot and its bytes go with it. The timer runs on the
+  socket, because the server stops producing a body while its peer reads nothing.
 - **Metadata**: file counts, padded sizes (the bucket: a coarse length class, never the exact length),
   write timing, device count, platforms, app and library versions.
 - **Blob metadata**: a server route sees each blob's random id, its chunk count, the times chunks are

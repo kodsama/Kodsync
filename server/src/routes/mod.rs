@@ -72,6 +72,90 @@ pub async fn serve_admin(state: AppState, addr: &str) -> std::io::Result<std::ne
 /// connection opened, or after its last response, is dropped.
 pub const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// A write the peer does not let progress for this long drops its connection.
+/// A response body keeps its in-flight slot and its bytes until it is sent, and
+/// hyper stops polling the body while the peer reads nothing, so only the socket
+/// can notice. Thirty seconds outlasts a Wi-Fi handover or a phone's radio
+/// sleep, and is short enough that stalled readers cannot hold slots for long.
+pub const WRITE_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Fails a write or flush that has been pending for `WRITE_STALL_TIMEOUT`.
+/// Progress is any write that completes. Reads are not timed: an idle keep-alive
+/// connection is `HEADER_READ_TIMEOUT`'s business.
+struct WriteStall<S> {
+    inner: S,
+    /// Armed by the first pending write, cleared by the next one that completes.
+    stalled: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+impl<S> WriteStall<S> {
+    fn new(inner: S) -> Self {
+        Self {
+            inner,
+            stalled: None,
+        }
+    }
+
+    fn progress<T>(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        poll: std::task::Poll<std::io::Result<T>>,
+    ) -> std::task::Poll<std::io::Result<T>> {
+        if !poll.is_pending() {
+            self.stalled = None;
+            return poll;
+        }
+        let timer = self
+            .stalled
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(WRITE_STALL_TIMEOUT)));
+        match timer.as_mut().poll(cx) {
+            std::task::Poll::Ready(()) => std::task::Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the peer stopped reading",
+            ))),
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WriteStall<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for WriteStall<S> {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        let poll = std::pin::Pin::new(&mut this.inner).poll_write(cx, buf);
+        this.progress(cx, poll)
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let poll = std::pin::Pin::new(&mut this.inner).poll_flush(cx);
+        this.progress(cx, poll)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 /// How long `serve` waits for open connections after shutdown. Past it, the
 /// caller returns and the runtime closes the rest.
 const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
@@ -128,7 +212,7 @@ pub async fn serve(
         let connection = hyper::server::conn::http1::Builder::new()
             .timer(TokioTimer::new())
             .header_read_timeout(HEADER_READ_TIMEOUT)
-            .serve_connection(TokioIo::new(stream), service)
+            .serve_connection(TokioIo::new(WriteStall::new(stream)), service)
             .with_upgrades();
         let mut stopped = stopped.clone();
         let open = open.clone();
@@ -290,5 +374,53 @@ mod tests {
             .expect("body");
         let body = String::from_utf8(bytes.to_vec()).expect("utf-8");
         assert!(body.contains("\"request_timeout\""), "{body}");
+    }
+
+    /// A peer that never reads leaves the write pending until the stall timeout.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_its_peer_never_reads_fails_at_the_stall_timeout() {
+        use tokio::io::AsyncWriteExt;
+        let (_peer, side) = tokio::io::duplex(16);
+        let mut stalled = WriteStall::new(side);
+        let started = tokio::time::Instant::now();
+        let write = tokio::spawn(async move { stalled.write_all(&[0u8; 64]).await });
+        let error = write.await.expect("task").expect_err("the write fails");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() >= WRITE_STALL_TIMEOUT);
+    }
+
+    /// Each stall ends before the timeout, so the write finishes and is not cut.
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_reads_within_each_stall_window_is_kept() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut peer, side) = tokio::io::duplex(16);
+        let mut side = WriteStall::new(side);
+        let reader = tokio::spawn(async move {
+            let mut got = Vec::new();
+            for _ in 0..4 {
+                tokio::time::sleep(WRITE_STALL_TIMEOUT - std::time::Duration::from_secs(10)).await;
+                let mut chunk = [0u8; 16];
+                peer.read_exact(&mut chunk).await.expect("read a chunk");
+                got.extend_from_slice(&chunk);
+            }
+            got
+        });
+        side.write_all(&[7u8; 64])
+            .await
+            .expect("every stall ends in time");
+        side.flush().await.expect("flush");
+        side.shutdown().await.expect("shutdown");
+        assert_eq!(reader.await.expect("reader task"), vec![7u8; 64]);
+    }
+
+    #[tokio::test]
+    async fn reads_pass_through_the_stall_guard() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut peer, side) = tokio::io::duplex(64);
+        let mut side = WriteStall::new(side);
+        peer.write_all(b"hi").await.expect("send");
+        let mut got = [0u8; 2];
+        side.read_exact(&mut got).await.expect("read");
+        assert_eq!(&got, b"hi");
     }
 }
