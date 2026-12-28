@@ -2014,8 +2014,8 @@ async fn a_member_cannot_add_devices_past_the_cap() {
         .expect_error(401, "signature_invalid");
 }
 
-/// A removed device no longer counts, so the owner can admit another device in
-/// its place once the pool is at its cap.
+/// A removed device that holds no bytes no longer counts, so the owner can admit
+/// another device in its place once the pool is at its cap.
 #[tokio::test]
 async fn a_removed_device_frees_its_slot_under_the_cap() {
     let h = Harness::with_config(|c| c.max_devices_per_pool = 3).await;
@@ -2072,6 +2072,68 @@ async fn a_removed_device_frees_its_slot_under_the_cap() {
     .await
     .expect(201);
     h.token(&pool.id, &carol).await;
+}
+
+/// A removed device whose files are still stored keeps its slot, so adds and
+/// removals in turn cannot mint a fresh device budget each time.
+#[tokio::test]
+async fn a_removed_device_that_holds_bytes_keeps_its_slot() {
+    let h = Harness::with_config(|c| c.max_devices_per_pool = 3).await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let carol = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    h.write_segment(&pool, &bob_token, &bob, 0, &[(SEG_RECORD, vec![7; 4096])])
+        .await
+        .expect(201);
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[chain(
+            &pool,
+            &pool.owner,
+            2,
+            Kind::Add,
+            &device_payload(&carol),
+        )],
+    )
+    .await
+    .expect(201);
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        3,
+        &[chain(
+            &pool,
+            &pool.owner,
+            2,
+            Kind::Remove,
+            &remove_payload(&bob.id),
+        )],
+    )
+    .await
+    .expect(201);
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        4,
+        &[chain(
+            &pool,
+            &pool.owner,
+            3,
+            Kind::Add,
+            &device_payload(&carol),
+        )],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &carol)
+        .await
+        .expect_error(401, "signature_invalid");
 }
 
 /// A device that has filled its budget and then removes itself pays the budget
@@ -2209,4 +2271,33 @@ async fn a_creators_removal_passes_when_the_pool_is_full() {
     h.sign_in(&pool.id, &bob)
         .await
         .expect_error(410, "device_removed");
+}
+
+/// A member's removal exempts only its own bytes from the device budget. The
+/// records a write carries past the budget are refused, and the removal with them.
+#[tokio::test]
+async fn a_removal_does_not_exempt_the_records_it_carries() {
+    let h = Harness::with_config(|c| c.pool_bytes = 1024 * 1024).await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    add_member(&h, &pool, 1, &bob).await;
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        2,
+        &[
+            chain(
+                &pool,
+                &pool.owner,
+                2,
+                Kind::Remove,
+                &remove_payload(&bob.id),
+            ),
+            (SEG_RECORD, vec![7; 600_000]),
+        ],
+    )
+    .await
+    .expect_error(507, "device_quota_exceeded");
+    h.sign_in(&pool.id, &bob).await.expect(200);
 }

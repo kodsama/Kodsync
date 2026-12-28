@@ -24,14 +24,19 @@ pub(crate) struct Checked {
     pub(crate) writer_key: Vec<u8>,
     /// For each chain entry, the key it verified under, if any.
     pub(crate) entry_keys: Vec<Option<Vec<u8>>>,
-    /// Whether a verified entry removes another device that is still in the pool.
-    pub(crate) removes: bool,
+    /// The bytes the write is charged against its device's budget when it
+    /// carries a verified removal of another device still in the pool: the bytes
+    /// of its other entries. The removal and the segment around it are exempt, so a
+    /// removal is not refused for the budget its own bytes would cost, and the
+    /// records it carries still pay. `None` charges the whole write.
+    pub(crate) charged: Option<i64>,
 }
 
 /// Whether a verified entry removes another device that is still in the pool.
 /// A device removing itself pays the budget like any write, so a sybil cannot
 /// exempt itself. A removal already applied is an old signed entry any member
-/// can copy, so it earns no exemption either.
+/// can copy, so it earns no exemption either. The other entries of the write
+/// still pay, so a member cannot fill the pool behind a removal.
 async fn removes_member(
     conn: &mut AnyConnection,
     pool: &PoolRow,
@@ -75,12 +80,16 @@ pub(crate) async fn precheck_segment(
         return Err(invalid("the segment is not signed by its device"));
     }
     let mut entry_keys = Vec::new();
+    let mut removal_bytes = 0;
     let mut removes = false;
     for raw in segment.chain_entries() {
         let key = match Entry::parse(raw) {
             Ok(entry) => match entry_key(conn, pool, &entry).await? {
                 Some(key) if chain::verify_entry(&entry, &pool.app, &pool.id, &key) => {
-                    removes |= removes_member(conn, pool, &entry).await?;
+                    if removes_member(conn, pool, &entry).await? {
+                        removes = true;
+                        removal_bytes += entry.raw.len() as i64;
+                    }
                     Some(key)
                 }
                 _ => None,
@@ -89,10 +98,15 @@ pub(crate) async fn precheck_segment(
         };
         entry_keys.push(key);
     }
+    let entry_bytes: i64 = segment
+        .entries
+        .iter()
+        .map(|(_, bytes)| bytes.len() as i64)
+        .sum();
     Ok(Checked {
         writer_key,
         entry_keys,
-        removes,
+        charged: removes.then_some(entry_bytes - removal_bytes),
     })
 }
 
@@ -605,11 +619,17 @@ fn rekey_proven(
     })
 }
 
-/// The devices a pool holds or has invited, its kit's row included. A removed
-/// device no longer counts against the cap.
+/// The devices that count against the cap: those the pool holds or has
+/// invited, its kit's row included, and each removed device that still holds
+/// bytes on the server. A removed device's files stay until a member deletes
+/// them, so without the last term adds and removals in turn would mint a fresh
+/// device budget each time. Once its files are gone, a removed id frees its slot.
 async fn live_devices(conn: &mut AnyConnection, pool_id: &str) -> Result<i64, ApiError> {
     Ok(sqlx::query_scalar(
-        "SELECT COUNT(*) FROM devices WHERE pool_id = $1 AND status <> 'removed'",
+        "SELECT COUNT(*) FROM devices d WHERE d.pool_id = $1 AND (
+             d.status <> 'removed' OR EXISTS (
+                 SELECT 1 FROM device_bytes b
+                 WHERE b.pool_id = d.pool_id AND b.device_id = d.id AND b.bytes > 0))",
     )
     .bind(pool_id)
     .fetch_one(conn)

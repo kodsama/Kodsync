@@ -671,10 +671,11 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
 - **Device budget on a server route**: the files any member writes (feed segments, `wraps/`, `clock/`,
   `recover/`, `blobs/`, `offers/`) count against the device that wrote them. A device may hold half the
   pool's byte limit (`KODSYNC_POOL_BYTES`) on those; a write past it answers `507 device_quota_exceeded`.
-  A member's removal of another live device is exempt, so a member can remove a device while
-  others fill the pool; a device removing itself pays like any write. The budget is per device id, and a pool
-  holds at most `KODSYNC_MAX_DEVICES_PER_POOL` devices (32 by default), so a member cannot multiply its budget
-  with devices past that cap: the chain's adds past it are not admitted. Writes that apply no chain entry stop
+  A member's removal of another live device, and its segment, are exempt, so a member can remove a device
+  while others fill the pool; the other entries of that write, and a device removing itself, pay like any
+  write. The budget is per device id, and a pool holds at most `KODSYNC_MAX_DEVICES_PER_POOL` devices (32
+  by default), a removed device counting while it still holds bytes, so a member cannot mint a fresh budget
+  by adding and removing devices: the chain's adds past the cap are not admitted. Writes that apply no chain entry stop
   at three quarters of the limit (`507 quota_exceeded`), so the rest stays free for chain entries. Only entries that apply count: an entry that verifies
   but changes nothing earns no more room than no entry, and a recovery file counts only when it
   applies as a start or complete. A member relaying another device's segment does not move its cost.

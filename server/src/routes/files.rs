@@ -351,10 +351,10 @@ pub async fn put(
             .is_some_and(|n| n.ends_with(".start") || n.ends_with(".complete"));
     // Writes that change the chain may use the whole pool limit. Only entries
     // that applied count: an entry that verifies but changes nothing earns the
-    // same limit as no entry. A member's removal of another device is also
-    // exempt from the device budget, so a member can remove a device while
-    // others fill the pool.
-    let removes = checked.as_ref().is_some_and(|c| c.removes);
+    // same limit as no entry. A member's removal of another device, and the
+    // segment around it, are exempt from the device budget, so a member can
+    // remove a device while others fill the pool; its other entries still pay.
+    let exempt_charge = checked.as_ref().and_then(|c| c.charged);
     let segment_applied = match checked {
         Some(checked) => {
             apply_segment(
@@ -390,6 +390,7 @@ pub async fn put(
         .await?
             != Outcome::Ignored;
     let size = (data.len() as i64).max(FILE_CHARGE_MIN);
+    let charged = exempt_charge.unwrap_or(size);
     let limit = if segment_applied || recovery_applied {
         state.config.pool_bytes
     } else {
@@ -407,7 +408,7 @@ pub async fn put(
     };
     let budget = device_budget(state.config.pool_bytes);
     let held = device_bytes(&mut tx, &pool_id, charged_to).await?;
-    if !removes && held + size > budget {
+    if held + charged > budget {
         return Err(ApiError::new(
             StatusCode::INSUFFICIENT_STORAGE,
             "device_quota_exceeded",

@@ -27,6 +27,11 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   minute), so a segment of many entries can answer `429 rate_limited`.
 - Server: a kit entry naming a public key a device of the pool holds or has held changes nothing, as a
   rekey to one already does.
+- Server: a removed device counts against `KODSYNC_MAX_DEVICES_PER_POOL` while it still holds bytes on the
+  server. Its slot frees once its files are deleted.
+- Server: a write carrying a member's removal of another device is exempt from the device budget only for
+  the removal and its segment. Its other entries are charged to the writer, and past the budget the write
+  answers `507 device_quota_exceeded`.
 - Server: a registration carries at most 1024 chain entries after its genesis. More answers
   `400 invalid_request`.
 - Server: a file path name Windows cannot keep is refused with `400 invalid_request`: one ending in
