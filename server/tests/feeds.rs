@@ -2361,3 +2361,86 @@ async fn a_removal_does_not_exempt_the_records_it_carries() {
     .expect_error(507, "device_quota_exceeded");
     h.sign_in(&pool.id, &bob).await.expect(200);
 }
+
+/// A device's rekey to `to` at chain seq `seq`, signed by its key `from`.
+fn rekey_entry(pool: &Pool, seq: u64, from: &Dev, to: &Dev) -> Vec<u8> {
+    let message = kodsync::chain::rekey_message(
+        &pool.app,
+        &pool.id,
+        seq,
+        &[0; 64],
+        &from.id,
+        &to.key.public(),
+        &to.box_pub,
+        0,
+    )
+    .unwrap();
+    let signed = kodsync::cms::sign_p1(&to.key, &message);
+    let payload = rekey_payload(&to.key.public(), &to.box_pub, 0, &signed);
+    entry(
+        &pool.app,
+        &pool.id,
+        seq,
+        &[0; 64],
+        Kind::Rekey,
+        &from.id,
+        &payload,
+        &from.key,
+    )
+}
+
+/// One device id under the key a seed names.
+fn keyed(id: &str, seed: &[u8; 32], box_pub: &[u8]) -> Dev {
+    Dev {
+        key: SignKey::from_seed(seed),
+        id: id.to_owned(),
+        box_pub: box_pub.to_vec(),
+    }
+}
+
+/// A device's older rekey, relayed again after later ones, does not roll its
+/// keys back: a rekey applies only past the seq of the last one applied.
+#[tokio::test]
+async fn an_older_rekey_relayed_later_does_not_roll_the_keys_back() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let (s1, s2, s3) = (random::<32>(), random::<32>(), random::<32>());
+    let (b1, b2, b3) = (Dev::new().box_pub, Dev::new().box_pub, Dev::new().box_pub);
+    let id = Dev::new().id;
+    let k1 = keyed(&id, &s1, &b1);
+    let k2 = keyed(&id, &s2, &b2);
+    let k3 = keyed(&id, &s3, &b3);
+    let token = add_member(&h, &pool, 1, &k1).await;
+    let first = rekey_entry(&pool, 2, &k1, &k2);
+    h.write_segment(&pool, &token, &k1, 0, &[(SEG_CHAIN, first.clone())])
+        .await
+        .expect(201);
+    let token = h.token(&pool.id, &k2).await;
+    h.write_segment(
+        &pool,
+        &token,
+        &k2,
+        1,
+        &[(SEG_CHAIN, rekey_entry(&pool, 3, &k2, &k3))],
+    )
+    .await
+    .expect(201);
+    let token = h.token(&pool.id, &k3).await;
+    h.write_segment(
+        &pool,
+        &token,
+        &k3,
+        2,
+        &[(SEG_CHAIN, rekey_entry(&pool, 4, &k3, &k1))],
+    )
+    .await
+    .expect(201);
+    let token = h.token(&pool.id, &k1).await;
+    h.write_segment(&pool, &token, &k1, 3, &[(SEG_CHAIN, first)])
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &k1).await.expect(200);
+    h.sign_in(&pool.id, &k2)
+        .await
+        .expect_error(401, "signature_invalid");
+}

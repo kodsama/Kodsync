@@ -487,17 +487,25 @@ pub(crate) async fn apply_entry(
         Payload::Rekey {
             sign_pub, box_pub, ..
         } => {
-            remember_keys(conn, &pool.id, &entry.actor, &sign_pub, &box_pub).await?;
-            sqlx::query(
-                "UPDATE devices SET sign_pub = $1, box_pub = $2 WHERE pool_id = $3 AND id = $4",
+            // A rekey applies only past the last one applied, so an older one a
+            // member relays again cannot roll the device's keys back.
+            let moved = sqlx::query(
+                "UPDATE devices SET sign_pub = $1, box_pub = $2, rekey_seq = $3
+                 WHERE pool_id = $4 AND id = $5 AND rekey_seq < $3",
             )
-            .bind(sign_pub)
-            .bind(box_pub)
+            .bind(&sign_pub)
+            .bind(&box_pub)
+            .bind(seq)
             .bind(&pool.id)
             .bind(&entry.actor)
             .execute(&mut *conn)
-            .await?;
-            true
+            .await?
+            .rows_affected()
+                > 0;
+            if moved {
+                remember_keys(conn, &pool.id, &entry.actor, &sign_pub, &box_pub).await?;
+            }
+            moved
         }
         Payload::Kit {
             sign_pub,

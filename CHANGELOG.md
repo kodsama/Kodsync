@@ -66,6 +66,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 ### Security
 
+- Server: a device's rekey applies only past the chain seq of its last applied rekey, so an older
+  rekey relayed again does not roll its keys back (migration 0024).
 - Server: the creator's and the kit's keys from a registration are recorded as held, so no add or
   rekey takes them. Migration 0023 records them for pools registered before.
 - Server: an add naming the keys of an open recovery, under another device id, is not admitted. A

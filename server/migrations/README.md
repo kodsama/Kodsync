@@ -35,6 +35,7 @@ Postgres.
 | 0021_pool_delete | 0021_pool_delete | Pool delete day |
 | 0022_pool_key_owner | 0022_pool_key_owner | Owner of each recorded key |
 | 0023_genesis_keys | 0023_genesis_keys | Genesis keys recorded |
+| 0024_rekey_seq | 0024_rekey_seq | Seq of each device's last rekey |
 
 Compare by name, not by number. Do not renumber a file: sqlx records a checksum
 per version, and a renumbered file fails on every database that already ran it.

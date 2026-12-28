@@ -75,7 +75,8 @@ Write checks the server runs:
   segment is still stored: devices judge the chain. An add or a recovery start for a
   device id the pool has held, removed ones included, or for a public key a device of the pool has
   held, the creator's and the kit's from the genesis included, is refused. A rekey to a public key another device of the pool holds or has held is refused
-  too. A kit entry naming a public key a device of the pool holds or has held is refused, since the
+  too, and so is a rekey at or below the seq of the device's last applied one, so an older rekey
+  relayed again cannot roll its keys back. A kit entry naming a public key a device of the pool holds or has held is refused, since the
   kit's device row would sign in as that device. An add naming the keys of an open recovery is refused
   too. A recovery complete admits the device it names and changes nothing else; the kit is spent only
   when that device got in.
