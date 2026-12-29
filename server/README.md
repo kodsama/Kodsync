@@ -45,7 +45,7 @@ All from the environment. A bad value stops the server at start.
 | `KODSYNC_ADMIN_TOKEN_FILE` | unset | Path to a file holding the admin token, at least 32 characters after trimming, with at least 16 different characters. Unset turns the admin routes off (`404`). A short or repetitive token refuses to start. |
 | `KODSYNC_TRUST_PROXY` | `false` | Read the client address from the last entry of the last `X-Forwarded-For` header, when that entry is an IP address; otherwise use the socket address. Only behind a proxy that sets it. On a public address the server logs a warning at start. |
 | `KODSYNC_API_DOCS` | `false` | Serve `/openapi.yaml` and `/docs`. Off by default; set `true` to enable. The docs page loads pinned Swagger UI from jsDelivr. |
-| `KODSYNC_RATE_LIMITS` | `on` | `off` turns every rate limiter into allow-all and logs a warning at start. On a non-loopback `KODSYNC_ADDR` it refuses to start. For end-to-end runs from one address. Any other value refuses to start. |
+| `KODSYNC_RATE_LIMITS` | `on` | `off` turns every rate limiter into allow-all and logs a warning at start. On a non-loopback `KODSYNC_ADDR` or `KODSYNC_ADMIN_ADDR` it refuses to start: the limits also bound admin token guesses. For end-to-end runs from one address. Any other value refuses to start. |
 | `KODSYNC_POOL_BYTES` | `268435456` | Sealed bytes one pool may hold. One device may hold half of it on the shared paths (`wraps/`, `offers/`, `clock/`, `recover/`, `blobs/`). |
 | `KODSYNC_ENTITLEMENT_KEYS` | unset | `app=key,app=key`: public keys (base64url; raw ML-DSA-87, 2592 bytes) of app backends that sign entitlement tokens. Set, pool creation needs a token, see `docs/protocol.md`. Unset, creation needs `KODSYNC_OPEN_POOL_CREATION`. A malformed entry refuses to start. |
 | `KODSYNC_PUBLIC_ORIGIN` | unset | Canonical origin of this server, `https://host[:port]`, with no path, query, user or uppercase. `http://` refuses to start. Required on a public `KODSYNC_ADDR`: a server that has none refuses to start there, since sign-ins are bound to this origin and the Host header is not trusted. Unset is accepted only on a loopback address (development), where the https origin of the request's Host is used. Entitlement tokens must name it as `aud`. Required when `KODSYNC_ENTITLEMENT_KEYS` is set; startup fails otherwise. Compose requires it: `docker compose` stops when it is unset. |
@@ -63,7 +63,7 @@ All from the environment. A bad value stops the server at start.
 | `KODSYNC_MAX_OFFER_BYTES_PER_ADDRESS` | `16777216` | Bytes of live offer files per address (IPv6: per /48), 16 MiB by default. Past it that source's writes answer `507 quota_exceeded`. Concurrent writes from one source may overshoot by the bytes in flight. |
 | `KODSYNC_MAX_DEVICES_PER_POOL` | `32` | Devices a pool holds at once: its members, the invited, the kit, and each removed device that still holds bytes on the server. A removed device's slot frees once its files are deleted. Past it the chain's adds are not admitted, so the device gets no key and cannot sign in. The default leaves room for a family or team pool with invitations pending. A recovery is not capped: each kit admits one device. |
 | `KODSYNC_ADMIN_ADDR` | unset | Listen address for the admin routes alone, for example `127.0.0.1:8082`. A non-loopback address refuses to start unless `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND=true`. The public listener never serves `/admin`. Unset, the admin routes do not run at all, and a token in `KODSYNC_ADMIN_TOKEN_FILE` is then ignored, with a warning in the log. The compose file sets `172.30.250.2:8082`, the sync service's address on the `front` network, with that opt-in, and publishes no host port for it. |
-| `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND` | `false` | `true` lets `KODSYNC_ADMIN_ADDR` name a non-loopback address. The admin routes take their token over plain http, so without this the server refuses to start with such an address. Set it only for an address that no peer but the proxy can reach, as the compose file does. A wildcard address also answers on every network the container joins, so do not use one. |
+| `KODSYNC_ADMIN_ALLOW_PUBLIC_BIND` | `false` | `true` lets `KODSYNC_ADMIN_ADDR` name a non-loopback address. The admin routes take their token over plain http, so without this the server refuses to start with such an address. Set it only for an address that no peer but the proxy can reach, as the compose file does. A wildcard address (`0.0.0.0`, `[::]`) would answer on every network the container joins, so the server refuses to start with one. |
 | `KODSYNC_MAX_BODY_BYTES` | `268435456` | Request body bytes held at once, across all requests (256 MiB). A request past it answers `503 server_busy`. Keep it, with the pool and database memory, under the container limit. |
 | `KODSYNC_MAX_BODY_BYTES_PER_ADDRESS` | `8388608` | Request body bytes held at once per site (IPv6: per /48), 8 MiB by default. A body holds budget only for the bytes it has sent. Past it that source's new request answers `503 server_busy`. |
 
@@ -120,7 +120,7 @@ sign-ins also count per /48, at ten times a /64's budget, so one site's /64s can
 multiply theirs. The challenge and offer tables share their per-source cap by /48, so one
 site's /64s cannot take a share each. The app reads a request body (up to 1 MiB, or 8 MiB for a pool file, within 10
 seconds) before it checks these limits, so a refused request has already cost its body.
-The bundled proxy also limits sign-in and recovery requests to 5 a second per address,
+The bundled proxy sends `nosniff`, `Referrer-Policy: no-referrer` and HSTS on every answer. It also limits sign-in and recovery requests to 5 a second per address,
 with bursts of 30, and every other route to 50 a second, with bursts of 100. Refused
 requests answer `429`; see "Limits at the edge".
 Failed admin logins are limited to 10 a minute per address. On Postgres the same
@@ -240,8 +240,9 @@ with the proxy alone, and `data`, shared with Postgres. The `front` subnet is `1
 so the admin listener can bind the server's address on it; change both if that subnet is taken on the host. Neither has a route out, so the server
 cannot make outbound connections. Compose sets `KODSYNC_TRUST_PROXY=true` because nginx sets
 `X-Forwarded-For` to the client address it sees. The server defaults to `false`, so a
-deployment without a proxy in front never trusts that header. Do not publish port 8080
-of `sync`: a published port lets clients send the header directly.
+deployment without a proxy in front never trusts that header. Compose has the API listen on
+the server's `front` address alone, so Postgres, on `data`, cannot reach it to send the header.
+Do not publish port 8080 of `sync`: a published port lets clients send the header directly.
 
 ### TLS proxy
 

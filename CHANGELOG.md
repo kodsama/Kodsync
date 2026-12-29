@@ -70,9 +70,18 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 ### Security
 
+- A rekey the server applies ends the device's sessions, so a stolen token does not outlive the key
+  it was issued to.
+- The server refuses to start with rate limits off and a non-loopback admin address, since the
+  limits bound admin token guesses, and with a wildcard admin address.
+- In the bundled compose file, the API listens on the server's front-network address alone, so a
+  container on the data network cannot send it a forged `X-Forwarded-For`. The proxy also sends
+  `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+- The release workflow refuses a signature that is not exactly an ML-DSA-87 signature's length,
+  and the OpenSSL workflow pins the license text it fetches.
 - A server admits a kit's recover-complete on its clock alone only while no other device wrote a feed
   file after the start. After such a write the complete must carry a countersign of the start by a
-  device active on the server, as clients already required. Before, the server let the recovered
+  member active on the server, never the kit itself, as clients already required. Before, the server let the recovered
   device sign in as active while every member refused it.
 - A recovery clock treats a pool route that could not be opened as one that cannot be read: the
   wait holds and the recovery is contested. Before, it was skipped, so members with different

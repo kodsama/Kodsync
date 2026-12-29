@@ -411,11 +411,12 @@ actor's right to make the change. A server route checks less:
     from the start's store time to this complete's application. A countersign after the device id
     does not shorten the wait. When a device other than the recovering one wrote a feed file after
     the start and by this application, by the server's write times, the wait alone admits nothing:
-    the complete must carry a countersign of the start by a device active on the server, which the
-    server verifies. Completing spends the kit.
+    the complete must carry a countersign of the start by a member active on the server, not the
+    kit, which the server verifies. Completing spends the kit.
   - `remove`: marks the device removed, ends its sessions, and keeps the signed entry as the
     device's removal proof.
-  - `rekey`: replaces the device's stored keys.
+  - `rekey`: replaces the device's stored keys and ends the device's sessions, which the old key
+    opened. The device signs in again with its new key.
   - `kit`: replaces the pool's kit package and recovery keys, unless a `kit` entry with a higher
     chain seq already applied. A kit id that another pool holds refuses the entry, which applies
     nothing.

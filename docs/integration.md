@@ -82,7 +82,7 @@ Three optional `SyncConfig` fields say where the library and the trust roots com
 - `openSslLibcrypto`: path to `libcrypto` 3.5 or later.
 - `trustAnchorsPem`: `List<String>` of PEM certificates that anchor the server's chain instead of OpenSSL's default verify paths, for a private CA. The hostname is still checked. The bundled proxy serves an ML-DSA-87 certificate that no public CA issues, so a server set up as in `server/README.md` needs its CA here.
 
-The order is: the `SyncConfig` paths when set, then the OpenSSL the app bundles, then the directory in the `KODSYNC_OPENSSL_DIR` environment variable. A bundled library wins over the variable, so a variable set on a device cannot replace the hash-pinned one. The directory holds the platform's file name:
+The order is: the `SyncConfig` paths when set, then the OpenSSL the app bundles, then the directory in the `KODSYNC_OPENSSL_DIR` environment variable. A bundled library wins over the variable, so a variable set on a device cannot replace the hash-pinned one. Without a bundled library, whoever sets the app's environment chooses the OpenSSL it loads: an app that ships without the bundle should pass the `SyncConfig` paths. The directory holds the platform's file name:
 
 | Platform | File name in the directory |
 | --- | --- |
