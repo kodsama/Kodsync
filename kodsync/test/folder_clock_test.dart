@@ -7,6 +7,9 @@ import 'package:kodsync/src/chain_state.dart' show kRecoveryMinWait;
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/directory_store.dart';
 import 'package:kodsync/src/folder_clock.dart';
+import 'package:kodsync/src/folder_store.dart' show MemoryFolderStore;
+import 'package:kodsync/src/models.dart' show PoolRoute;
+import 'package:kodsync/src/pool_store.dart';
 import 'package:test/test.dart';
 
 import 'support/webdav_fake.dart';
@@ -30,6 +33,54 @@ void main() {
 
       fake.clock = () => start.add(const Duration(hours: 72));
       expect(await clock(hash), isTrue);
+    });
+
+    test('with several routes the wait passes only when it has on each, so '
+        'one route that dates the start back does not end it', () async {
+      final hostile = await WebDavFake.start();
+      final honest = await WebDavFake.start();
+      addTearDown(hostile.close);
+      addTearDown(honest.close);
+      final now = DateTime.utc(2026, 12, 1, 9);
+      hostile.clock = () => now.subtract(const Duration(hours: 100));
+      honest.clock = () => now.subtract(const Duration(hours: 1));
+      final store = PoolStore(MemoryFolderStore(), [
+        OpenRoute(const PoolRoute.peers(), hostile.store()),
+        OpenRoute(const PoolRoute.peers(), honest.store()),
+      ]);
+      await publishRecoverStart(store, _entry);
+      hostile.clock = () => now;
+      honest.clock = () => now;
+      final clock = folderRecoveryClock(store: store, random: Random(4));
+      expect(await clock(await sha512(_entry)), isFalse);
+    });
+
+    test('with several routes any route that shows no completion contests '
+        'the recovery, whatever another route dates', () async {
+      final hostile = await WebDavFake.start();
+      final honest = await WebDavFake.start();
+      addTearDown(hostile.close);
+      addTearDown(honest.close);
+      final complete = Uint8List.fromList(List.filled(40, 4));
+      final start = DateTime.utc(2026, 12, 1, 9);
+      hostile.clock = () => start;
+      await publishRecoverStart(hostile.store(), _entry);
+      await publishRecoverStart(honest.store(), _entry);
+      hostile.clock = () => start.add(const Duration(hours: 100));
+      final completeHash = await sha512(complete);
+      await hostile.store().writeOnce(
+        recoverCompletePath(completeHash),
+        complete,
+      );
+      final store = PoolStore(MemoryFolderStore(), [
+        OpenRoute(const PoolRoute.peers(), hostile.store()),
+        OpenRoute(const PoolRoute.peers(), honest.store()),
+      ]);
+      final contested = folderWritesAfterStart(store);
+      expect(
+        await contested(await sha512(_entry), 'recovering', completeHash),
+        isTrue,
+      );
     });
 
     test('a probe is removed after each read', () async {
