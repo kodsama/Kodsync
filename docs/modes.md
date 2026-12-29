@@ -782,7 +782,7 @@ open admits nothing. Once the chain admits the device, the pool is kept; if the 
 is kept, the next `completeRecovery` finds the device admitted and keeps the pool without a second complete.
 On the peers route the wraps come from the members after admission, so the same retry applies there.
 
-The wait is 72 hours, fixed in the client. The server enforces none. It runs on a clock the route provides, never on the recovering device's clock. A
+The wait is 72 hours. Clients enforce it, and a server route enforces the same wait and contest rule on its own clock. It runs on a clock the route provides, never on the recovering device's clock. A
 recovery completes in one of two ways.
 
 - **A member countersigns.** An active member signs `chainRecoverAttestMessage` over the recovery's
@@ -890,7 +890,7 @@ Large files: a file becomes sealed 4 MiB chunks plus a reference record, on ever
 
 ## Limits
 
-- The 72-hour wait is enforced by members' signing policy. Without a member, the outside clock each reader
+- The 72-hour wait is enforced by members' signing policy, and on a server route by the server too. Without a member, the outside clock each reader
   supplies also applies: the route's time (see Recovery clocks). The chain holds no time. A pool with the peers
   route and no store route has no clock, so its recovery needs a member.
 - A race that no other member saw settles by the order rules alone. In a pool of two devices no entry can hold a

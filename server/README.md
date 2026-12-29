@@ -53,7 +53,7 @@ All from the environment. A bad value stops the server at start.
 | `KODSYNC_MAX_CHALLENGES` | `100000` | Live challenges at which `POST /v1/challenges` answers `503 server_busy`. |
 | `KODSYNC_MAX_OFFERS` | `20000` | Live offers at which a new offer answers `503 server_busy`. |
 | `KODSYNC_MAX_POOLS` | `1000` | Pools at which pool creation answers `503 server_busy`. `0` is no limit. Bounds the disk pools can fill (256 MiB each by default). |
-| `KODSYNC_MAX_CONCURRENCY` | `512` | Requests in flight. A request past it answers `503 server_busy` at once; it is not queued. |
+| `KODSYNC_MAX_CONCURRENCY` | `512` | Requests in flight. A request past it answers `503 server_busy` once its body is read (at most 10 seconds); it is not queued. |
 | `KODSYNC_MAX_CONNECTIONS` | `1024` | Connections open at once. Past it the accept loop waits for one to close, so new connections queue in the kernel's backlog. A server with no proxy in front needs this bound; behind the bundled proxy it sits under the proxy's own limits. |
 | `KODSYNC_PEERS` | `false` | Opt-in for the peer features: rendezvous (`/v1/rendezvous/{topic}`) and the WebSocket relay at `/v1/relay/{token}`, which pairs two peers that cannot reach each other directly. The relay copies their bytes, opaque, so enable it only when you accept that. Off, those routes answer `404` and `/v1/meta` has no `relay`. Each pairing is capped at 64 MiB and 10 minutes; a listener waits 60 seconds for a dialer; a site may hold 4 relay sockets (IPv6: per /48). Compose passes it through, default off. |
 | `KODSYNC_MAX_RELAY_PAIRINGS` | `64` | Relayed pairings open at once. Past it a dialer gets `503 server_busy` before the upgrade. Waiting listeners are capped at four per allowed pairing, and a listener past that gets `503 server_busy` before the upgrade. |
@@ -111,7 +111,9 @@ authority they have, and the owner a pool recorded before is not kept.
 Each device may make 2048 file writes a minute in each pool it belongs to. The server verifies each
 chain entry of a segment, so each one counts as a write too. A device past it answers
 `429 rate_limited`. An address may write 40 offer files an hour (one
-pairing writes four) and make 60 relay connects a minute (per /48 for IPv6).
+pairing writes four) and make 60 relay connects a minute (per /48 for IPv6). It may ask 60
+challenges and 30 sign-ins a minute. Per /48 for IPv6, it may create 10 pools an hour and 20 a
+day, and send 300 requests a minute with a session token that fails.
 
 Rate limits are per address, with IPv6 clients counted by their /64. Challenges and
 sign-ins also count per /48, at ten times a /64's budget, so one site's /64s cannot
@@ -427,7 +429,8 @@ backlog never holds the write lock for long. It removes:
 
 - expired challenges and sessions, and expired presences;
 - offer files at their expiry (an offer's four files expire together);
-- removed devices after 90 days;
+- removed devices after 90 days, once they hold no bytes: a removed device whose files stay keeps
+  its row, and its slot under `KODSYNC_MAX_DEVICES_PER_POOL`, until a member deletes them;
 - deleted pools, with their files, devices and keys, 90 days after the server applies their delete
   entry;
 - on Postgres, rate counters past the longest window.

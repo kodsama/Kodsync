@@ -54,10 +54,15 @@ It cannot:
 - remove a device. A removed device's requests get `410 device_removed` with the signed removal
   entry. The device forgets the pool only when that entry verifies against the chain it holds:
   signed by a member active there. A removed device keeps its key, so a removal it signs does not
-  count. A removal signed by a member the device has not yet read cannot be checked: the device
-  keeps the pool and reports an integrity fault with code `removal_unproven` until the app calls
+  count once the device has read that member's removal. A removal signed by a member the device
+  has not yet read cannot be checked: the device keeps the pool and reports an integrity fault with
+  code `removal_unproven` until the app calls
   `forgetPool`. A `410` with no
-  valid removal entry keeps the keys and reports an integrity fault.
+  valid removal entry keeps the keys and reports an integrity fault. The check reads the chain this
+  device holds, so a removed member that kept its key, working with the server, can still sign a
+  removal that a device behind that member's own removal takes as proven. The device then loses
+  its pool keys, not its data, and pairs again. Only the server shows that device the chain, so
+  it cannot tell this removal from a real one.
 
 Write checks the server runs:
 
@@ -85,8 +90,8 @@ Write checks the server runs:
   too. A recovery complete admits the device it names and changes nothing else; the kit is spent only
   when that device got in.
 - Within a segment, the entries after an applied `delete` apply nothing. A chain entry whose seq is
-  past 2^63 - 1 is not an entry. Each chain entry of a segment costs its writer one write of the
-  device budget, since the server verifies it.
+  past 2^63 - 1 is not an entry. Each chain entry of a segment costs the device that sends the
+  request one write of its budget, since the server verifies it.
 - An invited device (added, and not yet signed in here) keeps the authority its chain gives it, and
   its entries apply as an active member's do. Writes need a session, and signing in makes the device
   active, so such an entry reaches this server relayed by a member. Other routes of the pool may relay
@@ -122,7 +127,7 @@ Write checks the server runs:
 Chain entries that the server reads update its device rows. These rows decide who may write.
 They do not decide membership. Devices judge membership from the chain they verify themselves.
 A member cannot, through a server route, make the server accept an entry that its actor's key does not sign,
-or an entry from a device that is not an active member. A member can add a device, rekey itself, remove
+or an entry from a device that is neither active nor invited. A member can add a device, rekey itself, remove
 a device, make a kit, relay another device's signed segment and write the shared paths. The server holds
 none of these as proof of membership.
 
@@ -275,7 +280,8 @@ side acts on it.
   the signed remove entry. The device checks that the entry removes this device, and that the device
   that signed it is one the verified chain holds, under that device's key. Any other `410` keeps the
   keys and reports a server fault. A route can refuse a device. It cannot make a device drop its
-  keys without a removal entry the chain proves.
+  keys without a removal entry signed by a member active in the chain the device holds; the limit
+  of that check is under [What a server route can do](#what-a-server-route-can-do).
 - Every device keeps a verified chain. Clients read it from genesis when they join or recover, and
   extend it on every sync. Each entry must extend the head the client holds (sequence, previous
   hash). It must carry a signature by its actor's key as the chain holds it, and the actor must be
@@ -367,7 +373,8 @@ side acts on it.
   who knows a pool id cannot open a recovery or lock the kit out. A start counts only as a file under
   `recover/`, whose store time starts the wait: a copy in a segment changes nothing.
 - Ids of deleted pools are not reused. A device still holding an old cursor cannot land in a new pool
-  under the same id. An entitlement token bound to the id stays single use.
+  under the same id. An entitlement token bound to the id creates that one pool: a replay before `exp` answers
+  `409 pool_exists`.
 - Record inflating stops before a write passes 8 MiB, so a small record cannot allocate more. A
   backup restore has its own 256 MiB cap. Pulls read file sizes before loading them, and stop near
   8 MiB.
@@ -380,7 +387,8 @@ side acts on it.
   anything else syncs.
 - Load shedding on the server: live challenges and offers are capped per source (IPv6: per /48) and
   in all, and offer files are capped in bytes per source and in all, past which a write answers
-  `507 quota_exceeded`. Requests past `KODSYNC_MAX_CONCURRENCY` in flight are refused at once. Connections past
+  `507 quota_exceeded`. Requests past `KODSYNC_MAX_CONCURRENCY` in flight are refused once their body is read (at most
+  10 seconds), so a slow sender holds its own body budget, not a request slot. Connections past
   `KODSYNC_MAX_CONNECTIONS` (1024) wait in the kernel's backlog until one closes, so a server with no
   proxy in front keeps its descriptors. Expiry sweeps delete in short batches.
 - Several server processes on one Postgres database share their state through the database alone.
@@ -414,7 +422,8 @@ side acts on it.
   `source` columns of challenges, offers and presences hold the HMAC of the address's site. The secret
   lives in the same database, so a full copy lets anyone test a guessed address against those rows:
   keep backups private.
-- Offers on the server expire after 15 minutes and work once. The server holds no invite expiry.
+- Offers on the server expire 15 minutes after the hello. Each offer file is written once; reading it
+  does not consume it, and its content is sealed. The server holds no invite expiry.
 - A folder invite that never writes a segment is lapsed 15 minutes after this member first read its
   add entry, or wrote it, by this member's own clock. Provider file times are not read for it, so a
   provider cannot date an add back to have a fresh invite removed. Readers leave a lapsed invite out

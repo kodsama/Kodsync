@@ -28,8 +28,8 @@ Uint8List _offerAad(Uint8List topic) =>
 /// The rendezvous topic the members of a pool with peers post under for recovery, derived
 /// from the kit id. The genesis and every kit-change entry carry the kit id, so
 /// members derive the topic from their chain, and a kit holder derives the same
-/// topic from the words. The server cannot link it to the pool id or the naming
-/// topic.
+/// topic from the words. A server that holds the pool's kit id can derive it
+/// too, so it hides the pool only from servers that hold no chain of it.
 Future<Uint8List> recoveryTopic({
   required Uint8List kitId,
   required String app,

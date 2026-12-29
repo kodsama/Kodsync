@@ -409,7 +409,10 @@ actor's right to make the change. A server route checks less:
   - `recover-cancel`: closes the open recovery when it names that device, and spends the kit.
   - `recover-complete`: admits the recovering device, if its start was kept and 72 hours have passed
     from the start's store time to this complete's application. A countersign after the device id
-    does not shorten the wait. Completing spends the kit.
+    does not shorten the wait. When a device other than the recovering one wrote a feed file after
+    the start and by this application, by the server's write times, the wait alone admits nothing:
+    the complete must carry a countersign of the start by a device active on the server, which the
+    server verifies. Completing spends the kit.
   - `remove`: marks the device removed, ends its sessions, and keeps the signed entry as the
     device's removal proof.
   - `rekey`: replaces the device's stored keys.
@@ -757,8 +760,8 @@ no typed code.
   (when the app has a server route), each shared folder it reaches, and its direct listener (unless
   the app sets `directJoin: false`). The digits are the same whatever the route. The first answer
   on any route fixes the route; the new device then withdraws the offer from the others.
-- The mailbox keeps an offer's files for 15 minutes after the hello. An offer is used once. A new
-  one is made every time the screen opens. A member refuses a hello stamped more than 5 minutes
+- The mailbox keeps an offer's files for 15 minutes after the hello. Each of its files is written once, and reads do not
+  consume it. A new one is made every time the screen opens. A member refuses a hello stamped more than 5 minutes
   ahead of its own clock: a device does not write one now.
 
 The server sees `offerId`, never the secret, so it cannot open the hello or the welcome. A 256-bit
@@ -1125,8 +1128,8 @@ The token is `b64u(P1)`, one segment:
   A token whose `exp` is more than 3600 seconds ahead is refused the same way.
 
 The app's own backend mints it after checking the user's purchase. The client asks for it with the
-pool id it is about to create. Binding to the pool id makes the token single use with no server
-ledger, and the sync server never sees who bought what. Checked before the challenge is spent.
+pool id it is about to create. Binding to the pool id lets the token create at most one pool, with no
+server ledger: a replay before `exp` answers `409 pool_exists`, and the sync server never sees who bought what. Checked before the challenge is spent.
 
 ## Error codes
 
@@ -1424,7 +1427,7 @@ their own listener, which the public listener then never serves.
 | Data | Why | Kept until |
 | --- | --- | --- |
 | Pool id, app, protocol, created day, last write day, byte count, deletion day | Ordering, limits, versions, the admin view | The admin delete, or 90 days after the server applies a delete entry |
-| Devices: id, public keys, status, client and library strings, protocol range, join versions, last-seen day, removal day | Sessions, rotation, version gates | Removal, then 90 days as `removed` so the device learns it was removed |
+| Devices: id, public keys, status, client and library strings, protocol range, join versions, last-seen day, removal day | Sessions, rotation, version gates | Removal, then 90 days as `removed` so the device learns it was removed, and longer while its files stay |
 | Removal entries: the signed remove entry for each removed device | Proof for `device_removed` | Pool deletion |
 | Recovery kit: its public keys, its kit id and its sealed package | Letting a device with the words fetch its kit keys. The server cannot open it. | Replaced by a new kit, or pool deletion |
 | Recovering devices: the keys from each recover-start | Admitting the device at recover-complete | The complete, or pool deletion |

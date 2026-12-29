@@ -70,6 +70,19 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 ### Security
 
+- A server admits a kit's recover-complete on its clock alone only while no other device wrote a feed
+  file after the start. After such a write the complete must carry a countersign of the start by a
+  device active on the server, as clients already required. Before, the server let the recovered
+  device sign in as active while every member refused it.
+- A recovery clock treats a pool route that could not be opened as one that cannot be read: the
+  wait holds and the recovery is contested. Before, it was skipped, so members with different
+  open routes could judge one recovery two ways.
+- A resumed blob upload counts a stored chunk only once it opens under the blob's key. Before, any
+  bytes of a chunk's size counted, so a swap between retries made the upload succeed over a chunk
+  no device could read.
+- The server's sweep keeps a removed device's row while its files stay. Before, it dropped the row
+  after 90 days, which freed the device's slot under the device cap and let a member add new devices
+  past it.
 - A recovery wait on a pool with several routes passes only when it has passed on every route's
   clock, and any route that shows a member write past the start contests it. Before, the first
   route that held the start set the time alone, so one hostile route could end the wait at once and
