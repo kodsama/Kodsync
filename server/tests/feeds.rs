@@ -493,6 +493,10 @@ async fn a_rekey_moves_the_device_to_its_new_keys() {
     )
     .await
     .expect(201);
+    // The session the old key opened ends with the rekey.
+    h.get_file(&pool.id, &bob_token, "wraps/any")
+        .await
+        .expect_error(401, "token_invalid");
     let rekeyed = Dev {
         key: fresh.key,
         id: bob.id.clone(),
@@ -2668,4 +2672,46 @@ async fn a_member_write_in_the_window_leaves_the_recovery_to_a_countersign() {
         .await
         .expect(201);
     h.sign_in(&pool.id, &lost).await.expect(200);
+}
+
+/// The kit's own row is active on the server, but the kit is the party that
+/// waits: its signature over the start is no member's countersign.
+#[tokio::test]
+async fn the_kit_cannot_countersign_its_own_contested_recovery() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    h.kit_session(&pool).await;
+    let lost = Dev::new();
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "lost.start", start.clone())
+        .await
+        .expect(201);
+    at(&now, START_MS + 1000);
+    h.write_segment(&pool, &bob_token, &bob, 0, &[])
+        .await
+        .expect(201);
+    at(&now, START_MS + WAIT_MS);
+    let message = recover_attest_message(&pool.app, &pool.id, &lost.id, &sha512(&start)).unwrap();
+    let by_kit = sign_p1(&pool.recovery, &message);
+    let complete = kit_entry(
+        &pool,
+        &pool.recovery,
+        2,
+        Kind::RecoverComplete,
+        &fields(&[lost.id.as_bytes(), KIT_DEVICE.as_bytes(), &by_kit]),
+    );
+    h.write_recovery(&pool, "lost.complete", complete)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost)
+        .await
+        .expect_error(401, "signature_invalid");
 }

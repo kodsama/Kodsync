@@ -271,6 +271,10 @@ async fn countersigned(
     let Some((attester, signature)) = countersign else {
         return Ok(false);
     };
+    // The kit's own row is active, but the kit is the party waiting, not a member.
+    if attester == KIT_DEVICE {
+        return Ok(false);
+    }
     let key: Option<Vec<u8>> = sqlx::query_scalar(
         "SELECT sign_pub FROM devices WHERE pool_id = $1 AND id = $2 AND status = 'active'",
     )
@@ -562,6 +566,13 @@ pub(crate) async fn apply_entry(
                 > 0;
             if moved {
                 remember_keys(conn, &pool.id, &entry.actor, &sign_pub, &box_pub).await?;
+                // A session opened under the old key ends with it, so a stolen
+                // token does not outlive the key it was issued to.
+                sqlx::query("DELETE FROM sessions WHERE pool_id = $1 AND device_id = $2")
+                    .bind(&pool.id)
+                    .bind(&entry.actor)
+                    .execute(&mut *conn)
+                    .await?;
             }
             moved
         }
