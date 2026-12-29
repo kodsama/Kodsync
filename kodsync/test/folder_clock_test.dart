@@ -83,6 +83,38 @@ void main() {
       );
     });
 
+    test('a route that could not be opened holds the wait and contests the '
+        'recovery, whatever the other routes show', () async {
+      final honest = await WebDavFake.start();
+      addTearDown(honest.close);
+      final start = DateTime.utc(2026, 12, 1, 9);
+      honest.clock = () => start;
+      await publishRecoverStart(honest.store(), _entry);
+      honest.clock = () => start.add(const Duration(hours: 100));
+      final complete = Uint8List.fromList(List.filled(40, 5));
+      final completeHash = await sha512(complete);
+      await honest.store().writeOnce(
+        recoverCompletePath(completeHash),
+        complete,
+      );
+      final store = PoolStore(
+        MemoryFolderStore(),
+        [OpenRoute(const PoolRoute.peers(), honest.store())],
+        unopened: {
+          const PoolRoute.folder({'folder': 'gone'}): 'refused',
+        },
+      );
+      final hash = await sha512(_entry);
+      expect(
+        await folderRecoveryClock(store: store, random: Random(5))(hash),
+        isFalse,
+      );
+      expect(
+        await folderWritesAfterStart(store)(hash, 'recovering', completeHash),
+        isTrue,
+      );
+    });
+
     test('a probe is removed after each read', () async {
       final fake = await WebDavFake.start();
       addTearDown(fake.close);

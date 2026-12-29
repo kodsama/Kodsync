@@ -30,11 +30,16 @@ Future<void> publishRecoverStart(FolderStore store, Uint8List entry) async {
 /// The stores whose clocks a recovery decision reads: each route of a pool, or
 /// [store] alone. Each provider dates files as it likes, so the decision holds
 /// only when every route agrees: one route cannot shorten the wait or hide a
-/// member's write on its own. A pool with no route reads its replica.
-List<FolderStore> _clockStores(FolderStore store) =>
-    store is PoolStore && store.routes.isNotEmpty
-    ? [for (final r in store.routes) r.store]
-    : [store];
+/// member's write on its own. A pool with no route reads its replica. Null
+/// while a route of the pool could not be opened: that route cannot be read,
+/// so it holds the wait and contests the recovery, as a route that fails does.
+List<FolderStore>? _clockStores(FolderStore store) => store is! PoolStore
+    ? [store]
+    : store.unopened.isNotEmpty
+    ? null
+    : store.routes.isEmpty
+    ? [store]
+    : [for (final r in store.routes) r.store];
 
 /// The no-member recovery clock. On each route the wait runs from that route's
 /// time for the start anchor to its time for a probe written now, so the
@@ -47,7 +52,9 @@ RecoveryElapsed folderRecoveryClock({
   required Random random,
   Duration wait = kRecoveryWait,
 }) => (startHash) async {
-  for (final s in _clockStores(store)) {
+  final stores = _clockStores(store);
+  if (stores == null) return false;
+  for (final s in stores) {
     try {
       if (!await _elapsedOn(s, startHash, random, wait)) return false;
     } on Object {
@@ -95,7 +102,9 @@ Future<bool> _elapsedOn(
 /// one the chain took. A file that holds no accepted entry is never read.
 RecoveryContested folderWritesAfterStart(FolderStore store) =>
     (startHash, deviceId, completeHash) async {
-      for (final s in _clockStores(store)) {
+      final stores = _clockStores(store);
+      if (stores == null) return true;
+      for (final s in stores) {
         try {
           if (await _contestedOn(s, startHash, deviceId, completeHash)) {
             return true;
