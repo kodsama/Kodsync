@@ -147,6 +147,22 @@ Future<EpochRotation> rotateEpoch({
       'keys are at epoch ${keys.currentEpoch}, the chain at ${chain.epoch}',
     );
   }
+  // The number alone does not show the key is the chain's: a rotate that lost
+  // its fork leaves a key at the same epoch. Wraps sealed under it open for no
+  // member on the bound key, and for whoever got the losing wraps.
+  if (chain.epoch >= 2) {
+    final binding = chain.rotations[chain.epoch];
+    final held = await epochCommitment(
+      epoch: chain.epoch,
+      key: keys.key(chain.epoch),
+      auth: keys.authOf(chain.epoch),
+    );
+    if (binding == null || !constantTimeEquals(held, binding.authHash)) {
+      throw IntegrityException(
+        'the key held for epoch ${chain.epoch} is not the one the chain binds',
+      );
+    }
+  }
   // A spent kit gets no new epoch keys: the rotation wraps for the kit only
   // while it is live, and the replacement kit covers the epoch later.
   final kitBox = chain.kitBoxPub;

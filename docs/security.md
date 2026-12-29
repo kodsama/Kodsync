@@ -52,8 +52,10 @@ It cannot:
 - write a segment for a device that did not sign it with that device's current key;
 - write a chain entry it cannot sign for its actor. Entries are signed, and devices check them again;
 - remove a device. A removed device's requests get `410 device_removed` with the signed removal
-  entry. The device forgets the pool only when that entry verifies against the chain it holds.
-  A `410` with no valid removal entry keeps the keys and reports an integrity fault.
+  entry. The device forgets the pool only when that entry verifies against the chain it holds:
+  signed by a member active there, later than its head, and extending that head when it is the
+  next entry. A removed device keeps its key, so a removal it signs does not count. A `410` with no
+  valid removal entry keeps the keys and reports an integrity fault.
 
 Write checks the server runs:
 

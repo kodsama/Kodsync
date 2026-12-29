@@ -71,6 +71,31 @@ void main() {
       },
     );
 
+    test('a removal the loser makes before any sync settled the fork seals '
+        'the next epoch under the key the chain binds', () async {
+      final folder = RacingFolder();
+      final g = await folderGroup(4, folder: folder);
+      await g.syncAll();
+      await g.devices[2].leavePool(adapter: g.adapters[2]);
+      final junior = g.devices[1];
+      // The junior rotates first and holds the key of the rotate that loses.
+      folder.prefix = 'feeds/${g.owner.device.id}/';
+      folder.beforeWrite = () => junior.sync(g.adapters[1]);
+      await g.owner.sync(g.ownerAdapter);
+
+      // No sync in between: the junior still holds its losing key.
+      await junior.removeDevice(g.devices[3].device.id);
+      g.ownerAdapter.put('notes', 'after', 'after the removal', modifiedMs: 9);
+      await g.owner.sync(g.ownerAdapter);
+      await junior.sync(g.adapters[1]);
+
+      expect(g.adapters[1].text('notes', 'after'), 'after the removal');
+      expect(
+        (await g.owner.status()).currentEpoch,
+        (await junior.status()).currentEpoch,
+      );
+    });
+
     test('records the loser sealed before it learned of the winner are read by '
         'the winner', () async {
       final folder = RacingFolder();

@@ -473,6 +473,30 @@ void main() {
       return (honest: rot.wraps[path]!, path: path);
     }
 
+    test('a rotation refuses to seal under a held key the chain does not bind '
+        'for its epoch', () async {
+      await rotatedTo2();
+      // A key at epoch 2 from a rotate that lost its fork, with its own auth.
+      final losing = Uint8List.fromList(List.filled(32, 9));
+      await expectLater(
+        rotateEpoch(
+          app: _app,
+          poolId: _pool,
+          keys: PoolKeys(
+            app: _app,
+            poolId: _pool,
+            naming: await poolNaming(_app, _pool, p.key1),
+            epochs: {1: p.key1, 2: losing},
+            auths: {2: Uint8List(64)},
+          ),
+          chain: await p.view(p.chain.raw),
+          kitWrapKey: p.kit.wrapKey,
+          random: _rnd,
+        ),
+        throwsA(isA<IntegrityException>()),
+      );
+    });
+
     test('a junk wrap on one route does not stop the honest wrap another route '
         'holds', () async {
       final r = await rotatedTo2();

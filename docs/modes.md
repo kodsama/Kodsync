@@ -512,7 +512,10 @@ remembers. None is required, and the failure of one does not fail the round.
   a host the presence also names goes before the other local ones, because anyone on the network can
   advertise under a member's name. Each dialed peer gets one exchange over its own session. A member that
   an earlier exchange of the same round showed as removed is skipped. A peer no endpoint reaches, or that
-  refuses the handshake, is reported for that peer; the rest of the round still runs. An inbound connection is served by one exchange as well. Its first read is due within one second
+  refuses the handshake, is reported for that peer; the rest of the round still runs. Only a dial or
+  handshake that fails moves on to the peer's next address or the relay: an exchange that breaks
+  once its session is open is reported, and the peer gets no second session that round, so a member
+  cannot hold the lane for its 10 minutes once per address. An inbound connection is served by one exchange as well. Its first read is due within one second
   and its TLS handshake within 10 seconds (`kInboundHandshakeMax`), both counted from accept. Once
   admitted, the exchange has 10 minutes (`kPeerConnectionMax`), counted from admission, and a peer that
   runs past it is cut off. At most 8 inbound connections wait or run at

@@ -1,10 +1,15 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:kodsync/directory.dart';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/client.dart'
     show KodsyncPeerSteps, kInboundHandshakeMax;
-import 'package:kodsync/src/peer_session.dart' show kPeerTimeout;
+import 'package:kodsync/src/codec.dart' show unb64u;
+import 'package:kodsync/src/peer_session.dart';
+import 'package:kodsync/src/peer_socket_io.dart';
+import 'package:kodsync/src/tls/identity.dart';
 import 'package:kodsync/src/rendezvous.dart';
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
@@ -111,5 +116,50 @@ void main() {
     expect(outcomes.single.error, isNotNull);
     expect(watch.elapsed, lessThan(kPeerTimeout));
     expect(watch.elapsed, greaterThanOrEqualTo(kInboundHandshakeMax));
+  });
+
+  test('an exchange that breaks once its session is open is not run again on '
+      "the member's other addresses", () async {
+    // A member that completes the handshake as A, then breaks the exchange.
+    final stored = jsonDecode(
+      utf8.decode((await a.secrets.read('kodsync.notes.device'))!),
+    ) as Map;
+    final identity = TlsIdentity.fromSeed(unb64u(stored['signSeed'] as String));
+    addTearDown(identity.close);
+    var opened = 0;
+    Future<String> hostile() async {
+      final listener = await listenPeer('127.0.0.1', 0);
+      addTearDown(listener.close);
+      listener.connections.listen((channel) async {
+        try {
+          final tls = await acceptPeerTls(
+            channel,
+            identity: identity,
+            admit: (_) => true,
+          );
+          opened++;
+          final session = PeerSession(tls, peerKey: tls.peerPublicKey);
+          await session.send(Uint8List.fromList([0xff]));
+          await session.close();
+        } on Object {
+          await channel.close();
+        }
+      });
+      return '127.0.0.1:${listener.port}';
+    }
+
+    final outcomes = await b.sync.dialPeers(
+      PresenceRound(
+        observed: null,
+        peers: {
+          a.sync.device.id: [await hostile(), await hostile()],
+        },
+        dropped: const [],
+      ),
+      b.adapter,
+      ownEndpoint: '',
+    );
+    expect(outcomes.single.error, isNotNull);
+    expect(opened, 1);
   });
 }

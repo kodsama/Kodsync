@@ -1224,9 +1224,12 @@ class Kodsync {
     }
   }
 
-  /// Runs [run] on a session with [deviceId]: on each direct endpoint in
-  /// turn, then on the relay when [relay] names one, until a run completes.
-  /// Throws the last failure when none does.
+  /// Runs [run] on a session with [deviceId]: on the first direct endpoint
+  /// whose session opens, else on the relay when [relay] names one. Throws the
+  /// last failure when no session opens. Only a dial or handshake that fails
+  /// moves on: once a session is open its run is the one attempt, so a member
+  /// that holds a session for its whole budget and then breaks it does not
+  /// get that budget again on each of its addresses.
   Future<T> _withPeer<T>(
     String deviceId,
     List<String> endpoints,
@@ -1235,49 +1238,41 @@ class Kodsync {
   ) async {
     Object error = const PeerUnreachableException('no endpoint to dial');
     for (final endpoint in endpoints) {
+      final PeerSession session;
       try {
         final (host, port) = _splitEndpoint(endpoint);
-        return await run(
-          await openPeerSession(
-            await dialPeer(
-              host,
-              port,
-              timeout: kPeerDirectTimeout,
-              allowLoopback: _loopbackPeers,
-            ),
-            initiator: true,
-            expectPeer: deviceId,
-            // A member's listener drops a handshake not done by then, so a
-            // longer wait only holds the round on an address that answers the
-            // connect and says nothing.
-            timeout: kInboundHandshakeMax,
+        session = await openPeerSession(
+          await dialPeer(
+            host,
+            port,
+            timeout: kPeerDirectTimeout,
+            allowLoopback: _loopbackPeers,
           ),
-          dialed: endpoint,
+          initiator: true,
+          expectPeer: deviceId,
+          // A member's listener drops a handshake not done by then, so a
+          // longer wait only holds the round on an address that answers the
+          // connect and says nothing.
+          timeout: kInboundHandshakeMax,
         );
       } on Object catch (e) {
         error = e;
+        continue;
       }
+      return run(session, dialed: endpoint);
     }
-    if (relay != null) {
-      try {
-        return await run(
-          await openPeerSession(
-            await dialRelay(
-              _requirePool.server,
-              relay,
-              anchorsPem: config.trustAnchorsPem,
-              allowLoopback: _loopbackAllowedFor(_requirePool.server),
-            ),
-            initiator: true,
-            expectPeer: deviceId,
-          ),
-          relayed: true,
-        );
-      } on Object catch (e) {
-        error = e;
-      }
-    }
-    throw error;
+    if (relay == null) throw error;
+    final session = await openPeerSession(
+      await dialRelay(
+        _requirePool.server,
+        relay,
+        anchorsPem: config.trustAnchorsPem,
+        allowLoopback: _loopbackAllowedFor(_requirePool.server),
+      ),
+      initiator: true,
+      expectPeer: deviceId,
+    );
+    return run(session, relayed: true);
   }
 
   /// Runs one exchange on [session], which it closes. Both sides first send

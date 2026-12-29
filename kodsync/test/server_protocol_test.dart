@@ -1,8 +1,13 @@
 import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:kodsync/kodsync.dart';
-import 'package:kodsync/src/codec.dart' show b64u;
+
+import 'package:kodsync/src/chain.dart';
+import 'package:kodsync/src/codec.dart' show b64u, unb64u;
+import 'package:kodsync/src/crypto.dart' show SignKey;
 import 'package:kodsync/testing.dart' show FakeServer;
 import 'package:test/test.dart';
 
@@ -92,6 +97,52 @@ void main() {
           contains('no removal in the chain proves it'),
         ),
       ),
+    );
+    expect(a.sync.pool, isNotNull);
+  });
+
+  test('a server relaying a removal signed by a removed device cannot make '
+      'an active member drop the pool', () async {
+    final fake = FakeServer();
+    final env = Env(Uri.parse('https://sync.test'), fake.client);
+    final a = await TestDevice.create(env, 'A');
+    await a.sync.createPool(routes: const [PoolRoute.server()]);
+    final b = await TestDevice.create(env, 'B');
+    await pairDevices(a, b);
+    await a.sync.removeDevice(b.sync.device.id);
+    await a.sync.sync(a.adapter);
+
+    // B kept its key after its removal.
+    final stored = jsonDecode(
+      utf8.decode((await b.secrets.read('kodsync.notes.device'))!),
+    ) as Map;
+    final forged = await buildChainEntry(
+      app: 'notes',
+      poolId: a.sync.pool!.poolId,
+      seq: 999,
+      prev: Uint8List(kChainHashBytes),
+      kind: ChainKind.remove,
+      actor: b.sync.device.id,
+      payload: ChainPayload.remove(deviceId: a.sync.device.id),
+      signer: SignKey.fromSeed(unb64u(stored['signSeed'] as String)),
+      random: Random.secure(),
+    );
+    fake.intercept = (r) => r.url.path.startsWith('/v1/pools/')
+        ? http.Response(
+            jsonEncode({
+              'error': {
+                'code': 'device_removed',
+                'message': 'gone',
+                'removal': b64u(forged),
+              },
+            }),
+            410,
+            headers: {'content-type': 'application/json'},
+          )
+        : null;
+    await expectLater(
+      a.sync.sync(a.adapter),
+      throwsA(isA<IntegrityException>()),
     );
     expect(a.sync.pool, isNotNull);
   });

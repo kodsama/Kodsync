@@ -187,8 +187,10 @@ extension _FolderPools on Kodsync {
     }
   }
 
-  /// Whether [raw] is a removal of this device, signed by a member of the
-  /// chain this device verified.
+  /// Whether [raw] is a removal of this device, signed by a member active in
+  /// the chain this device verified, and later than that chain's head. A
+  /// removed device keeps its key, so a signature alone would let it end the
+  /// pool on any member a route it controls answers.
   Future<bool> _provesRemoval(Uint8List? raw) async {
     if (raw == null) return false;
     final p = _requirePool;
@@ -202,8 +204,17 @@ extension _FolderPools on Kodsync {
     } on FormatException {
       return false;
     }
+    final head = p.chain.head;
+    if (entry.seq <= head.seq) return false;
+    // The next entry must extend this head. A later one cannot be placed
+    // without the entries between, which the route refuses to serve.
+    if (entry.seq == head.nextSeq &&
+        !constantTimeEquals(entry.prev, head.nextPrev)) {
+      return false;
+    }
     final actor = p.chain.devices[entry.actor];
     return actor != null &&
+        actor.active &&
         await entry.verify(
           app: config.appId,
           poolId: p.keys.poolId,
@@ -2821,6 +2832,11 @@ extension _FolderPools on Kodsync {
     if (head == null) {
       throw const IntegrityException('the pool has no genesis entry');
     }
+    // A key kept from a rotate that lost its fork has the chain's epoch number
+    // but not its binding. A removal can run before any sync settled that, so
+    // the key goes to the orphans here and the bound one is opened: the next
+    // epoch is then sealed under the key every member holds.
+    if (!_staleRead(view)) await _openFolderEpochs(view);
     final rotation = await rotateEpoch(
       app: config.appId,
       poolId: p.keys.poolId,
