@@ -60,3 +60,10 @@ path = "fuzz_targets/relay_frames.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cms_envelopes"
+path = "fuzz_targets/cms_envelopes.rs"
+test = false
+doc = false
+bench = false

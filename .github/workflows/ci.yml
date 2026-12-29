@@ -118,7 +118,7 @@ jobs:
         # address sanitizer cannot run; fuzz for the runner's own target.
         run: |
           host=$(rustc "+$FUZZ_NIGHTLY" -vV | sed -n 's/^host: //p')
-          for target in segment chain_entry wire json_body auth_header relay_frames; do
+          for target in segment chain_entry wire json_body auth_header relay_frames cms_envelopes; do
             cargo "+$FUZZ_NIGHTLY" fuzz run --target "$host" "$target" -- -max_total_time=60
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
