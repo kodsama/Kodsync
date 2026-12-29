@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use common::*;
-use kodsync::chain::{KIT_ACTOR, Kind};
+use kodsync::auth::sha512;
+use kodsync::chain::{KIT_ACTOR, Kind, recover_attest_message};
+use kodsync::cms::sign_p1;
 use kodsync::protocol::CHAIN_ENTRY_MAX_BYTES;
 use kodsync::ratelimit::Clock;
 use kodsync::routes::files::{KIT_DEVICE, KIT_RECOVER_FILES_MAX};
@@ -2597,4 +2599,73 @@ async fn a_kit_entry_does_not_arm_a_spent_kit_again() {
     h.sign_in(&pool.id, &other)
         .await
         .expect_error(401, "signature_invalid");
+}
+
+/// A member that wrote while a recovery waited was there to veto it, so the
+/// server's clock alone admits nothing, as on the clients. A countersign by
+/// an active member of this recovery's start does.
+#[tokio::test]
+async fn a_member_write_in_the_window_leaves_the_recovery_to_a_countersign() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    let bob_token = add_member(&h, &pool, 1, &bob).await;
+    let lost = Dev::new();
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "lost.start", start.clone())
+        .await
+        .expect(201);
+    at(&now, START_MS + 1000);
+    h.write_segment(&pool, &bob_token, &bob, 0, &[])
+        .await
+        .expect(201);
+    at(&now, START_MS + WAIT_MS);
+    let bare = kit_entry(
+        &pool,
+        &pool.recovery,
+        2,
+        Kind::RecoverComplete,
+        &remove_payload(&lost.id),
+    );
+    h.write_recovery(&pool, "lost.complete", bare)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost)
+        .await
+        .expect_error(401, "signature_invalid");
+
+    let message = recover_attest_message(&pool.app, &pool.id, &lost.id, &sha512(&start)).unwrap();
+    let forged = sign_p1(&lost.key, &message);
+    let by_lost = kit_entry(
+        &pool,
+        &pool.recovery,
+        3,
+        Kind::RecoverComplete,
+        &fields(&[lost.id.as_bytes(), bob.id.as_bytes(), &forged]),
+    );
+    h.write_recovery(&pool, "forged.complete", by_lost)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost)
+        .await
+        .expect_error(401, "signature_invalid");
+
+    let countersign = sign_p1(&bob.key, &message);
+    let signed = kit_entry(
+        &pool,
+        &pool.recovery,
+        4,
+        Kind::RecoverComplete,
+        &fields(&[lost.id.as_bytes(), bob.id.as_bytes(), &countersign]),
+    );
+    h.write_recovery(&pool, "signed.complete", signed)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost).await.expect(200);
 }

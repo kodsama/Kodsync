@@ -136,6 +136,25 @@ pub fn signed_message(app: &str, pool_id: &str, body: &[u8]) -> Result<Vec<u8>, 
     Ok(m)
 }
 
+const RECOVER_ATTEST_LABEL: &[u8] = b"kodsync/2/recover-attest\n";
+
+/// What a member signs to countersign a recovery: the pool, the recovering
+/// device and the hash of the recover-start it saw wait. Layout:
+/// `docs/protocol.md`, "Membership chain".
+pub fn recover_attest_message(
+    app: &str,
+    pool_id: &str,
+    device_id: &str,
+    start_hash: &[u8],
+) -> Result<Vec<u8>, ApiError> {
+    let mut m = RECOVER_ATTEST_LABEL.to_vec();
+    push_lp(&mut m, app.as_bytes())?;
+    push_lp(&mut m, pool_id.as_bytes())?;
+    push_lp(&mut m, device_id.as_bytes())?;
+    m.extend_from_slice(start_hash);
+    Ok(m)
+}
+
 const REKEY_LABEL: &[u8] = b"kodsync/2/chain-rekey\n";
 
 /// What a rekey's new key signs: the rekey's place in the chain, its actor and
@@ -275,6 +294,9 @@ pub enum Payload {
     },
     RecoverComplete {
         device_id: String,
+        /// A member's countersign: its device id and its P1 signature of
+        /// [`recover_attest_message`] for this recovery's start.
+        countersign: Option<(String, Vec<u8>)>,
     },
     Rekey {
         sign_pub: Vec<u8>,
@@ -355,13 +377,20 @@ impl Payload {
             Kind::RecoverComplete => {
                 let device_id = device_id(&mut r)?;
                 // A member's countersign may follow the device id: its attester
-                // and signature. The server reads past it and applies the wait
-                // either way, because clients keep the wait on top of a countersign.
-                if !r.done() {
-                    r.lp()?;
-                    r.lp()?;
+                // and signature. The wait applies either way, because clients
+                // keep it on top of a countersign.
+                let countersign = if r.done() {
+                    None
+                } else {
+                    let attester = std::str::from_utf8(r.lp()?)
+                        .map_err(|_| "countersign attester is not text")?
+                        .to_owned();
+                    Some((attester, r.lp()?.to_vec()))
+                };
+                Self::RecoverComplete {
+                    device_id,
+                    countersign,
                 }
-                Self::RecoverComplete { device_id }
             }
             Kind::Rekey => Self::Rekey {
                 sign_pub: r.lp()?.to_vec(),

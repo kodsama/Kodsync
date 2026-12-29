@@ -223,6 +223,7 @@ struct OpenRecovery {
     sign_pub: Vec<u8>,
     box_pub: Vec<u8>,
     started_ms: i64,
+    start_hash: Vec<u8>,
 }
 
 async fn open_recovery(
@@ -230,11 +231,59 @@ async fn open_recovery(
     pool_id: &str,
 ) -> Result<Option<OpenRecovery>, ApiError> {
     Ok(sqlx::query_as(
-        "SELECT device_id, sign_pub, box_pub, started_ms FROM recovering WHERE pool_id = $1",
+        "SELECT device_id, sign_pub, box_pub, started_ms, start_hash FROM recovering WHERE pool_id = $1",
     )
     .bind(pool_id)
     .fetch_optional(conn)
     .await?)
+}
+
+/// Whether a device other than the recovering one wrote a feed file after
+/// the recovery started and by `now_ms`, by the server's write times.
+async fn contested(
+    conn: &mut AnyConnection,
+    pool_id: &str,
+    open: &OpenRecovery,
+    now_ms: i64,
+) -> Result<bool, ApiError> {
+    let own = format!("feeds/{}/", open.device_id);
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM pool_files WHERE pool_id = $1 AND path LIKE 'feeds/%'
+         AND substr(path, 1, length($2)) <> $2 AND written_ms > $3 AND written_ms <= $4
+         LIMIT 1",
+    )
+    .bind(pool_id)
+    .bind(&own)
+    .bind(open.started_ms)
+    .bind(now_ms)
+    .fetch_optional(conn)
+    .await?;
+    Ok(found.is_some())
+}
+
+/// Whether an active member countersigned this recovery's start.
+async fn countersigned(
+    conn: &mut AnyConnection,
+    pool: &PoolRow,
+    open: &OpenRecovery,
+    countersign: Option<&(String, Vec<u8>)>,
+) -> Result<bool, ApiError> {
+    let Some((attester, signature)) = countersign else {
+        return Ok(false);
+    };
+    let key: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT sign_pub FROM devices WHERE pool_id = $1 AND id = $2 AND status = 'active'",
+    )
+    .bind(&pool.id)
+    .bind(attester)
+    .fetch_optional(conn)
+    .await?;
+    let Some(key) = key else {
+        return Ok(false);
+    };
+    let message =
+        chain::recover_attest_message(&pool.app, &pool.id, &open.device_id, &open.start_hash)?;
+    Ok(SignPub::cached(&key).is_some_and(|k| cms::verify_p1(&k, &message, signature)))
 }
 
 /// Closes the pool's open recovery and spends its kit: its words recover no
@@ -402,14 +451,16 @@ pub(crate) async fn apply_entry(
                 && admissible(conn, &pool.id, &device_id, &sign_pub, &box_pub).await?;
             if starts {
                 sqlx::query(
-                    "INSERT INTO recovering (pool_id, device_id, sign_pub, box_pub, started_ms)
-                     VALUES ($1, $2, $3, $4, $5)",
+                    "INSERT INTO recovering
+                         (pool_id, device_id, sign_pub, box_pub, started_ms, start_hash)
+                     VALUES ($1, $2, $3, $4, $5, $6)",
                 )
                 .bind(&pool.id)
                 .bind(&device_id)
                 .bind(sign_pub)
                 .bind(box_pub)
                 .bind(now_ms)
+                .bind(crate::auth::sha512(raw).to_vec())
                 .execute(&mut *conn)
                 .await?;
             }
@@ -424,12 +475,19 @@ pub(crate) async fn apply_entry(
             }
             cancels
         }
-        Payload::RecoverComplete { device_id } => {
+        Payload::RecoverComplete {
+            device_id,
+            countersign,
+        } => {
             // The wait runs from the start's store time to this complete's
-            // application, so a complete filed early applies nothing.
+            // application, so a complete filed early applies nothing. A member
+            // that wrote in the window was there to veto: then the server's
+            // clock alone completes nothing, as on the clients.
             if let Some(open) = open_recovery(conn, &pool.id).await?
                 && open.device_id == device_id
                 && now_ms - open.started_ms >= RECOVERY_MIN_WAIT_MS
+                && (!contested(conn, &pool.id, &open, now_ms).await?
+                    || countersigned(conn, pool, &open, countersign.as_ref()).await?)
             {
                 // The kit is spent only when the device got in, so the chain's
                 // complete never burns the kit and admits nothing.
