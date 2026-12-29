@@ -304,6 +304,9 @@ jobs:
               openssl pkeyutl -verify -pubin -inkey /release-signing.pub.pem -rawin -in /release/SHA512SUMS -sigfile /signature/SHA512SUMS.sig'
           # The signer sees the checksums read-only and writes only the signature, and the
           # files are checked against the checksums again after it ran.
+          # An ML-DSA-87 signature is 4627 bytes: anything more the signer wrote is
+          # not published.
+          test "$(stat -c %s "$RUNNER_TEMP/signature/SHA512SUMS.sig")" -eq 4627
           mv "$RUNNER_TEMP/signature/SHA512SUMS.sig" "$RUNNER_TEMP/release/SHA512SUMS.sig"
           (cd "$RUNNER_TEMP/release" && sha512sum --check --quiet SHA512SUMS)
           cat "$RUNNER_TEMP/release/SHA512SUMS"

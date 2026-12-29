@@ -132,8 +132,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           (cd upload && sha256sum -- * > SHA256SUMS)
       # Signs the provenance of each library and of SHA256SUMS: the workflow run that
-      # built it, from this repository's source. `gh attestation verify FILE --repo
-      # kodsama/Kodsync` checks it. The license is fetched after this step, so no
+      # built it, from this repository's main branch. `gh attestation verify FILE --repo
+      # kodsama/Kodsync --signer-workflow kodsama/Kodsync/.github/workflows/openssl.yml
+      # --source-ref refs/heads/main` checks it. The license is fetched after this step, so no
       # attestation claims the run built a file it only downloaded.
       - name: Attest the files
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -148,5 +149,8 @@ jobs:
           release=$(sed -n "s/^const String kOpenSslRelease = '\(.*\)';/\1/p" kodsync/hook/openssl_assets.dart)
           curl --fail --silent --show-error --location --output upload/OPENSSL-LICENSE.txt \
             "https://raw.githubusercontent.com/openssl/openssl/${release%-*}/LICENSE.txt"
+          # The license text is pinned like the tarball: a tag rewritten upstream fails here.
+          echo "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a  upload/OPENSSL-LICENSE.txt" |
+            sha256sum --check --quiet
           gh release create "$release" upload/* --title "OpenSSL for kodsync ($release)" \
-            --notes "OpenSSL built by tool/openssl/build.sh from its release tarball, whose SHA-256 build.sh checks, one library per target, for the kodsync build hook. Each library and SHA256SUMS has a build provenance attestation: gh attestation verify FILE --repo kodsama/Kodsync. OpenSSL is under the Apache License 2.0 (OPENSSL-LICENSE.txt)."
+            --notes "OpenSSL built by tool/openssl/build.sh from its release tarball, whose SHA-256 build.sh checks, one library per target, for the kodsync build hook. Each library and SHA256SUMS has a build provenance attestation: gh attestation verify FILE --repo kodsama/Kodsync --signer-workflow kodsama/Kodsync/.github/workflows/openssl.yml --source-ref refs/heads/main. OpenSSL is under the Apache License 2.0 (OPENSSL-LICENSE.txt)."
