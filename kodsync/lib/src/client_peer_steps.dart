@@ -470,7 +470,12 @@ extension KodsyncPeerSteps on Kodsync {
     int cap = kPeerDialCap,
   }) {
     final chain = _requirePool.chain;
-    final seen = {...round.peers.keys, ...local.keys}.toList()..sort();
+    // A removed member may still post a presence or answer on the network; it
+    // must not take a dial slot from a member.
+    final seen = [
+      for (final id in {...round.peers.keys, ...local.keys})
+        if (chain.devices[id]?.active != false) id,
+    ]..sort();
     final rest = [
       for (final id in remembered.keys)
         if (!seen.contains(id) && chain.isActive(id)) id,

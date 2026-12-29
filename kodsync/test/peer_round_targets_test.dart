@@ -102,6 +102,29 @@ void main() {
     expect(outcomes.single.error, isNull);
   });
 
+  test('a removed member that posts a presence takes no dial slot from a '
+      'member', () async {
+    await a.sync.removeDevice(c.sync.device.id);
+    await b.sync.dialPeers(roundOfA(), b.adapter, ownEndpoint: '');
+
+    final outcomes = await b.sync.dialPeers(
+      PresenceRound(
+        observed: null,
+        peers: {
+          c.sync.device.id: [await _silent()],
+        },
+        dropped: const [],
+      ),
+      b.adapter,
+      ownEndpoint: '',
+      remembered: {
+        a.sync.device.id: [serveA.endpoint],
+      },
+      cap: 1,
+    );
+    expect(outcomes.map((o) => o.deviceId), [a.sync.device.id]);
+  });
+
   test('an address that takes the connection and says nothing holds the '
       'dial no longer than a listener would wait for the handshake', () async {
     final watch = Stopwatch()..start();
