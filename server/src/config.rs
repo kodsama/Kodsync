@@ -139,15 +139,25 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-fn addr_is_loopback(addr: &str) -> bool {
-    let host = match addr.rsplit_once(':') {
+fn addr_host(addr: &str) -> &str {
+    match addr.rsplit_once(':') {
         Some((host, _)) => host.trim_start_matches('[').trim_end_matches(']'),
         None => addr,
-    };
+    }
+}
+
+fn addr_is_loopback(addr: &str) -> bool {
+    let host = addr_host(addr);
     host == "localhost"
         || host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn addr_is_unspecified(addr: &str) -> bool {
+    addr_host(addr)
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_unspecified())
 }
 
 impl Config {
@@ -274,8 +284,21 @@ impl Config {
                 "use a loopback address, or set KODSYNC_ADMIN_ALLOW_PUBLIC_BIND=true: the admin routes run over plain http".into(),
             ));
         }
-        // Rate limits are what stands between a public address and a flood.
-        if !rate_limits && !addr_is_loopback(&addr) {
+        // A wildcard answers on every network the host joins, so the opt-in, meant
+        // for one address only a proxy reaches, does not cover it.
+        if admin_addr.as_deref().is_some_and(addr_is_unspecified) {
+            return Err(ConfigError::Invalid(
+                "KODSYNC_ADMIN_ADDR",
+                "name one address, not a wildcard: the admin routes would answer on every network"
+                    .into(),
+            ));
+        }
+        // Rate limits are what stands between a public address and a flood, and
+        // they also bound admin token guesses.
+        if !rate_limits
+            && (!addr_is_loopback(&addr)
+                || admin_addr.as_deref().is_some_and(|a| !addr_is_loopback(a)))
+        {
             return Err(ConfigError::Invalid(
                 "KODSYNC_RATE_LIMITS",
                 "off is for loopback only: a public KODSYNC_ADDR needs the limits".into(),
@@ -941,13 +964,37 @@ mod tests {
         ];
         assert!(load(&loopback_admin, "").is_ok());
         let opted_in = [
+            public[0],
+            public[1],
+            ("KODSYNC_ADMIN_ADDR", "172.30.250.2:8082"),
+            ("KODSYNC_ADMIN_ALLOW_PUBLIC_BIND", "true"),
+        ];
+        let config = load(&opted_in, "").unwrap();
+        assert_eq!(config.admin_addr.as_deref(), Some("172.30.250.2:8082"));
+        // The opt-in names one address; a wildcard stays refused.
+        let wildcard = [
             public_admin[0],
             public_admin[1],
             public_admin[2],
             ("KODSYNC_ADMIN_ALLOW_PUBLIC_BIND", "true"),
         ];
-        let config = load(&opted_in, "").unwrap();
-        assert_eq!(config.admin_addr.as_deref(), Some("0.0.0.0:8082"));
+        assert!(load(&wildcard, "").is_err());
+        let v6_wildcard = [
+            public[0],
+            public[1],
+            ("KODSYNC_ADMIN_ADDR", "[::]:8082"),
+            ("KODSYNC_ADMIN_ALLOW_PUBLIC_BIND", "true"),
+        ];
+        assert!(load(&v6_wildcard, "").is_err());
+        // Without rate limits, admin token guesses are unbounded: a public admin
+        // address needs them even when the API itself is on loopback.
+        let unlimited = [
+            ("KODSYNC_ADDR", "127.0.0.1:8080"),
+            ("KODSYNC_RATE_LIMITS", "off"),
+            ("KODSYNC_ADMIN_ADDR", "172.30.250.2:8082"),
+            ("KODSYNC_ADMIN_ALLOW_PUBLIC_BIND", "true"),
+        ];
+        assert!(load(&unlimited, "").is_err());
         let not_a_flag = [
             public_admin[0],
             public_admin[1],
