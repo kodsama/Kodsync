@@ -70,6 +70,23 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 ### Security
 
+- A device forgets the pool on a server's removal claim only when the removal is signed by a member
+  active in its chain and comes after its head. A removed device keeps its key, so with a route
+  that relays its entry it could make any member drop the pool.
+- A rotation refuses to seal the next epoch under a held key the chain does not bind, and a removal
+  first settles a rotate fork it lost. Before, a member that lost a rotate race and then removed a
+  device sealed the new epoch under its losing key: the other members could not open it, and a
+  removed member holding the losing wraps could.
+- A peer exchange that breaks once its session is open is not run again on the peer's other
+  addresses or the relay that round, so a member cannot hold the sync lane for 10 minutes per
+  address.
+- Server: a folder listing is charged to the reader's byte budget for its names before they are
+  read, so repeated listings of a full folder cannot hold megabytes each.
+- Server: the recovery kit writes no countersign, and adds no file under `recover/` once it holds
+  8192, so a stolen kit cannot fill the folder past what members can list and hide its start from
+  a veto.
+- Server: a kit entry that states a spent or replaced kit's keys again is ignored, so the words of a
+  spent kit cannot be armed again.
 - Server: a device's rekey applies only past the chain seq of its last applied rekey, so an older
   rekey relayed again does not roll its keys back (migration 0024).
 - Server: the creator's and the kit's keys from a registration are recorded as held, so no add or
@@ -83,8 +100,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   and `main`.
 - Compose: the admin listener binds the sync service's `front` address, so the Postgres container on
   `data` cannot reach it.
-- OpenSSL binaries: each bundled file has a build provenance attestation, checked with `gh attestation
-  verify`.
+- OpenSSL binaries: each library and `SHA256SUMS` of a new OpenSSL release gets a build provenance
+  attestation, checked with `gh attestation verify`. The license file, which is downloaded, gets
+  none. The pinned `openssl-4.1.1-1` predates the attestations and is checked by its SHA-256 pins.
 - Release: every job has a time limit, so a stalled build cannot hold the signing job open.
 - Release: the signature is made in a container of an OpenSSL 3.5 image pinned by digest, with no
   network, and the key is sent on stdin.

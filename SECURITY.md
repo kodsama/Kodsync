@@ -168,9 +168,13 @@ it compares the same three fields, not the image ID.
 The `OpenSSL binaries` workflow (`.github/workflows/openssl.yml`) builds the OpenSSL that the Dart
 package's build hook bundles, one library per target, from OpenSSL's release tarball, with
 `tool/openssl/build.sh`. It publishes the files to the GitHub release named in
-`kodsync/hook/openssl_assets.dart`. Each file has a build provenance attestation, which names the
-workflow run that built it. The hook refuses a bundled file whose SHA-256 is not the one in that
-file on `main`.
+`kodsync/hook/openssl_assets.dart`. Each library and `SHA256SUMS` has a build provenance
+attestation, which names the workflow run that built it. The hook refuses a bundled file whose
+SHA-256 is not the one in that file on `main`.
+
+The release pinned now, `openssl-4.1.1-1`, was published before the workflow attested its files, so
+it has none: its files are checked by their SHA-256 pins alone. The next OpenSSL release carries
+the attestations.
 
 The workflow builds each file once, so the attestation shows where a file came from. It does not
 show that a rebuild gives the same bytes. To check a file:
@@ -180,7 +184,8 @@ gh attestation verify linux-x64-libkodsync_openssl.so --repo kodsama/Kodsync \
   --signer-workflow kodsama/Kodsync/.github/workflows/openssl.yml --source-ref refs/heads/main
 ```
 
-Any file of that release works, `SHA256SUMS` and `OPENSSL-LICENSE.txt` included.
+Any library of that release works, and `SHA256SUMS` too. `OPENSSL-LICENSE.txt` is fetched from
+OpenSSL's repository at the release's tag, not built, so it has no attestation.
 
 ## Automated API pentest
 
