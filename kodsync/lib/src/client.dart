@@ -908,6 +908,7 @@ class Kodsync {
     _folderPublishKey,
     _admissionKey,
     _recoverSeenKey,
+    _inviteSeenKey,
   ];
 
   Future<void> _forgetNow() async {

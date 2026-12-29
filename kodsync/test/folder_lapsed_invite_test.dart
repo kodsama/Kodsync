@@ -48,6 +48,19 @@ _invite(
   return (device: device, adapter: adapter, offer: offer, approval: approval);
 }
 
+/// A provider that dates every feed segment back past the invite window.
+class _BackdatingStore extends ClockFolderStore {
+  _BackdatingStore(super.clock);
+
+  @override
+  Future<int?> modifiedMs(String path) async {
+    final ms = await super.modifiedMs(path);
+    return ms == null || !path.startsWith('feeds/')
+        ? ms
+        : ms - 2 * kInviteWindow.inMilliseconds;
+  }
+}
+
 void main() {
   group('an invite whose feed the folder no longer holds', () {
     test('is not lapsed while the archive proves its segments', () async {
@@ -136,6 +149,19 @@ void main() {
         contains(invitee),
       );
     });
+  });
+
+  test('a provider that dates the add back does not lapse a fresh invite: '
+      'the window runs on the member\'s own clock', () async {
+    final clock = TestClock();
+    final store = _BackdatingStore(clock);
+    final g = await folderGroup(2, folder: store, clock: clock.call);
+    final invite = await _invite(g, store, clock);
+    await admitOffer(g.owner, invite.approval, invite.device, invite.offer);
+    clock.ms += 1000;
+    await g.owner.sync(g.ownerAdapter);
+    expect((await g.owner.status()).currentEpoch, 1);
+    expect((await g.owner.status()).silentMembers, hasLength(1));
   });
 
   group('an invite that never completes in a folder pool', () {

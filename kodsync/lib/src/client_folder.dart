@@ -153,6 +153,7 @@ extension _FolderPools on Kodsync {
         throw const IntegrityException(
           'a server reports this device removed, but no removal in the '
           'chain proves it; the pool keys are kept',
+          code: 'removal_unproven',
         );
       }
       await _forget();
@@ -188,9 +189,11 @@ extension _FolderPools on Kodsync {
   }
 
   /// Whether [raw] is a removal of this device, signed by a member active in
-  /// the chain this device verified, and later than that chain's head. A
-  /// removed device keeps its key, so a signature alone would let it end the
-  /// pool on any member a route it controls answers.
+  /// the chain this device verified. A removed device keeps its key, so a
+  /// signature alone would let it end the pool on any member a route it
+  /// controls answers. Its seq and prev are not checked: this device's head
+  /// may be an entry that lost a fork, and the removal then extends the
+  /// winner, which this device has not read.
   Future<bool> _provesRemoval(Uint8List? raw) async {
     if (raw == null) return false;
     final p = _requirePool;
@@ -202,14 +205,6 @@ extension _FolderPools on Kodsync {
         return false;
       }
     } on FormatException {
-      return false;
-    }
-    final head = p.chain.head;
-    if (entry.seq <= head.seq) return false;
-    // The next entry must extend this head. A later one cannot be placed
-    // without the entries between, which the route refuses to serve.
-    if (entry.seq == head.nextSeq &&
-        !constantTimeEquals(entry.prev, head.nextPrev)) {
       return false;
     }
     final actor = p.chain.devices[entry.actor];
@@ -1210,6 +1205,10 @@ extension _FolderPools on Kodsync {
       keys: preview.keys,
       welcome: blob,
     );
+    // The admitting device starts the invite window now, not at its next read.
+    final seen = await _readInviteSeen();
+    seen.putIfAbsent(hello.device.id, () => _nowMs);
+    await _secrets.write(_inviteSeenKey, _json(seen));
     await _appendAdmission(p, hello, entry);
   }
 
@@ -2608,39 +2607,57 @@ extension _FolderPools on Kodsync {
   }
 
   /// The active devices whose invite has lapsed: admitted by an add entry that
-  /// this read's segments received more than [kInviteWindow] ago, and not
-  /// proven, since no segment of theirs is in the folder. The receipt time is
-  /// the provider's time for the segment that carries the add entry.
+  /// this device first read more than [kInviteWindow] ago, by its own clock,
+  /// and not proven, since no segment of theirs is in the folder. A route's
+  /// file times are the provider's to set, so they would let a provider date
+  /// an add back and have a fresh invite removed before it could join.
   Future<Set<String>> _lapsedFolderInvites(
     FolderMode folder,
     FeedView view,
   ) async {
     final lapsed = <String>{};
+    final seen = await _readInviteSeen();
+    final kept = <String, int>{};
     for (final m in view.chain.members.values) {
       final addSeq = m.addSeq;
-      if (!m.active || addSeq == null) continue;
+      if (!m.active || addSeq == null || view.chainAt[addSeq] == null) {
+        continue;
+      }
       // A device that has written any segment is proven: its own member record
-      // is one. The add's provider clock is read only for the rest.
-      // A device whose feed this read refused still proved itself: its verified
-      // segments are in the archive.
+      // is one. A device whose feed this read refused still proved itself: its
+      // verified segments are in the archive.
       final proven =
           view.seen.containsKey(m.id) ||
           await folder.archive.highestSeq(m.id) != null;
-      final at = proven ? null : view.chainAt[addSeq];
-      final receivedMs = at == null
-          ? null
-          : await folder.store.modifiedMs(segmentPath(at.device, at.seq));
+      if (proven) continue;
+      final firstSeen = kept[m.id] = seen[m.id] ?? _nowMs;
       if (inviteLapsed(
-        proven: proven,
-        addedAtMs: receivedMs,
+        proven: false,
+        addedAtMs: firstSeen,
         nowMs: _nowMs,
         window: kInviteWindow,
       )) {
         lapsed.add(m.id);
       }
     }
+    // Only open invites are kept, so the record does not grow with the pool.
+    if (!_sameTimes(seen, kept)) {
+      await _secrets.write(_inviteSeenKey, _json(kept));
+    }
     return lapsed;
   }
+
+  String get _inviteSeenKey => 'kodsync.${config.appId}.invite-seen';
+
+  Future<Map<String, int>> _readInviteSeen() async {
+    final raw = await _secrets.read(_inviteSeenKey);
+    if (raw == null) return {};
+    final j = jsonDecode(utf8.decode(raw)) as Map<String, Object?>;
+    return {for (final e in j.entries) e.key: e.value! as int};
+  }
+
+  static bool _sameTimes(Map<String, int> a, Map<String, int> b) =>
+      a.length == b.length && a.entries.every((e) => b[e.key] == e.value);
 
   /// Removes [deviceId] and tombstones its member record. The removal, its cut
   /// and the tombstone share one segment, written again at the head the read

@@ -142,8 +142,58 @@ void main() {
         : null;
     await expectLater(
       a.sync.sync(a.adapter),
-      throwsA(isA<IntegrityException>()),
+      throwsA(
+        isA<IntegrityException>().having(
+          (e) => e.code,
+          'code',
+          'removal_unproven',
+        ),
+      ),
     );
     expect(a.sync.pool, isNotNull);
+  });
+
+  test('a removal by an active member is taken even at a seq this device '
+      'already holds, as when its own head lost a fork', () async {
+    final fake = FakeServer();
+    final env = Env(Uri.parse('https://sync.test'), fake.client);
+    final a = await TestDevice.create(env, 'A');
+    await a.sync.createPool(routes: const [PoolRoute.server()]);
+    final b = await TestDevice.create(env, 'B');
+    await pairDevices(a, b);
+    await b.sync.sync(b.adapter);
+
+    final stored = jsonDecode(
+      utf8.decode((await a.secrets.read('kodsync.notes.device'))!),
+    ) as Map;
+    final removal = await buildChainEntry(
+      app: 'notes',
+      poolId: b.sync.pool!.poolId,
+      seq: 1,
+      prev: Uint8List(kChainHashBytes),
+      kind: ChainKind.remove,
+      actor: a.sync.device.id,
+      payload: ChainPayload.remove(deviceId: b.sync.device.id),
+      signer: SignKey.fromSeed(unb64u(stored['signSeed'] as String)),
+      random: Random.secure(),
+    );
+    fake.intercept = (r) => r.url.path.startsWith('/v1/pools/')
+        ? http.Response(
+            jsonEncode({
+              'error': {
+                'code': 'device_removed',
+                'message': 'gone',
+                'removal': b64u(removal),
+              },
+            }),
+            410,
+            headers: {'content-type': 'application/json'},
+          )
+        : null;
+    await expectLater(
+      b.sync.sync(b.adapter),
+      throwsA(isA<DeviceRemovedException>()),
+    );
+    expect(b.sync.pool, isNull);
   });
 }
