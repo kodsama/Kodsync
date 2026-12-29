@@ -105,10 +105,11 @@ async fn a_failing_sweep_does_not_stop_the_timer() {
     timer.abort();
 }
 
-/// A removed device's byte charge goes with its row. Its files stay in the
-/// pool, charged to nobody.
+/// A removed device that still holds bytes keeps its row and its charge, so
+/// its slot under the device cap does not free while its files stay. Once a
+/// member deletes them, the next sweep drops the row.
 #[tokio::test]
-async fn a_swept_device_takes_its_byte_charge_with_its_row() {
+async fn a_removed_device_is_swept_only_once_its_files_are_gone() {
     let h = Harness::new().await;
     let pool = h.create_pool("notes").await;
     let bob = Dev::new();
@@ -163,14 +164,31 @@ async fn a_swept_device_takes_its_byte_charge_with_its_row() {
         charged, 1,
         "the removed device holds a charge until the sweep"
     );
+    let rows = |h: &Harness| {
+        let db = h.state.db.clone();
+        let id = bob.id.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM devices WHERE id = $1")
+                .bind(&id)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        }
+    };
     sweep(&h.state, now()).await.unwrap();
+    assert_eq!(rows(&h).await, 1, "a device with files keeps its row");
+    h.get_file(&pool.id, &pool.token, "wraps/bob")
+        .await
+        .expect(200);
+    h.delete_file(&pool.id, &pool.token, "wraps/bob")
+        .await
+        .expect(204);
+    sweep(&h.state, now()).await.unwrap();
+    assert_eq!(rows(&h).await, 0, "the row goes once its files are gone");
     let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM device_bytes WHERE device_id = $1")
         .bind(&bob.id)
         .fetch_one(&h.state.db)
         .await
         .unwrap();
-    assert_eq!(left, 0, "the sweep drops the charge with the device row");
-    h.get_file(&pool.id, &pool.token, "wraps/bob")
-        .await
-        .expect(200);
+    assert_eq!(left, 0, "its charge goes with it");
 }
