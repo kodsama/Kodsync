@@ -108,7 +108,7 @@ Upgrade note for migration 0020. It drops the pool's owner column, its owner seq
 of waiting chain entries. The server no longer records an owner: a pool's members keep the
 authority they have, and the owner a pool recorded before is not kept.
 
-Each device may make 2048 file writes a minute, across all its pools. The server verifies each
+Each device may make 2048 file writes a minute in each pool it belongs to. The server verifies each
 chain entry of a segment, so each one counts as a write too. A device past it answers
 `429 rate_limited`. An address may write 40 offer files an hour (one
 pairing writes four) and make 60 relay connects a minute (per /48 for IPv6).
@@ -371,7 +371,12 @@ token hashes and offers are in it too, so keep backups private.
 
 A folder listing names at most 16384 entries, one level down. A folder past that answers
 `413 listing_too_large`, so a listing's size does not grow with the pool. Clients list one
-device's feed, which grows by one name a segment, far below the cap.
+device's feed, which grows by one name a segment, far below the cap. A listing is charged to the
+reader's byte budget for its names before they are read, as a file read is.
+
+The recovery kit names its files under `recover/` by their bytes, so it could fill the folder. It
+may add one only while the folder holds fewer than 8192 files, half the listing cap, and members
+can still list it and see the start they may veto. It writes no countersign.
 
 ## Admin dashboard
 

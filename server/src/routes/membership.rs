@@ -515,8 +515,19 @@ pub(crate) async fn apply_entry(
             ..
         } => {
             // A kit may not take a key a device of the pool holds or has held:
-            // the kit row would then sign in as that device.
-            if !keys_free_for(conn, &pool.id, KIT_DEVICE, &[&sign_pub, &box_pub]).await? {
+            // the kit row would then sign in as that device. Nor a key an
+            // earlier kit held, or a spent kit's words would recover again.
+            // Only the live kit may be stated again, as a device that rebuilds
+            // it from its seeds does.
+            let (live_sign, live_box): (Vec<u8>, Vec<u8>) = sqlx::query_as(
+                "SELECT recovery_sign_pub, recovery_box_pub FROM pools WHERE id = $1",
+            )
+            .bind(&pool.id)
+            .fetch_one(&mut *conn)
+            .await?;
+            let restated = kit_spent == 0 && live_sign == sign_pub && live_box == box_pub;
+            let holder = if restated { KIT_DEVICE } else { "" };
+            if !keys_free_for(conn, &pool.id, holder, &[&sign_pub, &box_pub]).await? {
                 return Ok(Outcome::Ignored);
             }
             // An id another pool holds refuses the entry, and nothing else of it applies.

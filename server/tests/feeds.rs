@@ -13,7 +13,7 @@ use common::*;
 use kodsync::chain::{KIT_ACTOR, Kind};
 use kodsync::protocol::CHAIN_ENTRY_MAX_BYTES;
 use kodsync::ratelimit::Clock;
-use kodsync::routes::files::KIT_DEVICE;
+use kodsync::routes::files::{KIT_DEVICE, KIT_RECOVER_FILES_MAX};
 use kodsync::sign::SignKey;
 use serde_json::json;
 
@@ -2442,6 +2442,159 @@ async fn an_older_rekey_relayed_later_does_not_roll_the_keys_back() {
         .expect(201);
     h.sign_in(&pool.id, &k1).await.expect(200);
     h.sign_in(&pool.id, &k2)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
+/// A listing is charged its size, as a file read is: with one KiB of the
+/// byte budget left, a folder of long names is refused.
+#[tokio::test]
+async fn a_listing_is_charged_the_size_of_its_names() {
+    let (h, _) = timed().await;
+    let pool = h.create_pool("notes").await;
+    for i in 0..8 {
+        h.put_file(
+            &pool.id,
+            &pool.token,
+            &format!("wraps/{i}{}", "n".repeat(400)),
+            vec![1],
+        )
+        .await
+        .expect(201);
+    }
+    let owner_key = format!("{}/{}", pool.id, pool.owner.id);
+    h.state
+        .limits
+        .device_read_kib
+        .check_n(&owner_key, 128 * 1024 - 1)
+        .await
+        .expect("the budget has room to spend");
+    h.list_files(&pool.id, &pool.token, "wraps")
+        .await
+        .expect_error(429, "rate_limited");
+}
+
+/// The kit is no member, so it countersigns nothing.
+#[tokio::test]
+async fn the_kit_writes_no_countersign() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let kit = h.kit_session(&pool).await;
+    let junk = b"junk".to_vec();
+    let digest = b64u(&kodsync::auth::sha512(&junk));
+    h.put_file(
+        &pool.id,
+        &kit,
+        &format!("recover/{}.attest.{}.{digest}", b64u(&[7; 64]), KIT_DEVICE),
+        junk,
+    )
+    .await
+    .expect_error(403, "not_permitted");
+}
+
+/// Files the kit names by their bytes stop at half of what a listing returns,
+/// so members can still list `recover/` and see the start they may veto.
+#[tokio::test]
+async fn the_kit_stops_adding_recovery_files_while_members_can_still_list_them() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let kit = h.kit_session(&pool).await;
+    let mut tx = h.state.db.begin().await.unwrap();
+    for i in 0..KIT_RECOVER_FILES_MAX {
+        sqlx::query(
+            "INSERT INTO pool_files (pool_id, path, data, written_ms, charged_to)
+             VALUES ($1, $2, $3, 0, $4)",
+        )
+        .bind(&pool.id)
+        .bind(format!("recover/{i}.start"))
+        .bind(Vec::<u8>::new())
+        .bind(KIT_DEVICE)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let junk = b"one more".to_vec();
+    let name = b64u(&kodsync::auth::sha512(&junk));
+    h.put_file(&pool.id, &kit, &format!("recover/{name}.start"), junk)
+        .await
+        .expect_error(507, "recovery_folder_full");
+    h.list_files(&pool.id, &pool.token, "recover")
+        .await
+        .expect(200);
+}
+
+/// A kit entry that states a spent kit's keys again does not arm it: the
+/// words that recovered the pool once recover nothing more.
+#[tokio::test]
+async fn a_kit_entry_does_not_arm_a_spent_kit_again() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let lost = Dev::new();
+    let other = Dev::new();
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "lost.start", start)
+        .await
+        .expect(201);
+    at(&now, START_MS + WAIT_MS);
+    let complete = kit_entry(
+        &pool,
+        &pool.recovery,
+        2,
+        Kind::RecoverComplete,
+        &remove_payload(&lost.id),
+    );
+    h.write_recovery(&pool, "lost.complete", complete)
+        .await
+        .expect(201);
+
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        11,
+        &[chain(
+            &pool,
+            &pool.owner,
+            3,
+            Kind::Kit,
+            &kit_payload(
+                &pool.recovery,
+                &kit_id_for(&pool.recovery.public()),
+                &box_pub(),
+            ),
+        )],
+    )
+    .await
+    .expect(201);
+    let second = kit_entry(
+        &pool,
+        &pool.recovery,
+        4,
+        Kind::RecoverStart,
+        &device_payload(&other),
+    );
+    h.write_recovery(&pool, "other.start", second)
+        .await
+        .expect(201);
+    at(&now, START_MS + 2 * WAIT_MS);
+    let finish = kit_entry(
+        &pool,
+        &pool.recovery,
+        5,
+        Kind::RecoverComplete,
+        &remove_payload(&other.id),
+    );
+    h.write_recovery(&pool, "other.complete", finish)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &other)
         .await
         .expect_error(401, "signature_invalid");
 }

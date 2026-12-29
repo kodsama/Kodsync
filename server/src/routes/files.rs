@@ -140,6 +140,10 @@ async fn charge_bytes(state: &AppState, auth: &Auth, len: i64) -> Result<(), Api
 /// grow by one a segment, far below this.
 pub const LIST_NAMES_MAX: usize = 16_384;
 
+/// The most files `recover/` may hold for the kit to add one. Half of what a
+/// listing returns, so members can still list the folder the kit filled.
+pub const KIT_RECOVER_FILES_MAX: usize = LIST_NAMES_MAX / 2;
+
 /// The first path segment after the prefix of `len` bytes, computed in the
 /// database so only names cross the wire. Paths are ASCII, as `check_path`
 /// keeps them, so bytes and characters agree.
@@ -167,24 +171,44 @@ pub async fn list(
     charge_read(&state, &auth).await?;
     let prefix = format!("{}/", q.dir);
     let (low, high) = prefix_range(&prefix);
-    let sql = format!(
-        "SELECT DISTINCT {} FROM pool_files WHERE pool_id = $1 AND {} LIMIT {}",
+    let distinct = format!(
+        "SELECT DISTINCT {} AS name FROM pool_files WHERE pool_id = $1 AND {} LIMIT {}",
         name_sql(state.backend, prefix.len()),
         in_range(state.backend, 2, 3),
         LIST_NAMES_MAX + 1,
     );
-    let mut names: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+    // A listing is up to 16384 names of up to 512 bytes. Its size is counted
+    // and charged to the reader's byte budget first, as a file read is, so
+    // repeated listings of a full folder cannot hold megabytes per call.
+    let (count, bytes): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT CAST(COUNT(*) AS BIGINT), CAST(COALESCE(SUM(LENGTH(name)), 0) AS BIGINT) FROM ({distinct}) AS listed"
+    )))
+    .bind(&pool_id)
+    .bind(&low)
+    .bind(&high)
+    .fetch_one(&state.db)
+    .await?;
+    let too_large = || {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "listing_too_large",
+            "A folder lists at most 16384 names.",
+        )
+    };
+    if count > LIST_NAMES_MAX as i64 {
+        return Err(too_large());
+    }
+    // Each name also costs its quotes and comma in the reply.
+    charge_bytes(&state, &auth, bytes + 3 * count).await?;
+    let mut names: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(distinct))
         .bind(&pool_id)
         .bind(&low)
         .bind(&high)
         .fetch_all(&state.db)
         .await?;
+    // Files written between the two reads may push it past the cap.
     if names.len() > LIST_NAMES_MAX {
-        return Err(ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "listing_too_large",
-            "A folder lists at most 16384 names.",
-        ));
+        return Err(too_large());
     }
     names.sort();
     Ok(Json(json!({ "names": names })))
@@ -291,6 +315,12 @@ pub async fn put(
             return Err(bad_path());
         };
         check_recover_name(name, &data, &auth.device_id)?;
+        // The kit is no member, so it countersigns nothing.
+        if auth.device_id == KIT_DEVICE
+            && !(name.ends_with(".start") || name.ends_with(".complete"))
+        {
+            return Err(chain::not_permitted());
+        }
     }
     // A recovery file is a chain entry or a member's countersign, and neither
     // is longer than a chain entry may be.
@@ -389,6 +419,29 @@ pub async fn put(
         )
         .await?
             != Outcome::Ignored;
+    // The kit names its files freely by their bytes. Past this many it could
+    // fill `recover/` beyond what a listing returns and hide its own start
+    // from the members who could veto it, so it stops well short of that.
+    if auth.device_id == KIT_DEVICE && parts[0] == "recover" {
+        let (low, high) = prefix_range("recover/");
+        let held: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT CAST(COUNT(*) AS BIGINT) FROM (SELECT 1 FROM pool_files WHERE pool_id = $1 AND {} LIMIT {}) AS held",
+            in_range(state.backend, 2, 3),
+            KIT_RECOVER_FILES_MAX,
+        )))
+        .bind(&pool_id)
+        .bind(&low)
+        .bind(&high)
+        .fetch_one(&mut *tx)
+        .await?;
+        if held >= KIT_RECOVER_FILES_MAX as i64 {
+            return Err(ApiError::new(
+                StatusCode::INSUFFICIENT_STORAGE,
+                "recovery_folder_full",
+                "The recovery folder holds as many files as the kit may add to.",
+            ));
+        }
+    }
     let size = (data.len() as i64).max(FILE_CHARGE_MIN);
     let charged = exempt_charge.unwrap_or(size);
     let limit = if segment_applied || recovery_applied {
