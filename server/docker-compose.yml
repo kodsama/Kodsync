@@ -21,7 +21,9 @@ services:
     image: kodsync:local
     logging: *logging
     environment:
-      # nginx sets X-Forwarded-For, and nothing else reaches this port.
+      # nginx sets X-Forwarded-For. The API listens on the front address alone, so the
+      # database, on the data network, cannot reach it to forge one.
+      KODSYNC_ADDR: 172.30.250.2:8080
       KODSYNC_TRUST_PROXY: "true"
       KODSYNC_RATE_LIMITS: ${KODSYNC_RATE_LIMITS:-on}
       # The database URL lives in a secret file, so the password stays out of the environment.
@@ -67,8 +69,9 @@ services:
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
-    # Holds the 256 MiB request-body budget (KODSYNC_MAX_BODY_BYTES) plus the
-    # database driver and the tasks that serve it.
+    # Holds the request bodies in flight (the proxy caps each at 1 MiB, or 8 MiB for
+    # a pool file, under the 256 MiB KODSYNC_MAX_BODY_BYTES), the database driver
+    # and the tasks that serve it.
     mem_limit: 1g
     pids_limit: 256
     read_only: true

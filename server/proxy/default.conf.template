@@ -23,7 +23,7 @@ map $http_upgrade $connection_upgrade {
 }
 
 upstream sync_api {
-    server sync:8080;
+    server 172.30.250.2:8080;
     keepalive 32;
 }
 
@@ -81,6 +81,8 @@ server {
     # The JSON limit is 1 MiB; the blob chunk route takes more, below.
     client_max_body_size 1m;
     add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
     # Open connections per address (IPv6: per /64), streams and relay sockets
     # included. The app's own caps use the same keys, so this only bites above them.
     limit_conn perip 64;
@@ -156,6 +158,8 @@ server {
     listen 8443 ssl default_server;
     server_name _;
     add_header Strict-Transport-Security "max-age=31536000" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "no-referrer" always;
     return 421;
 }
 

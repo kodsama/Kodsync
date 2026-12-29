@@ -128,7 +128,7 @@ fn the_public_listener_proxies_the_api_to_the_public_port_only() {
         .1;
     assert!(root.contains("proxy_pass http://sync_api;"));
     assert!(!root.contains("8082"));
-    assert!(upstream(&public, "sync_api").contains("server sync:8080;"));
+    assert!(upstream(&public, "sync_api").contains("server 172.30.250.2:8080;"));
     assert!(!upstream(&public, "sync_api").contains("8082"));
 }
 
@@ -188,6 +188,9 @@ fn each_service_mounts_only_its_own_secrets() {
 fn the_admin_port_is_exposed_on_the_front_network_only() {
     let compose = read("docker-compose.yml");
     assert!(compose.contains("KODSYNC_ADMIN_ADDR: 172.30.250.2:8082"));
+    // The API too listens on the front address alone: the database, on the data
+    // network, cannot reach it to forge X-Forwarded-For.
+    assert!(compose.contains("KODSYNC_ADDR: 172.30.250.2:8080"));
     assert!(compose.contains("ipv4_address: 172.30.250.2"));
     assert!(compose.contains("subnet: 172.30.250.0/24"));
     assert!(!compose.contains("KODSYNC_ADMIN_ADDR: 0.0.0.0"));
@@ -374,7 +377,7 @@ fn nginx_conf_is_the_one_mounted_and_it_loads_the_template() {
 fn upstreams_keep_connections_open_to_the_sync_server() {
     let t = read("proxy/default.conf.template");
     let api = upstream(&t, "sync_api");
-    assert!(api.contains("server sync:8080;"));
+    assert!(api.contains("server 172.30.250.2:8080;"));
     assert!(api.contains("keepalive 32;"));
     let admin = upstream(&t, "sync_admin");
     assert!(admin.contains("server sync:8082;"));
@@ -511,5 +514,19 @@ fn every_streaming_location_keeps_its_send_timeout_open() {
             body.lines().any(|l| l.trim() == "send_timeout 620s;"),
             "{header} would drop a quiet stream after 15 s"
         );
+    }
+}
+
+/// Both server blocks send the hardening headers with every answer, errors
+/// included.
+#[test]
+fn every_server_block_sends_the_hardening_headers() {
+    let t = read("proxy/default.conf.template");
+    for header in [
+        r#"add_header Strict-Transport-Security "max-age=31536000" always;"#,
+        r#"add_header X-Content-Type-Options "nosniff" always;"#,
+        r#"add_header Referrer-Policy "no-referrer" always;"#,
+    ] {
+        assert_eq!(t.matches(header).count(), 2, "{header}");
     }
 }
