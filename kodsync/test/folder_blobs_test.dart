@@ -53,6 +53,22 @@ class _ListsUnwrittenChunk extends _DropsOnce {
   ];
 }
 
+/// A folder that drops the first write of chunk 1 and, in that gap, puts
+/// bytes of a chunk's size under chunk 0, as another writer of the folder can.
+class _SwapsChunk extends _DropsOnce {
+  _SwapsChunk() : super(1);
+
+  @override
+  Future<bool> writeOnce(String path, Uint8List bytes) async {
+    if (!dropped && path.endsWith('/1.chunk')) {
+      final first = path.replaceFirst('/1.chunk', '/0.chunk');
+      await delete(first);
+      await super.writeOnce(first, Uint8List(kBlobSealedBytes));
+    }
+    return super.writeOnce(path, bytes);
+  }
+}
+
 void main() {
   group('blobs in a folder pool', () {
     test(
@@ -134,6 +150,18 @@ void main() {
       final ref = await g.owner.putBlob(data);
       expect(store.dropped, isTrue);
       expect(await g.devices[1].getBlob(ref), data);
+    });
+
+    test('a chunk swapped for junk during a retry fails the upload, not the '
+        'later read', () async {
+      final store = _SwapsChunk();
+      final g = await folderGroup(2, folder: store);
+      final data = _bytes(kBlobChunkBytes + 123);
+      await expectLater(
+        g.owner.putBlob(data),
+        throwsA(isA<IntegrityException>()),
+      );
+      expect(store.dropped, isTrue);
     });
 
     test('a chunk the folder lists but does not hold is uploaded again on '

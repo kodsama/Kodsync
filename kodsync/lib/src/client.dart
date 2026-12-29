@@ -2665,7 +2665,7 @@ class Kodsync {
       var present = <int>{};
       for (var round = 1; ; round++) {
         try {
-          if (round > 1) present = await _storedChunks(plan);
+          if (round > 1) present = await _storedChunks(plan, bytes.length);
           for (var i = 0; i < plan.count; i++) {
             if (present.contains(i)) continue;
             final start = min(i * kBlobChunkBytes, bytes.length);
@@ -2828,18 +2828,33 @@ class Kodsync {
   /// The chunks of [plan] the server holds, read back one by one. A retry
   /// skips what reads back whole; a listed name the server cannot back would
   /// otherwise leave a gap that the upload reports as finished.
-  Future<Set<int>> _storedChunks(_BlobPlan plan) async {
+  Future<Set<int>> _storedChunks(_BlobPlan plan, int length) async {
     final stored = <int>{};
     final store = _requireFolder.store;
     final dir = _folderBlobDir(plan.id);
+    // Opening a chunk reads only the ref's id, key and count.
+    final probe = plan.ref(length: length, sha512: Uint8List(kHashBytes));
     for (final i in _chunkIndices(await store.list(dir))) {
       if (i < 0 || i >= plan.count) {
         throw IntegrityException('server lists chunk $i outside the blob');
       }
-      // A listing is not proof: a chunk counts only once its bytes read back
-      // at full size, or it is uploaded again.
+      // A listing is not proof, nor is a full size: a chunk counts only once
+      // it opens under this blob's key at its index. Another writer's bytes
+      // under the name are uploaded again, which the write-once check refuses.
       final sealed = await store.read('$dir/$i.chunk');
-      if (sealed?.length == kBlobSealedBytes) stored.add(i);
+      if (sealed == null) continue;
+      try {
+        await openBlobChunk(
+          ref: probe,
+          app: config.appId,
+          poolId: _requirePool.keys.poolId,
+          index: i,
+          sealed: sealed,
+        );
+        stored.add(i);
+      } on IntegrityException {
+        continue;
+      }
     }
     return stored;
   }
