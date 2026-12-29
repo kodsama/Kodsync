@@ -53,8 +53,10 @@ It cannot:
 - write a chain entry it cannot sign for its actor. Entries are signed, and devices check them again;
 - remove a device. A removed device's requests get `410 device_removed` with the signed removal
   entry. The device forgets the pool only when that entry verifies against the chain it holds:
-  signed by a member active there, later than its head, and extending that head when it is the
-  next entry. A removed device keeps its key, so a removal it signs does not count. A `410` with no
+  signed by a member active there. A removed device keeps its key, so a removal it signs does not
+  count. A removal signed by a member the device has not yet read cannot be checked: the device
+  keeps the pool and reports an integrity fault with code `removal_unproven` until the app calls
+  `forgetPool`. A `410` with no
   valid removal entry keeps the keys and reports an integrity fault.
 
 Write checks the server runs:
@@ -413,11 +415,16 @@ side acts on it.
   lives in the same database, so a full copy lets anyone test a guessed address against those rows:
   keep backups private.
 - Offers on the server expire after 15 minutes and work once. The server holds no invite expiry.
-- A folder invite that never writes a segment is lapsed 15 minutes after the segment that carries its
-  add entry was received, by the provider's file time. Readers leave a lapsed invite out of the
-  check that a rotation has passed, which drops epoch keys. The most senior active member then writes a signed
-  remove entry for it, which rotates the epoch. A device that has written any segment is never lapsed. The chain
-  alone does not show whether a device has joined. The clock and the proof check are the writer's. A later reader
+- A folder invite that never writes a segment is lapsed 15 minutes after this member first read its
+  add entry, or wrote it, by this member's own clock. Provider file times are not read for it, so a
+  provider cannot date an add back to have a fresh invite removed. Readers leave a lapsed invite out
+  of the check that a rotation has passed, which drops epoch keys. The most senior active member
+  then writes a signed remove entry for it, which rotates the epoch. A device whose segment this
+  member has read from any route, or holds in its archive, is never lapsed. A provider that hides a
+  new device's feed from every member from its first segment makes it look like an invite that
+  never joined, and it is removed: with one route the provider controls, that is a loss of
+  availability the device sees as a removal, and it pairs again. The chain alone does not show
+  whether a device has joined. The clock and the proof check are the writer's. A later reader
   verifies only the signed remove.
 - Nothing on the new device is wiped until the new pool has accepted it.
 
@@ -440,6 +447,10 @@ from completing the recovery alone. Each clock is trusted as follows:
 - **Folder pools, no member**: the same rule with the storage provider's modification times. A local
   or OS-synced folder has no provider clock. Its file times are the device's own, so there the wait
   is a device policy, and a holder of the words can skip it.
+- **Several routes**: each route's clock is read on its own. The wait has passed only when it has on
+  every route, and a route that cannot be read, or lacks the start, holds it. Any route that shows a
+  member write past the start, lacks the completion, or cannot be read contests the recovery. One
+  route that dates files as it likes cannot end the wait or hide a member's write.
 
 A recovery completes on a route's clock only when no other device's segment was stored after the start
 and before the completion, by that route's clock. Otherwise a member was there to countersign or veto,

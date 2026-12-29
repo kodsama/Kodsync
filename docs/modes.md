@@ -290,8 +290,9 @@ Reads:
   not listed, and the other routes and the replica answer.
 - Offers, clock probes and blobs come from the routes only. A pool with no store route reads them
   from the replica.
-- A recovery wait reads the time from the first route that has the file, never from the device
-  (see Recovery clocks).
+- A recovery wait reads each route's time on its own, never the device's, and passes only when it
+  has passed on every route; any one route that shows a member write in the window contests it (see
+  Recovery clocks).
 
 Writes:
 

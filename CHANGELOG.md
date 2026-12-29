@@ -70,9 +70,18 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 ### Security
 
+- A recovery wait on a pool with several routes passes only when it has passed on every route's
+  clock, and any route that shows a member write past the start contests it. Before, the first
+  route that held the start set the time alone, so one hostile route could end the wait at once and
+  skip the members' veto.
+- A folder invite lapses 15 minutes after the member first read or wrote its add, by the member's
+  own clock. Before, it compared the provider's file time with the member's clock, so a provider
+  could date an add back and have a fresh invite removed before it joined.
+- A removal claim no member active in this device's chain signed throws `IntegrityException` with
+  code `removal_unproven`, so the app can offer `forgetPool`.
 - A device forgets the pool on a server's removal claim only when the removal is signed by a member
-  active in its chain and comes after its head. A removed device keeps its key, so with a route
-  that relays its entry it could make any member drop the pool.
+  active in its chain. A removed device keeps its key, so with a route that relays its entry it
+  could make any member drop the pool.
 - A rotation refuses to seal the next epoch under a held key the chain does not bind, and a removal
   first settles a rotate fork it lost. Before, a member that lost a rotate race and then removed a
   device sealed the new epoch under its losing key: the other members could not open it, and a
