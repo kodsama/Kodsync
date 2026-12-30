@@ -339,10 +339,12 @@ impl FromRequestParts<AppState> for Admin {
         }
         // Only refusals are counted. A right token from an address that has
         // guessed wrong still gets in, and a guesser gets 429 after ten misses.
+        // Misses count per site, as bearer misses do: per /64, a /48 would get
+        // 65,536 budgets of ten.
         let ClientIp(ip) = ClientIp::from_request_parts(parts, state)
             .await
             .unwrap_or_else(|never| match never {});
-        state.limits.admin_failures.check(&ip).await?;
+        state.limits.admin_failures.check(&site_key(&ip)).await?;
         Err(ApiError::new(
             axum::http::StatusCode::UNAUTHORIZED,
             "token_invalid",

@@ -175,6 +175,43 @@ async fn failed_admin_logins_are_limited_per_address_and_a_right_token_still_wor
         .expect(200);
 }
 
+/// Admin misses count per site: a guesser that moves across the /64s of one
+/// /48 gets ten misses in all, not ten per /64.
+#[tokio::test]
+async fn failed_admin_logins_are_limited_per_site_not_per_slash_64() {
+    let h = admin_harness().await;
+    for i in 0..10 {
+        let from = format!("2001:db8:7:{i:x}::1");
+        h.send(
+            Method::GET,
+            "/admin/v1/stats",
+            Some("wrong"),
+            &[("x-forwarded-for", from.as_str())],
+            None,
+        )
+        .await
+        .expect_error(401, "token_invalid");
+    }
+    h.send(
+        Method::GET,
+        "/admin/v1/stats",
+        Some("wrong"),
+        &[("x-forwarded-for", "2001:db8:7:ff::1")],
+        None,
+    )
+    .await
+    .expect_error(429, "rate_limited");
+    h.send(
+        Method::GET,
+        "/admin/v1/stats",
+        Some("wrong"),
+        &[("x-forwarded-for", "2001:db8:8::1")],
+        None,
+    )
+    .await
+    .expect_error(401, "token_invalid");
+}
+
 #[tokio::test]
 async fn the_stats_count_pools_devices_and_files() {
     let h = admin_harness().await;
