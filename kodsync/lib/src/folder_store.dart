@@ -250,17 +250,37 @@ Future<List<String>?> listReadable(FolderStore store, String dir) async {
 /// Every file under [dir], found by listing: a path with no children is a file.
 /// A folder the store refuses to list is left out, as a reader leaves out a
 /// feed it refuses.
-Future<List<String>> filesUnder(FolderStore store, String dir) async {
+///
+/// The walk goes at most [kWalkDepth] levels below [dir], as deep as a pool's
+/// files sit, and lists at most [maxPaths] paths before it throws
+/// [FolderLimitException]. A route answers every listing, so one that names a
+/// child in every folder would otherwise keep the walk going without end.
+Future<List<String>> filesUnder(
+  FolderStore store,
+  String dir, {
+  int maxPaths = kMaxListingEntries,
+}) async {
   final out = <String>[];
-  for (final name in await listReadable(store, dir) ?? const <String>[]) {
-    final path = '$dir/$name';
-    final children = await listReadable(store, path);
-    if (children == null) continue;
-    if (children.isEmpty) {
-      out.add(path);
-    } else {
-      out.addAll(await filesUnder(store, path));
+  var listed = 0;
+  Future<void> walk(String dir, int depth) async {
+    for (final name in await listReadable(store, dir) ?? const <String>[]) {
+      if (++listed > maxPaths) {
+        throw FolderLimitException('$dir holds more than $maxPaths paths');
+      }
+      final path = '$dir/$name';
+      final children = await listReadable(store, path);
+      if (children == null) continue;
+      if (children.isEmpty) {
+        out.add(path);
+      } else if (depth > 1) {
+        await walk(path, depth - 1);
+      }
     }
   }
+
+  await walk(dir, kWalkDepth);
   return out;
 }
+
+/// How deep a pool's files sit below their root: `wraps/<epoch>/<auth>/<file>`.
+const int kWalkDepth = 3;

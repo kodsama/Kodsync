@@ -186,6 +186,22 @@ void main() {
       expect(await filesUnder(capped, 'feeds'), isEmpty);
     });
 
+    test('a walk stops at the depth of a pool\'s files', () async {
+      file('$root/wraps/2/auth/dev1.wrap');
+      file('$root/wraps/2/auth/deeper/x');
+      expect(await filesUnder(store, 'wraps'), ['wraps/2/auth/dev1.wrap']);
+    });
+
+    test('a walk past its path budget is refused', () async {
+      file('$root/feeds/dev1/0.seg');
+      file('$root/feeds/dev1/1.seg');
+      await expectLater(
+        filesUnder(store, 'feeds', maxPaths: 2),
+        throwsA(isA<FolderLimitException>()),
+      );
+      expect(await filesUnder(store, 'feeds', maxPaths: 3), hasLength(2));
+    });
+
     test('a route failure passes through the listing', () async {
       await expectLater(
         listReadable(_OfflineFolder(), 'feeds'),
