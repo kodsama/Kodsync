@@ -576,6 +576,61 @@ void main() {
       expect(held[2], honest.key);
     });
 
+    test('a copy that opens with an auth the chain did not commit to does not '
+        'stop the honest copy behind it', () async {
+      final r = await rotatedTo2();
+      final honest = await unwrapEpochKey(
+        app: _app,
+        poolId: _pool,
+        recipient: _carol,
+        box: p.carolBox,
+        chain: p.key1,
+        epoch: 2,
+        blob: r.honest,
+      );
+      // Sealed under the epoch 1 key a removed member kept, with a key and
+      // auth of its own choosing.
+      final forged = await wrapEpochKey(
+        app: _app,
+        poolId: _pool,
+        recipient: _carol,
+        recipientPub: p.carolBox.publicKey,
+        chain: p.key1,
+        epochKey: EpochKey(
+          epoch: 2,
+          key: Uint8List.fromList(List.filled(honest.key.length, 9)),
+          naming: honest.naming,
+          auth: Uint8List.fromList(List.filled(honest.auth.length, 9)),
+        ),
+        random: _rnd,
+      );
+      final store = PoolStore(MemoryFolderStore(), [
+        OpenRoute(
+          const PoolRoute.peers(),
+          MemoryFolderStore()..files[r.path] = forged,
+        ),
+        OpenRoute(
+          const PoolRoute.peers(),
+          MemoryFolderStore()..files[r.path] = r.honest,
+        ),
+      ]);
+      final held = {1: p.key1};
+      final auths = <int, Uint8List>{};
+      await openEpochs(
+        app: _app,
+        poolId: _pool,
+        chain: await p.view(p.chain.raw),
+        store: store,
+        recipient: _carol,
+        box: p.carolBox,
+        held: held,
+        naming: await poolNaming(_app, _pool, p.key1),
+        auths: auths,
+      );
+      expect(held[2], honest.key);
+      expect(auths[2], honest.auth);
+    });
+
     test(
       'a wrap no copy opens is refused with the first copy\'s failure',
       () async {

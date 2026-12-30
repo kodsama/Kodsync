@@ -305,6 +305,16 @@ Future<Uint8List?> openEpochs({
           !constantTimeEquals(seenNaming, opened.naming)) {
         throw const IntegrityException('wraps carry different naming keys');
       }
+      // So is the chain check, on a scratch copy of [held]: a copy sealed under
+      // a key a removed member kept, or a wrap from a losing rotation, opens
+      // but fails it, and must not hide the honest copy behind it.
+      await acceptEpoch(
+        app: app,
+        poolId: poolId,
+        held: Map.of(held),
+        wrap: opened,
+        binding: binding,
+      );
       return opened;
     });
     seenNaming = wrap.naming;
