@@ -406,8 +406,8 @@ side acts on it.
   declares more than the route takes. It reads the rest as it arrives, within a per-site memory
   budget (IPv6: per /48), and stops one byte past the route's size cap. A client that has not sent a
   whole request head 10 seconds after connecting, or after its last response, is dropped. Failed admin
-  logins are limited to 10 a minute per address. The server never opens a record; a device refuses
-  one whose envelope version or flags it does not know.
+  logins are limited to 10 a minute per address, per /48 for IPv6. The server never opens a record;
+  a device refuses one whose envelope version or flags it does not know.
 - The sync container runs without Linux capabilities, with a 1 GiB memory limit and 256 processes,
   on base images pinned by digest.
 - The client never follows redirects, because the bearer token would follow them. It never follows a

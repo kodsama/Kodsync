@@ -1099,7 +1099,7 @@ is the field-level reference. This section is the behaviour.
   Pool files take up to 8 MiB (`413 file_too_large` above). Offer files take their own limits: 16 KiB
   for a hello or an answer, 1 KiB for a reveal and 64 KiB for a welcome.
 - Rate limits answer `429 rate_limited` with `Retry-After` in seconds. Limits key IPv6 clients by
-  their /64 and run before the request body is parsed. Failed admin logins are limited per address.
+  their /64 and run before the request body is parsed. Failed admin logins are limited per address, per /48 for IPv6.
   Writes per device have a budget of their own. Offer file writes are 40 an hour per address (one
   pairing writes four), offer reads and deletes 120 a minute, and relay connects 60 a minute per
   site (IPv6 /48). A deployment of several processes on one Postgres
