@@ -83,8 +83,9 @@ Two more limits apply inside it:
 
 - A device id holds at most half the limit across its own files: its feed segments and its
   files under `wraps/`, `offers/`, `clock/`, `recover/` and `blobs/`. A member's removal of
-  another device still in the pool is not refused for this budget. A device removing itself
-  pays like any other write, so a sybil cannot exempt itself.
+  another device still in the pool is not refused for this budget; further removals of the same
+  device in one segment pay. A device removing itself pays like any other write, so a sybil
+  cannot exempt itself.
 - A write that applies no chain entry stops at three quarters of the limit. The last quarter
   is kept for chain entries, so a removal is not refused for quota while other writes fill
   the pool. Only chain entries that apply count: an entry that verifies but changes nothing earns
@@ -113,7 +114,8 @@ chain entry of a segment, so each one counts as a write too. A device past it an
 `429 rate_limited`. An address may write 40 offer files an hour (one
 pairing writes four) and make 60 relay connects a minute (per /48 for IPv6). It may ask 60
 challenges and 30 sign-ins a minute. Per /48 for IPv6, it may create 10 pools an hour and 20 a
-day, and send 300 requests a minute with a session token that fails.
+day, and send 300 requests a minute with a session token that fails. A pool creation counts
+before its token and chain are checked, so refused ones count too.
 
 Rate limits are per address, with IPv6 clients counted by their /64. Challenges and
 sign-ins also count per /48, at ten times a /64's budget, so one site's /64s cannot
@@ -123,7 +125,7 @@ seconds) before it checks these limits, so a refused request has already cost it
 The bundled proxy sends `nosniff`, `Referrer-Policy: no-referrer` and HSTS on every answer. It also limits sign-in and recovery requests to 5 a second per address,
 with bursts of 30, and every other route to 50 a second, with bursts of 100. Refused
 requests answer `429`; see "Limits at the edge".
-Failed admin logins are limited to 10 a minute per address. On Postgres the same
+Failed admin logins are limited to 10 a minute per address, per /48 for IPv6. On Postgres the same
 limits count across every process on the database.
 
 `RUST_LOG` sets the log level (default `info`). The app logs no addresses, ids or
@@ -375,11 +377,13 @@ token hashes and offers are in it too, so keep backups private.
 A folder listing names at most 16384 entries, one level down. A folder past that answers
 `413 listing_too_large`, so a listing's size does not grow with the pool. Clients list one
 device's feed, which grows by one name a segment, far below the cap. A listing is charged to the
-reader's byte budget for its names before they are read, as a file read is.
+reader's byte budget for its names before they are read, as a file read is. A listing refused as
+too large is charged the names it counted.
 
 The recovery kit names its files under `recover/` by their bytes, so it could fill the folder. It
 may add one only while the folder holds fewer than 8192 files, half the listing cap, and members
-can still list it and see the start they may veto. It writes no countersign.
+can still list it and see the start they may veto. It writes no countersign. Members name their
+countersigns by their bytes too, so no writer may add one once the folder holds 16384 files.
 
 ## Admin dashboard
 

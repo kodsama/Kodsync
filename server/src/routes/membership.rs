@@ -4,7 +4,7 @@
 //! here, so the rules that decide membership live in one place. Forks and
 //! ordering are settled by the devices, not here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sqlx::{AnyConnection, FromRow};
 
@@ -32,21 +32,24 @@ pub(crate) struct Checked {
     pub(crate) charged: Option<i64>,
 }
 
-/// Whether a verified entry removes another device that is still in the pool.
-/// A device removing itself pays the budget like any write, so a sybil cannot
-/// exempt itself. A removal already applied is an old signed entry any member
-/// can copy, so it earns no exemption either. The other entries of the write
-/// still pay, so a member cannot fill the pool behind a removal.
-async fn removes_member(
+/// The device a verified entry removes, when that is another device still in
+/// the pool. A device removing itself pays the budget like any write, so a
+/// sybil cannot exempt itself. A removal already applied is an old signed
+/// entry any member can copy, so it earns no exemption either. The other
+/// entries of the write still pay, so a member cannot fill the pool behind a
+/// removal.
+async fn removed_member(
     conn: &mut AnyConnection,
     pool: &PoolRow,
     entry: &Entry,
-) -> Result<bool, ApiError> {
+) -> Result<Option<String>, ApiError> {
     match Payload::parse(entry.kind, &entry.payload) {
-        Ok(Payload::Remove { ref device_id }) if *device_id != entry.actor => {
-            removable(conn, &pool.id, device_id).await
+        Ok(Payload::Remove { device_id }) if device_id != entry.actor => {
+            Ok(removable(conn, &pool.id, &device_id)
+                .await?
+                .then_some(device_id))
         }
-        _ => Ok(false),
+        _ => Ok(None),
     }
 }
 
@@ -81,13 +84,16 @@ pub(crate) async fn precheck_segment(
     }
     let mut entry_keys = Vec::new();
     let mut removal_bytes = 0;
-    let mut removes = false;
+    // Only the first removal of each device is exempt: copies of it in one
+    // segment would otherwise carry megabytes past the writer's budget.
+    let mut removed = HashSet::new();
     for raw in segment.chain_entries() {
         let key = match Entry::parse(raw) {
             Ok(entry) => match entry_key(conn, pool, &entry).await? {
                 Some(key) if chain::verify_entry(&entry, &pool.app, &pool.id, &key) => {
-                    if removes_member(conn, pool, &entry).await? {
-                        removes = true;
+                    if let Some(target) = removed_member(conn, pool, &entry).await?
+                        && removed.insert(target)
+                    {
                         removal_bytes += entry.raw.len() as i64;
                     }
                     Some(key)
@@ -106,7 +112,7 @@ pub(crate) async fn precheck_segment(
     Ok(Checked {
         writer_key,
         entry_keys,
-        charged: removes.then_some(entry_bytes - removal_bytes),
+        charged: (!removed.is_empty()).then_some(entry_bytes - removal_bytes),
     })
 }
 

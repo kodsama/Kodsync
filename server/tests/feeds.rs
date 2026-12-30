@@ -15,7 +15,7 @@ use kodsync::chain::{KIT_ACTOR, Kind, recover_attest_message};
 use kodsync::cms::sign_p1;
 use kodsync::protocol::CHAIN_ENTRY_MAX_BYTES;
 use kodsync::ratelimit::Clock;
-use kodsync::routes::files::{KIT_DEVICE, KIT_RECOVER_FILES_MAX};
+use kodsync::routes::files::{KIT_DEVICE, KIT_RECOVER_FILES_MAX, LIST_NAMES_MAX};
 use kodsync::sign::SignKey;
 use serde_json::json;
 
@@ -2369,6 +2369,46 @@ async fn a_removal_does_not_exempt_the_records_it_carries() {
     h.sign_in(&pool.id, &bob).await.expect(200);
 }
 
+/// Only one removal of a device is exempt from the budget: copies of it in
+/// the same segment pay, so they cannot carry a write past the budget.
+#[tokio::test]
+async fn copies_of_one_removal_in_a_segment_pay_the_budget() {
+    let h = Harness::with_config(|c| c.pool_bytes = 1024 * 1024).await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    add_member(&h, &pool, 1, &bob).await;
+    let mut seq = 2;
+    loop {
+        let reply = h
+            .write_segment(&pool, &pool.token, &pool.owner, seq, &[])
+            .await;
+        if reply.status.as_u16() != 201 {
+            reply.expect_error(507, "device_quota_exceeded");
+            break;
+        }
+        seq += 1;
+    }
+    let removal = chain(
+        &pool,
+        &pool.owner,
+        2,
+        Kind::Remove,
+        &remove_payload(&bob.id),
+    );
+    h.write_segment(
+        &pool,
+        &pool.token,
+        &pool.owner,
+        seq,
+        &vec![removal.clone(); 40],
+    )
+    .await
+    .expect_error(507, "device_quota_exceeded");
+    h.write_segment(&pool, &pool.token, &pool.owner, seq, &[removal])
+        .await
+        .expect(201);
+}
+
 /// A device's rekey to `to` at chain seq `seq`, signed by its key `from`.
 fn rekey_entry(pool: &Pool, seq: u64, from: &Dev, to: &Dev) -> Vec<u8> {
     let message = kodsync::chain::rekey_message(
@@ -2528,6 +2568,86 @@ async fn the_kit_stops_adding_recovery_files_while_members_can_still_list_them()
     h.list_files(&pool.id, &pool.token, "recover")
         .await
         .expect(200);
+}
+
+/// A member names its countersigns by their bytes too, so it may not take
+/// `recover/` past what a listing returns: the other members could no longer
+/// list it and see a start to veto.
+#[tokio::test]
+async fn a_member_cannot_fill_the_recovery_folder_past_a_listing() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let mut tx = h.state.db.begin().await.unwrap();
+    for i in 1..LIST_NAMES_MAX {
+        sqlx::query(
+            "INSERT INTO pool_files (pool_id, path, data, written_ms, charged_to)
+             VALUES ($1, $2, $3, 0, $4)",
+        )
+        .bind(&pool.id)
+        .bind(format!("recover/{i}.start"))
+        .bind(Vec::<u8>::new())
+        .bind(&pool.owner.id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let attest = |bytes: &[u8]| {
+        format!(
+            "recover/{}.attest.{}.{}",
+            b64u(&[7; 64]),
+            pool.owner.id,
+            b64u(&sha512(bytes))
+        )
+    };
+    h.put_file(&pool.id, &pool.token, &attest(b"last"), b"last".to_vec())
+        .await
+        .expect(201);
+    h.put_file(
+        &pool.id,
+        &pool.token,
+        &attest(b"one more"),
+        b"one more".to_vec(),
+    )
+    .await
+    .expect_error(507, "recovery_folder_full");
+    h.list_files(&pool.id, &pool.token, "recover")
+        .await
+        .expect(200);
+}
+
+/// A listing refused as too large still costs its reader the names it counted,
+/// so a loop of refused listings spends the byte budget as full ones do.
+#[tokio::test]
+async fn a_refused_listing_is_charged_its_names() {
+    let (h, _) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let dev = "AAAAAAAAAAAAAAAAAAAAAA";
+    let mut tx = h.state.db.begin().await.unwrap();
+    for i in 0..=LIST_NAMES_MAX {
+        sqlx::query(
+            "INSERT INTO pool_files (pool_id, path, data, written_ms, charged_to)
+             VALUES ($1, $2, $3, 0, '')",
+        )
+        .bind(&pool.id)
+        .bind(format!("feeds/{dev}/{i}.seg"))
+        .bind(Vec::<u8>::new())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    // Leave less than the listing's names cost: some 160 KiB.
+    let owner_key = format!("{}/{}", pool.id, pool.owner.id);
+    h.state
+        .limits
+        .device_read_kib
+        .check_n(&owner_key, 128 * 1024 - 100)
+        .await
+        .expect("the budget has room to spend");
+    h.list_files(&pool.id, &pool.token, &format!("feeds/{dev}"))
+        .await
+        .expect_error(429, "rate_limited");
 }
 
 /// A kit entry that states a spent kit's keys again does not arm it: the

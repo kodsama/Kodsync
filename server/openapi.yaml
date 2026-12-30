@@ -456,11 +456,14 @@ paths:
         `<h>` is the SHA-512 of its bytes. Any other name under `recover/` is refused,
         and so is a file that does not hash to its name (`400 invalid_request`), so a
         name cannot be taken ahead of its legitimate write. The kit device may write
-        only under `recover/` and `clock/`. A file under `recover/` is at most 20 KB. A device's files under
+        only under `recover/` and `clock/`. A file under `recover/` is at most 20 KB. The kit
+        adds one only while `recover/` holds fewer than 8192 files, a member while it holds
+        fewer than 16384 (`507 recovery_folder_full`). A device's files under
         `feeds/`, `wraps/`, `offers/`, `clock/`, `recover/` and `blobs/` count against
         the budget of their writer, half the pool's byte limit, and past it answer `507
         device_quota_exceeded`. The budget is per device id. A member's removal of
-        another device still in the pool is not refused for that budget. A write that
+        another device still in the pool is not refused for that budget; further
+        removals of the same device in one segment pay. A write that
         applies no chain entry stops at three quarters of the pool's byte limit
         (`507 quota_exceeded`), and the rest is kept for chain entries.
         `201` when written, `409 file_exists` when the path

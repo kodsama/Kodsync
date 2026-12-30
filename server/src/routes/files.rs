@@ -195,11 +195,12 @@ pub async fn list(
             "A folder lists at most 16384 names.",
         )
     };
+    // Each name also costs its quotes and comma in the reply. A refused listing
+    // pays too: its count scanned as many rows as a full one reads.
+    charge_bytes(&state, &auth, bytes + 3 * count).await?;
     if count > LIST_NAMES_MAX as i64 {
         return Err(too_large());
     }
-    // Each name also costs its quotes and comma in the reply.
-    charge_bytes(&state, &auth, bytes + 3 * count).await?;
     let mut names: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(distinct))
         .bind(&pool_id)
         .bind(&low)
@@ -337,6 +338,12 @@ pub async fn put(
     // Under the lock a key that changed meanwhile is checked again.
     // A path that holds a file answers 409 before any check: a device that
     // rekeyed republishes its old segments, which its new key did not sign.
+    // It is also answered before the write lock, so a loop of writes to one
+    // held path does not hold that lock from every other writer.
+    let mut conn = state.db.acquire().await?;
+    if file_held(&mut conn, &pool_id, &path).await? {
+        return Err(file_exists());
+    }
     let checked = if parts[0] == "feeds" {
         // Each chain entry is verified, so each costs its writer one write, as a
         // request does. The entries of a segment cannot outrun the device's budget.
@@ -349,15 +356,12 @@ pub async fn put(
                 chain_entries as u32,
             )
             .await?;
-        let mut conn = state.db.acquire().await?;
-        if file_held(&mut conn, &pool_id, &path).await? {
-            return Err(file_exists());
-        }
         let pool = fetch_pool(&mut conn, &pool_id).await?;
         Some(precheck_segment(&mut conn, &pool, &parts, &data).await?)
     } else {
         None
     };
+    drop(conn);
     let mut tx = begin_write(&state, Scope::Pool(&pool_id)).await?;
     auth.recheck(&mut tx).await?;
     let pool = fetch_pool(&mut tx, &pool_id).await?;
@@ -419,26 +423,32 @@ pub async fn put(
         )
         .await?
             != Outcome::Ignored;
-    // The kit names its files freely by their bytes. Past this many it could
-    // fill `recover/` beyond what a listing returns and hide its own start
-    // from the members who could veto it, so it stops well short of that.
-    if auth.device_id == KIT_DEVICE && parts[0] == "recover" {
+    // Files under `recover/` are named freely by their bytes. Past what a
+    // listing returns, members could no longer see a start to veto, so no
+    // writer may take the folder there. The kit stops well short of it, so
+    // members keep room for their countersigns.
+    if parts[0] == "recover" {
+        let cap = if auth.device_id == KIT_DEVICE {
+            KIT_RECOVER_FILES_MAX
+        } else {
+            LIST_NAMES_MAX
+        };
         let (low, high) = prefix_range("recover/");
         let held: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT CAST(COUNT(*) AS BIGINT) FROM (SELECT 1 FROM pool_files WHERE pool_id = $1 AND {} LIMIT {}) AS held",
             in_range(state.backend, 2, 3),
-            KIT_RECOVER_FILES_MAX,
+            cap,
         )))
         .bind(&pool_id)
         .bind(&low)
         .bind(&high)
         .fetch_one(&mut *tx)
         .await?;
-        if held >= KIT_RECOVER_FILES_MAX as i64 {
+        if held >= cap as i64 {
             return Err(ApiError::new(
                 StatusCode::INSUFFICIENT_STORAGE,
                 "recovery_folder_full",
-                "The recovery folder holds as many files as the kit may add to.",
+                "The recovery folder holds as many files as this writer may add to.",
             ));
         }
     }
