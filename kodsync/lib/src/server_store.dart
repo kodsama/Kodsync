@@ -67,6 +67,7 @@ class ServerStore implements FolderStore {
   @override
   Future<List<String>> list(String dir) async {
     if (dir == 'offers') return const [];
+    checkFolderPath(dir);
     final names = await _authed((t) => _api.listFiles(_poolId, dir, t));
     if (names.length > kMaxListingEntries) {
       throw FolderLimitException(
@@ -77,25 +78,33 @@ class ServerStore implements FolderStore {
   }
 
   @override
-  Future<Uint8List?> read(String path) async => _offer(path)
+  Future<Uint8List?> read(String path) async => _offer(_checked(path))
       ? _mailbox.read(path)
       : (await _authed((t) => _api.getFile(_poolId, path, t)))?.bytes;
 
   @override
-  Future<bool> writeOnce(String path, Uint8List bytes) => _offer(path)
+  Future<bool> writeOnce(String path, Uint8List bytes) async =>
+      _offer(_checked(path))
       ? _mailbox.writeOnce(path, bytes)
       : _authed((t) => _api.putFile(_poolId, path, bytes, t));
 
   @override
-  Future<void> delete(String path) => _offer(path)
+  Future<void> delete(String path) async => _offer(_checked(path))
       ? _mailbox.delete(path)
       : _authed((t) => _api.deleteFile(_poolId, path, t));
 
   /// The server's own write time: the clock a recovery wait trusts.
   @override
-  Future<int?> modifiedMs(String path) async => _offer(path)
+  Future<int?> modifiedMs(String path) async => _offer(_checked(path))
       ? null
       : (await _authed((t) => _api.getFile(_poolId, path, t)))?.writtenMs;
+}
+
+/// [path] once [checkFolderPath] passes it, as every other store checks its
+/// paths: a `..` segment would reach the URL as a dot segment.
+String _checked(String path) {
+  checkFolderPath(path);
+  return path;
 }
 
 /// The removal a server names, decoded. A malformed one proves nothing, as an

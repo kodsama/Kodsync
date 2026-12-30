@@ -67,6 +67,26 @@ void main() {
     expect(calls, 0);
   });
 
+  test(
+    'a path that could leave the pool folder never reaches the server',
+    () async {
+      var calls = 0;
+      final s = store((_) async {
+        calls++;
+        return http.Response('', 200);
+      });
+      await expectLater(s.read('feeds/../x'), throwsA(isA<KodsyncException>()));
+      await expectLater(
+        s.writeOnce('feeds/./x', Uint8List(1)),
+        throwsA(isA<KodsyncException>()),
+      );
+      await expectLater(s.delete('../x'), throwsA(isA<KodsyncException>()));
+      await expectLater(s.modifiedMs('a//b'), throwsA(isA<KodsyncException>()));
+      await expectLater(s.list('feeds/..'), throwsA(isA<KodsyncException>()));
+      expect(calls, 0);
+    },
+  );
+
   group('a route that cannot be reached', () {
     for (final error in [
       const PeerUnreachableException('no address for kodsync.test'),
