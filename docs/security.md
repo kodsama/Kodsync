@@ -777,9 +777,10 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
   against the chain that member sends. A removed device that still holds a chain from before its removal
   can serve that chain and pass the check. The recovering device then starts from a stale chain and the
   epochs the removed device held. It learns the removal at its first exchange with an active member, which
-  merges the longer chain. The removal cut drops what the removed device wrote after it. The kit gates the
-  recovery itself, so a removed device alone cannot start or complete one. The recovery wait is described
-  under [Recovery clocks](#recovery-clocks).
+  merges the longer chain. The removal cut drops what the removed device wrote after it, and by its hash
+  any segment the removed device signs again at or below it. The kit gates the recovery itself, so a
+  removed device alone cannot start or complete one. The recovery wait is described under
+  [Recovery clocks](#recovery-clocks).
 
 ### Memory in a garbage-collected runtime
 

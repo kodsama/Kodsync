@@ -8,6 +8,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 ### Breaking
 
+- A removal cut of another device carries the SHA-512 of that device's segment at the cut. A reader
+  at 1.5.0 or older refuses such a cut as malformed, so every device of a pool must update before a
+  member removes another.
 - `changes(pollEvery:)` under 100 ms (`kChangesPollMin`) throws `ArgumentError`.
 - A folder entry whose name holds `*`, `?`, `"`, `<`, `>` or `|`, or is `CONIN$` or `CONOUT$`, is
   refused as malformed on every folder store. The server already refused these names.
@@ -70,6 +73,22 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 ### Security
 
+- A removed device that signs its old segments again, at or below its cut, counts nothing on a
+  device that never read the first copies: the cut names its segment by hash.
+- A wrap copy that opens but fails the chain's commitment no longer hides an honest copy on
+  another route.
+- The folder walk of a peer welcome or recovery goes three levels deep and stops at 100000 paths,
+  so a route that names a child in every folder cannot keep it going.
+- `ServerStore` checks each pool file path as the other stores do.
+- During a sync, a server's refusal, a protocol it does not speak, or an unproven claim that this
+  device was removed takes only that route down. A sync throws it only when no route answered, so
+  one hostile route no longer stops a pool's other routes.
+- Server: admin token misses count per /48 for IPv6, as failed session tokens do.
+- Server: no member may add a file under `recover/` once it holds 16384, so a member cannot fill
+  it past a listing and hide a recovery start from the others.
+- Server: a listing refused as too large is charged the names it counted, a write to a held path
+  answers `409` before the pool's write lock, and copies of one removal in a segment pay the
+  device budget.
 - A rekey the server applies ends the device's sessions, so a stolen token does not outlive the key
   it was issued to.
 - The server refuses to start with rate limits off and a non-loopback admin address, since the

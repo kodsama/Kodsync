@@ -43,7 +43,7 @@ Entry kinds (frozen for protocol 2):
 | --- | --- | --- |
 | Record version | 1 | `lp(recordId) \|\| u16(n) \|\| n x parent(64) \|\| u32(len) \|\| envelope` |
 | Chain entry | 2 | the entry's bytes exactly as [chain.dart](../kodsync/lib/src/chain.dart) builds them |
-| Removal cut | 3 | `lp(deviceId) \|\| u64(cut)` |
+| Removal cut | 3 | `lp(deviceId) \|\| u64(cut) \|\| hash (64)`, or without `hash` in a device's cut of itself |
 | Seen | 4 | `u64(headSeq) \|\| headHash (64) \|\| u32(n) \|\| n x (lp(deviceId) \|\| u64(seq))`: the chain head the writer adopted, then its vector sorted by device id |
 | Generation | 5 | `u64(generation)`, in a snapshot segment only |
 
@@ -61,7 +61,13 @@ What feeds give:
   its signature verifies under the key the chain gives its device.
 - **Merges by history, not by clock.** Concurrent versions merge through the app's `resolve`, in an
   order fixed by version id, so every device computes the same result.
-- Record versions in a removed device's segments with a seq above its cut are ignored.
+- Record versions in a removed device's segments with a seq above its cut are ignored. A cut of
+  another device carries the SHA-512 of that device's segment at the cut, as the remover verified it.
+  When the folder's segment at the cut is missing or hashes otherwise, none of the removed device's
+  records count. Segments link by hash, so the cut fixes every segment up to it, and a removed device
+  that signs its old seqs again cannot pass new records to a device that never read the first copies.
+  A reader at 1.5.0 or older refuses a cut with a hash as malformed. Cuts written at 1.5.0 or older
+  carry none and still count by seq alone.
 - Chain entries a removed device signed before its removal still count, since they are signed by
   their actor and the rules already reject any entry it signs after its removal.
 - A cut entry counts only when it is in a segment signed by an active member (removing another device)
@@ -195,7 +201,7 @@ that names a seq beyond its carrier is refused and reported as a refused chain e
 Removal cut. A removed device keeps writing its own segments until the other devices know it is
 gone, so its later segments must be ignored from a cut point. The cut is recorded in a removal cut
 entry (kind 3) in the same segment as the remove entry, signed by the same key. It names the last
-segment of the removed device that counts. The chain payload stays frozen, so the cut cannot live
+segment of the removed device that counts, by seq and by hash. The chain payload stays frozen, so the cut cannot live
 there.
 
 ## Merging record versions
@@ -288,6 +294,11 @@ Reads:
   has it, the replica answers. The engine judges what the routes show, as it judges a folder.
 - A route whose top-level listing (`feeds`, `recover`) is refused is down for the sync: its names are
   not listed, and the other routes and the replica answer.
+- During a sync, a server's refusal (`SyncApiException`), a protocol it does not speak, or its claim
+  that this device was removed takes that route down too, so one hostile route cannot stop the sync
+  over the others. Once the sync ends, a claim whose removal entry the chain proves ends the pool
+  whichever route made it. When every route failed and the first failure is such a refusal, the sync
+  throws it, as it does with one route (an unproven claim throws `removal_unproven`).
 - Offers, clock probes and blobs come from the routes only. A pool with no store route reads them
   from the replica.
 - A recovery wait reads each route's time on its own, never the device's, and passes only when it
@@ -848,7 +859,8 @@ out. The joiner cannot tell that chain from a current one without a trusted head
 ## Removed devices
 
 A removed device still has the route credentials. It cannot forge entries (signatures, the chain rules and the
-cut). It can delete files, and it can still write its own feed until the cut. It does not read new epochs.
+cut). It can delete files, and it can still write its own feed until the cut. A segment it rewrites at or
+below the cut does not match the cut's hash, so its records stop counting. It does not read new epochs.
 
 On a server route, a removed device's session is refused with the signed removal entry (see Server route).
 
