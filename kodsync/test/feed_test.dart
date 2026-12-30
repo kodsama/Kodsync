@@ -541,6 +541,94 @@ void main() {
       );
       expect(view.heads.containsKey(await _recordId('kept')), isTrue);
     });
+    group('a cut that names its segment', () {
+      late Uint8List bobSeg1;
+      late Uint8List ownerCut;
+      setUp(() async {
+        bobSeg1 = await _segment(
+          device: _bob,
+          signer: w.bob,
+          seq: 1,
+          prev: await sha512(w.bobSeg0),
+          entries: [await _recordEntry(w.keys, 'kept', 'seq 1 counts')],
+        );
+        ownerCut = await _segment(
+          device: _owner,
+          signer: w.owner,
+          seq: 1,
+          prev: await sha512(w.ownerSeg0),
+          entries: [
+            _chainEntry(w.removeBobRaw),
+            FeedEntry(
+              FeedKind.cut,
+              RemovalCut(
+                deviceId: _bob,
+                seq: 1,
+                hash: await sha512(bobSeg1),
+              ).encode(),
+            ),
+          ],
+        );
+      });
+
+      Future<FeedView> read(List<Uint8List> bob) => readFeeds(
+        signatures: SignatureCache(),
+        app: _app,
+        poolId: _pool,
+        segments: [w.ownerSeg0, ownerCut, ...bob],
+        archive: MemoryFeedArchive(),
+      );
+
+      test('counts the removed device\'s segments it names', () async {
+        final view = await read([w.bobSeg0, bobSeg1]);
+        expect(view.heads.containsKey(await _recordId('kept')), isTrue);
+        expect(view.heads.containsKey(await _recordId('a')), isTrue);
+      });
+
+      test('counts nothing of a removed device that signed its old seq '
+          'again', () async {
+        // Bob replaces his seq 1 after the removal. A device that never read
+        // the first copy has no archive to see the equivocation by.
+        final forged = await _segment(
+          device: _bob,
+          signer: w.bob,
+          seq: 1,
+          prev: await sha512(w.bobSeg0),
+          entries: [await _recordEntry(w.keys, 'late', 'after removal')],
+        );
+        final view = await read([w.bobSeg0, forged]);
+        expect(view.heads.containsKey(await _recordId('late')), isFalse);
+        expect(view.heads.containsKey(await _recordId('a')), isFalse);
+      });
+
+      test('counts nothing of a removed device whose cut segment is '
+          'gone', () async {
+        final view = await read([w.bobSeg0]);
+        expect(view.heads.containsKey(await _recordId('a')), isFalse);
+      });
+    });
+
+    test('a cut parses with and without its segment hash', () {
+      final hash = Uint8List.fromList(List.filled(64, 3));
+      final named = RemovalCut.parse(
+        RemovalCut(deviceId: _bob, seq: 4, hash: hash).encode(),
+      );
+      expect(named.seq, 4);
+      expect(named.hash, hash);
+      expect(
+        RemovalCut.parse(RemovalCut(deviceId: _bob, seq: 4).encode()).hash,
+        isNull,
+      );
+      expect(
+        () => RemovalCut.parse(
+          Uint8List.fromList([
+            ...RemovalCut(deviceId: _bob, seq: 4).encode(),
+            1,
+          ]),
+        ),
+        throwsFormatException,
+      );
+    });
   });
 
   group('folder integrity', () {

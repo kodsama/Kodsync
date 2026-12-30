@@ -117,16 +117,19 @@ class RecordVersion {
 /// Where a removed device's records stop counting. Carried in the same
 /// segment as its remove entry, signed by whoever removed it.
 class RemovalCut {
-  const RemovalCut({required this.deviceId, required this.seq});
+  const RemovalCut({required this.deviceId, required this.seq, this.hash});
 
   factory RemovalCut.parse(Uint8List bytes) {
     final r = ByteReader(bytes);
     final deviceId = r.readLpStr();
     final seq = r.readU64();
+    final hash = r.remaining == kHashBytes
+        ? Uint8List.fromList(r.take(kHashBytes))
+        : null;
     if (r.remaining != 0) {
       throw const FormatException('trailing bytes in a removal cut');
     }
-    return RemovalCut(deviceId: deviceId, seq: seq);
+    return RemovalCut(deviceId: deviceId, seq: seq, hash: hash);
   }
 
   final String deviceId;
@@ -134,7 +137,15 @@ class RemovalCut {
   /// The last segment seq of [deviceId] that counts.
   final int seq;
 
-  Uint8List encode() => cat([lpStr(deviceId), u64(seq)]);
+  /// SHA-512 of [deviceId]'s segment at [seq] as the remover verified it.
+  /// Segments link by hash, so it fixes every segment up to the cut: a removed
+  /// device that signs its old seqs again cannot pass its new records to a
+  /// device that never read the first ones. Null in a device's cut of itself,
+  /// which sits in the segment it would name, and in cuts written by 1.5.0 or
+  /// older.
+  final Uint8List? hash;
+
+  Uint8List encode() => cat([lpStr(deviceId), u64(seq), ?hash]);
 }
 
 /// What a device had verified when it wrote a seen entry: the chain head it had

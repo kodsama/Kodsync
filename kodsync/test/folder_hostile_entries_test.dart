@@ -122,6 +122,32 @@ void main() {
     expect(await g.ownerAdapter.pendingChanges(limit: 10), isEmpty);
   });
 
+  test(
+    'a removal cut names the removed device\'s segment it ends at',
+    () async {
+      final store = _HostileFolder();
+      final g = await folderGroup(2, folder: store);
+      final gone = g.devices[1].device.id;
+      g.adapters[1].put('notes', 'm1', 'v1', modifiedMs: 1);
+      await _round(g);
+      final last = highestSeqOf(store, gone);
+      await g.devices[0].removeDevice(gone);
+      final owner = g.devices[0].device.id;
+      final cuts = [
+        for (final e in store.files.entries)
+          if (e.key.startsWith('feeds/$owner/'))
+            for (final entry in Segment.parse(e.value).entries)
+              if (entry.kind == FeedKind.cut) RemovalCut.parse(entry.bytes),
+      ];
+      expect(cuts, hasLength(1));
+      expect(cuts.single.seq, last);
+      expect(
+        cuts.single.hash,
+        await sha512(store.files['feeds/$gone/$last.seg']!),
+      );
+    },
+  );
+
   test('foreign bytes at the next segment path are replaced, and the feed '
       'goes on', () async {
     final store = _HostileFolder();

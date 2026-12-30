@@ -2742,9 +2742,19 @@ extension _FolderPools on Kodsync {
         for (final n in v.heads[recordId] ?? const <VersionNode>[]) n.id,
       ],
     );
-    final cutSeq = deviceId == _dev.id
-        ? (await nextPosition(_requireFolder.archive, _dev.id)).seq
+    final self = deviceId == _dev.id;
+    final archive = _requireFolder.archive;
+    final cutSeq = self
+        ? (await nextPosition(archive, _dev.id)).seq
         : v.seen[deviceId];
+    // The cut names the segment it ends at, as this device verified it. The
+    // archive holds every segment the view applied.
+    final cutSegment = self || cutSeq == null
+        ? null
+        : await archive.segment(deviceId, cutSeq);
+    if (!self && cutSeq != null && cutSegment == null) {
+      throw StateError('the archive lacks $deviceId at $cutSeq');
+    }
     return [
       FeedEntry(FeedKind.record, tombstone.encode()),
       FeedEntry(
@@ -2759,7 +2769,11 @@ extension _FolderPools on Kodsync {
       if (cutSeq != null)
         FeedEntry(
           FeedKind.cut,
-          RemovalCut(deviceId: deviceId, seq: cutSeq).encode(),
+          RemovalCut(
+            deviceId: deviceId,
+            seq: cutSeq,
+            hash: cutSegment == null ? null : await sha512(cutSegment),
+          ).encode(),
         ),
     ];
   }

@@ -1720,7 +1720,7 @@ class _FeedRead {
     // A cut counts only when the chain says the device was removed and the
     // same actor that removed it signed the cut. A device's own cut is also
     // its own removal, so the rule is the same for both.
-    final cuts = <String, int>{};
+    final cuts = <String, RemovalCut>{};
     for (final feed in accepted.values) {
       for (final c in feed.values) {
         for (final e in c.segment.entries) {
@@ -1728,9 +1728,7 @@ class _FeedRead {
           final cut = RemovalCut.parse(e.bytes);
           if (chain.removedBy[cut.deviceId] != c.segment.deviceId) continue;
           final prior = cuts[cut.deviceId];
-          cuts[cut.deviceId] = prior == null || cut.seq < prior
-              ? cut.seq
-              : prior;
+          if (prior == null || cut.seq < prior.seq) cuts[cut.deviceId] = cut;
         }
       }
     }
@@ -1740,8 +1738,16 @@ class _FeedRead {
       final device = entry.key;
       final active = chain.isActive(device);
       final cut = cuts[device];
+      // A cut that names the segment at its seq counts the feed only when the
+      // folder's segment there is that one. The feed is linked by hash up to
+      // it, so a removed device that signed its old seqs again counts nothing.
+      final cutHash = active ? null : cut?.hash;
+      if (cutHash != null) {
+        final atCut = entry.value[cut!.seq];
+        if (atCut == null || !_same(atCut.hash, cutHash)) continue;
+      }
       for (final c in entry.value.values) {
-        if (!active && (cut == null || c.segment.seq > cut)) continue;
+        if (!active && (cut == null || c.segment.seq > cut.seq)) continue;
         for (final e in c.segment.entries) {
           if (e.kind != FeedKind.record) continue;
           final version = RecordVersion.parse(e.bytes);
