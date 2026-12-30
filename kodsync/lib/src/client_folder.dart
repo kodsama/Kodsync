@@ -148,16 +148,18 @@ extension _FolderPools on Kodsync {
           ? await _syncPeer(adapter)
           : await _syncFolder(adapter);
       await store.catchUp(_requireFolder.archive, self: _dev.id);
-    } on RemovalClaim catch (claim) {
-      if (!await _provesRemoval(claim.entry)) {
-        throw const IntegrityException(
-          'a server reports this device removed, but no removal in the '
-          'chain proves it; the pool keys are kept',
-          code: 'removal_unproven',
-        );
+      // A route's removal claim took only that route down. A proven one ends
+      // the pool whichever route made it; an unproven one, or any refusal, is
+      // thrown only when no route answered.
+      for (final r in store.routes) {
+        if (r.error case RemovalClaim(:final entry)
+            when await _provesRemoval(entry)) {
+          await _removedBy(entry);
+        }
       }
-      await _forget();
-      throw const DeviceRemovedException();
+      store.requireOneRoute(refusals: true);
+    } on RemovalClaim catch (claim) {
+      await _removedBy(claim.entry);
     } finally {
       store.syncing = false;
     }
@@ -170,6 +172,21 @@ extension _FolderPools on Kodsync {
       for (final e in store.unopened.entries)
         RouteOutcome(e.key, error: e.value),
     ]);
+  }
+
+  /// Ends the pool on a removal [entry] proves, and throws
+  /// [DeviceRemovedException]. One that proves nothing keeps the keys and
+  /// throws `removal_unproven`.
+  Future<Never> _removedBy(Uint8List? entry) async {
+    if (!await _provesRemoval(entry)) {
+      throw const IntegrityException(
+        'a server reports this device removed, but no removal in the '
+        'chain proves it; the pool keys are kept',
+        code: 'removal_unproven',
+      );
+    }
+    await _forget();
+    throw const DeviceRemovedException();
   }
 
   /// A session on [origin] for pool [poolId]: this device's own, or during a

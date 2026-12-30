@@ -68,7 +68,15 @@ class ServerStore implements FolderStore {
   Future<List<String>> list(String dir) async {
     if (dir == 'offers') return const [];
     checkFolderPath(dir);
-    final names = await _authed((t) => _api.listFiles(_poolId, dir, t));
+    final List<String> names;
+    try {
+      names = await _authed((t) => _api.listFiles(_poolId, dir, t));
+    } on SyncApiException catch (e) {
+      // The server's cap on one listing refuses that feed alone, as a
+      // listing over this store's own cap does, not the whole route.
+      if (e.code != 'listing_too_large') rethrow;
+      throw FolderLimitException('$dir lists more than the server returns');
+    }
     if (names.length > kMaxListingEntries) {
       throw FolderLimitException(
         '$dir lists more than $kMaxListingEntries names',

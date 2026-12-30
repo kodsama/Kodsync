@@ -7,7 +7,8 @@ import 'package:http/testing.dart';
 import 'package:kodsync/kodsync.dart';
 import 'package:kodsync/src/api.dart';
 import 'package:kodsync/src/codec.dart' show b64u;
-import 'package:kodsync/src/folder_store.dart' show kMaxListingEntries;
+import 'package:kodsync/src/folder_store.dart'
+    show FolderLimitException, kMaxListingEntries;
 import 'package:kodsync/src/server_store.dart';
 import 'package:test/test.dart';
 
@@ -86,6 +87,23 @@ void main() {
       expect(calls, 0);
     },
   );
+
+  test('a listing the server refuses as too large refuses that feed alone, '
+      'not the route', () async {
+    final s = store(
+      (_) async => http.Response(
+        jsonEncode({
+          'error': {'code': 'listing_too_large', 'message': 'big'},
+        }),
+        413,
+        headers: {'content-type': 'application/json'},
+      ),
+    );
+    await expectLater(
+      s.list('feeds/AAAAAAAAAAAAAAAAAAAAAA'),
+      throwsA(isA<FolderLimitException>()),
+    );
+  });
 
   group('a route that cannot be reached', () {
     for (final error in [

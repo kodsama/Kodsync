@@ -8,6 +8,15 @@ import 'folder_store.dart';
 import 'models.dart';
 import 'server_store.dart';
 
+/// Whether [e] is a route's refusal: an answer of the server, a protocol it
+/// does not speak, or its claim that this device was removed. During a sync
+/// each is that route's alone, so one hostile route cannot stop the sync over
+/// the others. The sync judges a removal claim once it ends.
+bool isRouteRefusal(Object e) =>
+    e is RemovalClaim ||
+    e is IncompatibleProtocolException ||
+    e is SyncApiException;
+
 /// One route of a pool, opened for this session: where the pool's files live
 /// off the device. [error] is the first failure seen on it since [reset].
 /// During a sync a route that failed is skipped for the rest of the sync, so
@@ -99,7 +108,9 @@ class PoolStore implements FolderStore {
       // A refusal of one file or listing goes to the engine, which refuses
       // that feed alone, as with one folder. A transport failure that a store
       // let through still means the route is down.
-      if (isRouteFailure(e) || (root && _refusedListing(e))) {
+      if (isRouteFailure(e) ||
+          (root && _refusedListing(e)) ||
+          (syncing && isRouteRefusal(e))) {
         return _down(r, e, st);
       }
       rethrow;
@@ -229,10 +240,13 @@ class PoolStore implements FolderStore {
   }
 
   /// Throws the first route's failure when every route failed since its
-  /// [reset]: for a call that needs one route to hold its write.
-  void requireOneRoute() {
+  /// [reset]: for a call that needs one route to hold its write. With
+  /// [refusals], only when that failure is a refusal ([isRouteRefusal]): a
+  /// sync reports routes it could not reach, and throws what refused it.
+  void requireOneRoute({bool refusals = false}) {
     if (routes.isEmpty || routes.any((r) => r.error == null)) return;
     final r = routes.first;
+    if (refusals && !isRouteRefusal(r.error!)) return;
     Error.throwWithStackTrace(r.error!, r._stack!);
   }
 

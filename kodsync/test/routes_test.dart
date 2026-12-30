@@ -9,6 +9,7 @@ import 'package:kodsync/src/crypto.dart'
     show SignKey, kKemPubBytes, kSignPubBytes;
 import 'package:kodsync/src/feed.dart';
 import 'package:kodsync/src/feed_writer.dart' show segmentSeqOf;
+import 'package:kodsync/src/server_store.dart' show RemovalClaim;
 import 'package:kodsync/src/folder_store.dart'
     show MemoryFolderStore, checkFolderPath;
 import 'package:kodsync/testing.dart'
@@ -24,6 +25,9 @@ import 'support/webdav_fake.dart';
 class _Share extends MemoryFolderStore {
   bool down = false;
 
+  /// What every listing throws, as a hostile server answers.
+  Object? refusal;
+
   /// Directories the share refuses to list, as a store refuses a link.
   final Set<String> links = {};
 
@@ -34,6 +38,7 @@ class _Share extends MemoryFolderStore {
   @override
   Future<List<String>> list(String dir) async {
     _reach();
+    if (refusal case final e?) throw e;
     if (links.contains(dir)) {
       throw KodsyncException('a link in the folder is refused: $dir');
     }
@@ -193,6 +198,38 @@ void main() {
 
       await g.devices[1].sync(g.adapters[1]);
       expect(g.adapters[1].text('notes', 'n2'), 'v2');
+    });
+
+    for (final (name, refusal) in [
+      ('a refusal', const SyncApiException(403, 'not_permitted', 'no')),
+      ('an unproven removal claim', const RemovalClaim(null)),
+    ]) {
+      test('$name from one route is that route\'s alone, and the devices '
+          'sync through the other', () async {
+        final first = _Share();
+        final second = _Share();
+        final g = await folderGroup(2, folder: first);
+        await g.owner.addRoute(PoolRoute.folder(folderDescriptor(second)));
+        await g.syncAll();
+
+        first.refusal = refusal;
+        g.ownerAdapter.put('notes', 'n1', 'past it', modifiedMs: 2);
+        final report = await g.owner.sync(g.ownerAdapter);
+        expect(report.routes.map((r) => r.error), [refusal, null]);
+        await g.devices[1].sync(g.adapters[1]);
+        expect(g.adapters[1].text('notes', 'n1'), 'past it');
+        expect(g.owner.pool, isNotNull);
+      });
+    }
+
+    test('a refusal from the only route reachable is thrown', () async {
+      final first = _Share();
+      final g = await folderGroup(1, folder: first);
+      first.refusal = const SyncApiException(403, 'not_permitted', 'no');
+      await expectLater(
+        g.owner.sync(g.ownerAdapter),
+        throwsA(isA<SyncApiException>()),
+      );
     });
 
     test('a server that refuses the connection is reported down, and the '
