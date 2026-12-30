@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:kodsync/kodsync.dart';
@@ -475,6 +476,32 @@ void main() {
         await g.devices[1].sync(g.adapters[1]);
       }
       expect(_attests(g), hasLength(1));
+    });
+
+    test('a member keeps the first sight of the open start alone', () async {
+      final clock = TestClock();
+      final g = await folderGroup(
+        2,
+        folder: ClockFolderStore(clock),
+        clock: clock.call,
+      );
+      const key = 'kodsync.notes.recover-seen';
+      await g.secrets[1].write(
+        key,
+        Uint8List.fromList(utf8.encode(jsonEncode({'old-start': 1}))),
+      );
+      final r = folderDevice('recovering', 9, clock: clock.call);
+      await r.open();
+      await r.recover(
+        poolId: g.poolId,
+        words: g.wordsText,
+        route: PoolRoute.folder(_folderOf(g)),
+      );
+      await g.devices[1].sync(g.adapters[1]);
+      final seen =
+          jsonDecode(utf8.decode((await g.secrets[1].read(key))!)) as Map;
+      expect(seen.keys, isNot(contains('old-start')));
+      expect(seen, hasLength(1));
     });
   });
 

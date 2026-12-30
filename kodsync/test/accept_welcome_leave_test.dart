@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:http/http.dart' as http;
 import 'package:kodsync/testing.dart';
 import 'package:test/test.dart';
@@ -54,6 +56,21 @@ void main() {
       expect(b.sync.pool!.poolId, isNot(oldPoolId));
     },
   );
+
+  test('a join that replaces the pool keeps nothing the old pool kept beside '
+      'its body', () async {
+    for (final name in ['invite-seen', 'recover-seen']) {
+      await b.secrets.write(
+        'kodsync.notes.$name',
+        Uint8List.fromList([1, 2, 3]),
+      );
+    }
+    await _pair(a, b);
+    expect(b.sync.pool!.poolId, a.sync.pool!.poolId);
+    expect(await b.secrets.read('kodsync.notes.recover-seen'), isNull);
+    final seen = await b.secrets.read('kodsync.notes.invite-seen');
+    expect(seen, isNot([1, 2, 3]));
+  });
 
   test('a failed leave keeps the old pool', () async {
     final oldPoolId = b.sync.pool!.poolId;

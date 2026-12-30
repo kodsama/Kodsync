@@ -904,6 +904,13 @@ class Kodsync {
     _poolKey,
     '$_poolKey.a',
     '$_poolKey.b',
+    ..._poolSideKeys,
+  ];
+
+  /// The state kept beside a pool's body. A join that replaces the pool
+  /// clears it before the new body is stored, so nothing of the old pool, such
+  /// as when it first saw an invite or a recovery, counts in the new one.
+  List<String> get _poolSideKeys => [
     _folderBasesKey,
     _folderPublishKey,
     _admissionKey,

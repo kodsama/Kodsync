@@ -1481,6 +1481,9 @@ extension _FolderPools on Kodsync {
       // Leaves the old pool before this one is kept. A failed leave keeps the
       // welcome usable, so the join can be retried.
       await _leaveFolderPool(deleteIfLast: deleteOldPoolIfLast);
+      for (final name in _poolSideKeys) {
+        await _secrets.delete(name);
+      }
     }
     _welcomeSpent[incoming] = true;
     _folder = folder;
@@ -2998,9 +3001,11 @@ extension _FolderPools on Kodsync {
     final key = b64u(start);
     final seen = await _readRecoverSeen();
     final firstSeen = seen[key] ?? _nowMs;
-    if (!seen.containsKey(key)) {
-      seen[key] = firstSeen;
-      await _secrets.write(_recoverSeenKey, _json(seen));
+    // Only the pending start is kept: one recovery is open at a time, so the
+    // map does not grow with every recovery the pool sees. A start that comes
+    // back after another starts its wait again, which only makes it longer.
+    if (!seen.containsKey(key) || seen.length > 1) {
+      await _secrets.write(_recoverSeenKey, _json({key: firstSeen}));
     }
     final sig = await countersignRecovery(
       key: _dev.sign,

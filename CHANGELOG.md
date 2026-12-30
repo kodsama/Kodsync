@@ -83,6 +83,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - The folder walk of a peer welcome or recovery goes three levels deep and stops at 100000 paths,
   so a route that names a child in every folder cannot keep it going.
 - `ServerStore` checks each pool file path as the other stores do.
+- A join that replaces the pool clears the state kept beside the old pool's body (when it first saw
+  an invite or a recovery, its publish marker), and a member keeps the first sight of the open
+  recovery start alone.
 - During a sync, a server's refusal, a protocol it does not speak, or an unproven claim that this
   device was removed takes only that route down. A sync throws it only when no route answered, so
   one hostile route no longer stops a pool's other routes.
