@@ -11,6 +11,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - A removal cut of another device carries the SHA-512 of that device's segment at the cut. A reader
   at 1.5.0 or older refuses such a cut as malformed, so every device of a pool must update before a
   member removes another.
+- A pool lists at most `kMaxPoolRoutes` (8) routes. `addRoute` past it throws `StateError` and
+  `createPool` with more throws `ArgumentError`; a device that reads more route records keeps at
+  most that many, so a member cannot slow every sync with routes.
 - `changes(pollEvery:)` under 100 ms (`kChangesPollMin`) throws `ArgumentError`.
 - A folder entry whose name holds `*`, `?`, `"`, `<`, `>` or `|`, or is `CONIN$` or `CONOUT$`, is
   refused as malformed on every folder store. The server already refused these names.

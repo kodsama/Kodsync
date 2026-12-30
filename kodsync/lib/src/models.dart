@@ -743,6 +743,10 @@ class OfferApproval {
   folderAdmission;
 }
 
+/// The most routes a pool lists. Each sync reaches every route, so a member
+/// that listed many could make each sync of every device slow.
+const int kMaxPoolRoutes = 8;
+
 /// A place off the device where a pool's files live. A pool lists one or
 /// more; each device keeps its own replica and syncs it with every route it
 /// reaches, so a route that goes down leaves the others working.

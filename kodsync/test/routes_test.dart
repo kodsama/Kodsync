@@ -232,6 +232,42 @@ void main() {
       );
     });
 
+    test('a pool lists at most kMaxPoolRoutes routes', () async {
+      final first = _Share();
+      final g = await folderGroup(2, folder: first);
+      final owner = [for (var i = 1; i < kMaxPoolRoutes; i++) _Share()];
+      for (final share in owner) {
+        await g.owner.addRoute(PoolRoute.folder(folderDescriptor(share)));
+      }
+      expect(g.owner.pool!.routes, hasLength(kMaxPoolRoutes));
+      await expectLater(
+        g.owner.addRoute(PoolRoute.folder(folderDescriptor(_Share()))),
+        throwsStateError,
+      );
+
+      // A member that listed its own routes before it read the owner's
+      // keeps at most the cap once it reads them.
+      for (var i = 0; i < 3; i++) {
+        await g.devices[1].addRoute(
+          PoolRoute.folder(folderDescriptor(_Share())),
+        );
+      }
+      await g.devices[1].sync(g.adapters[1]);
+      expect(g.devices[1].pool!.routes, hasLength(kMaxPoolRoutes));
+
+      final fresh = folderDevice('fresh', 41, folder: first);
+      await fresh.open();
+      await expectLater(
+        fresh.createPool(
+          routes: [
+            for (var i = 0; i <= kMaxPoolRoutes; i++)
+              PoolRoute.folder(folderDescriptor(_Share())),
+          ],
+        ),
+        throwsArgumentError,
+      );
+    });
+
     test('a server that refuses the connection is reported down, and the '
         'sync goes on through the other route', () async {
       final first = _Share();

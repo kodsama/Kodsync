@@ -100,8 +100,12 @@ extension _FolderPools on Kodsync {
             records[await _routeId(r)] != null)
           r,
     ];
-    for (final body in records.values) {
+    // Past the cap, the routes held stay and new ones are taken in record id
+    // order, so every device that reads the same records keeps the same ones.
+    for (final id in records.keys.toList()..sort()) {
+      final body = records[id];
       if (body == null) continue;
+      if (next.length >= kMaxPoolRoutes) break;
       final PoolRoute route;
       try {
         route = PoolRoute.fromJson(jsonDecode(utf8.decode(body)));

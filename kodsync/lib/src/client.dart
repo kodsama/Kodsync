@@ -1353,6 +1353,13 @@ class Kodsync {
     if (routes.isEmpty) {
       throw ArgumentError.value(routes, 'routes', 'a pool needs a route');
     }
+    if (routes.length > kMaxPoolRoutes) {
+      throw ArgumentError.value(
+        routes,
+        'routes',
+        'a pool lists at most $kMaxPoolRoutes routes',
+      );
+    }
     if (entitlement != null && !routes.any((r) => r is ServerPoolRoute)) {
       throw ArgumentError('a pool with no server has no creation to gate');
     }
@@ -1368,6 +1375,9 @@ class Kodsync {
     final p = _requirePool;
     route = _resolveRoute(route);
     if (p.routes.contains(route)) return;
+    if (p.routes.length >= kMaxPoolRoutes) {
+      throw StateError('the pool lists $kMaxPoolRoutes routes already');
+    }
     await _changeRoutes(p, [...p.routes, route], route);
   });
 
