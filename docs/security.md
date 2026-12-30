@@ -624,7 +624,9 @@ these limits:
 
 - **Hostile folder**: the folder provider and any writer can list, rename, withhold, delay or overwrite
   files, and see their names and sizes. Reads are capped, so an oversized file or listing refuses its
-  feed rather than exhausting memory. An oversized or refused listing of the top-level `feeds` folder
+  feed rather than exhausting memory. A walk of a folder tree, as a peer welcome or recovery sends one,
+  goes three levels deep and refuses past 100000 paths, so a route that names a child in every folder
+  cannot keep it going. An oversized or refused listing of the top-level `feeds` folder
   takes that route down for the sync, which reports its error, and the other routes carry on. A
   removed device's files stay in the folder and cost each sync a download up to the cap. Links inside
   the folder are not followed: the store refuses a link at any component, checks again right before each
