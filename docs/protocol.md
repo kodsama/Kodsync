@@ -1212,7 +1212,8 @@ a post belongs to.
 - Caps: 64 live presences per topic, 64 per site (IPv4 address, or IPv6 /48), 100000 on the server. Past
   one, the post answers `503 server_busy`. `PUT` allows 30 a minute per address and `GET` 60.
 - `observed` is the address the request came from, as the server reads it: the last
-  `X-Forwarded-For` entry behind a proxy with `KODSYNC_TRUST_PROXY`, else the socket address. It
+  `X-Forwarded-For` entry behind a proxy with `KODSYNC_TRUST_PROXY` on a loopback or private
+  connection, else the socket address. It
   is `null` only when no socket address is known.
   `observedPort` is the socket's source port, and `null` whenever `observed` came from a trusted
   proxy header, which carries no port.

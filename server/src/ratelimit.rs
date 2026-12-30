@@ -267,8 +267,11 @@ pub fn client_key(trust_proxy: bool, headers: &HeaderMap, peer: Option<IpAddr>) 
 
 /// The address a request is from, as the server trusts it: the forwarded
 /// entry when the proxy is trusted and sent one, else the socket address.
+/// The entry is read only from a peer on loopback or a private network, where
+/// a proxy sits: a client that reaches a public listener directly would
+/// otherwise name a new address per request and escape every limit.
 pub fn client_addr(trust_proxy: bool, headers: &HeaderMap, peer: Option<IpAddr>) -> Option<IpAddr> {
-    let forwarded = trust_proxy
+    let forwarded = (trust_proxy && peer.is_none_or(is_proxy_addr))
         .then(|| {
             headers
                 .get_all("x-forwarded-for")
@@ -280,6 +283,18 @@ pub fn client_addr(trust_proxy: bool, headers: &HeaderMap, peer: Option<IpAddr>)
         })
         .flatten();
     forwarded.or(peer)
+}
+
+/// Loopback, a private IPv4 range or an IPv6 unique local address: where a
+/// proxy in front of the server connects from.
+fn is_proxy_addr(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.is_loopback() || v4.is_private(),
+            None => v6.is_loopback() || v6.is_unique_local(),
+        },
+    }
 }
 
 fn key_of(ip: IpAddr) -> String {
@@ -608,20 +623,45 @@ mod tests {
         assert_eq!(key, "203.0.113.9");
     }
 
+    /// The bundled proxy's address on the compose front network.
+    fn proxy() -> Option<IpAddr> {
+        Some("172.30.250.3".parse().unwrap())
+    }
+
     #[test]
     fn forwarded_for_takes_the_last_entry_of_the_last_line() {
         let h = headers(&["9.9.9.9", "1.2.3.4, 5.6.7.8"]);
-        assert_eq!(client_key(true, &h, peer()), "5.6.7.8");
+        assert_eq!(client_key(true, &h, proxy()), "5.6.7.8");
+    }
+
+    #[test]
+    fn forwarded_for_from_a_public_peer_is_ignored_even_with_a_trusted_proxy() {
+        let h = headers(&["5.6.7.8"]);
+        assert_eq!(client_key(true, &h, peer()), "203.0.113.9");
+        for local in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.0.9",
+            "::1",
+            "fd00::5",
+            "::ffff:10.0.0.1",
+        ] {
+            assert_eq!(
+                client_key(true, &h, Some(local.parse().unwrap())),
+                "5.6.7.8",
+                "{local}"
+            );
+        }
     }
 
     #[test]
     fn a_forwarded_entry_that_is_not_an_address_falls_back_to_the_socket() {
         let garbage = headers(&["not-an-ip"]);
-        assert_eq!(client_key(true, &garbage, peer()), "203.0.113.9");
+        assert_eq!(client_key(true, &garbage, proxy()), "172.30.250.3");
         let long = headers(&[&"a".repeat(4096)]);
-        assert_eq!(client_key(true, &long, peer()), "203.0.113.9");
+        assert_eq!(client_key(true, &long, proxy()), "172.30.250.3");
         let blank = headers(&["1.2.3.4,   "]);
-        assert_eq!(client_key(true, &blank, peer()), "203.0.113.9");
+        assert_eq!(client_key(true, &blank, proxy()), "172.30.250.3");
     }
 
     #[test]
@@ -632,7 +672,7 @@ mod tests {
     #[test]
     fn a_forwarded_ipv6_address_is_reduced_to_its_slash_64() {
         let h = headers(&["2001:db8:aa:bb:1:2:3:4"]);
-        assert_eq!(client_key(true, &h, peer()), "2001:db8:aa:bb::/64");
+        assert_eq!(client_key(true, &h, proxy()), "2001:db8:aa:bb::/64");
     }
 
     #[tokio::test]

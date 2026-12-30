@@ -151,7 +151,8 @@ side acts on it.
   database. It parses chain entries to apply membership changes and deletes, and checks their
   signatures first.
 - **Proxy to server**: the client address. The server reads `X-Forwarded-For` only when
-  `KODSYNC_TRUST_PROXY` is set, and then only its rightmost entry, which the proxy writes.
+  `KODSYNC_TRUST_PROXY` is set and the connection comes from loopback or a private network, and
+  then only its rightmost entry, which the proxy writes.
 - **Operator to admin listener**: the admin token. The admin routes run only on their own
   listener (`KODSYNC_ADMIN_ADDR`), never on the public one, and that listener refuses a
   non-loopback address unless the operator opts in to a public bind. The compose file binds it to

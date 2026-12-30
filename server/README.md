@@ -43,7 +43,7 @@ All from the environment. A bad value stops the server at start.
 | `KODSYNC_DATABASE` | `./kodsync.db` | SQLite file, used when `KODSYNC_DATABASE_URL` is unset. Created on first start. The image sets `/data/kodsync.db`. |
 | `KODSYNC_DATABASE_URL_FILE` | unset | Path to a file holding the same URL as `KODSYNC_DATABASE_URL`, trimmed. Use it when the password must stay out of the environment; see Secrets. Setting both variables refuses to start. |
 | `KODSYNC_ADMIN_TOKEN_FILE` | unset | Path to a file holding the admin token, at least 32 characters after trimming, with at least 16 different characters. Unset turns the admin routes off (`404`). A short or repetitive token refuses to start. |
-| `KODSYNC_TRUST_PROXY` | `false` | Read the client address from the last entry of the last `X-Forwarded-For` header, when that entry is an IP address; otherwise use the socket address. Only behind a proxy that sets it. On a public address the server logs a warning at start. |
+| `KODSYNC_TRUST_PROXY` | `false` | Read the client address from the last entry of the last `X-Forwarded-For` header, when that entry is an IP address and the connection comes from loopback, a private IPv4 range or an IPv6 unique local address; otherwise use the socket address. Only behind a proxy that sets it. On a public address the server logs a warning at start. |
 | `KODSYNC_API_DOCS` | `false` | Serve `/openapi.yaml` and `/docs`. Off by default; set `true` to enable. The docs page loads pinned Swagger UI from jsDelivr. |
 | `KODSYNC_RATE_LIMITS` | `on` | `off` turns every rate limiter into allow-all and logs a warning at start. On a non-loopback `KODSYNC_ADDR` or `KODSYNC_ADMIN_ADDR` it refuses to start: the limits also bound admin token guesses. For end-to-end runs from one address. Any other value refuses to start. |
 | `KODSYNC_POOL_BYTES` | `268435456` | Sealed bytes one pool may hold. One device may hold half of it on the shared paths (`wraps/`, `offers/`, `clock/`, `recover/`, `blobs/`). |
@@ -346,8 +346,9 @@ only: `KODSYNC_RATE_LIMITS=off` is for a stack checked from one address and neve
 in production. Without the compose file, any TLS proxy works the same way if it applies
 the same policy.
 
-Do not enable `TRUST_PROXY` when the server is reachable without the proxy:
-anyone could then pick their own address.
+Do not enable `TRUST_PROXY` when the server is reachable without the proxy. The header
+is read only from a connection on loopback or a private network, so a client on a public
+address cannot pick its own, but a client on the same private network could.
 
 ## Recovery kit packages
 
