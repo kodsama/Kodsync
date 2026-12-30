@@ -84,6 +84,10 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   device was removed takes only that route down. A sync throws it only when no route answered, so
   one hostile route no longer stops a pool's other routes.
 - Server: admin token misses count per /48 for IPv6, as failed session tokens do.
+- Server: with `KODSYNC_TRUST_PROXY`, `X-Forwarded-For` is read only from a connection on loopback
+  or a private network, so a client that reaches a public listener directly cannot pick its own
+  rate-limit address.
+- Server: a sign-in refused after its signature checked keeps its challenge spent.
 - Server: no member may add a file under `recover/` once it holds 16384, so a member cannot fill
   it past a listing and hide a recovery start from the others.
 - Server: a listing refused as too large is charged the names it counted, a write to a held path

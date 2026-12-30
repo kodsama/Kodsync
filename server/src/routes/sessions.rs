@@ -391,12 +391,19 @@ pub async fn create_session(
             .bind(&body.device_id)
             .fetch_optional(&mut *tx)
             .await?;
-    let (current_key, status) = device.ok_or_else(ApiError::signature_invalid)?;
-    (current_key == sign_pub)
-        .then_some(())
-        .ok_or_else(ApiError::signature_invalid)?;
-    if status == "removed" {
-        return Err(chain::device_removed(&mut tx, &body.pool_id, &body.device_id).await?);
+    // A refusal past this point keeps the challenge spent: the answer was a
+    // valid signature, and rolling back would let it be sent again.
+    let refusal = match device {
+        Some((current_key, _)) if current_key != sign_pub => Some(ApiError::signature_invalid()),
+        None => Some(ApiError::signature_invalid()),
+        Some((_, status)) if status == "removed" => {
+            Some(chain::device_removed(&mut tx, &body.pool_id, &body.device_id).await?)
+        }
+        Some(_) => None,
+    };
+    if let Some(refusal) = refusal {
+        tx.commit().await?;
+        return Err(refusal);
     }
     let pool = fetch_pool(&mut tx, &body.pool_id).await?;
     let today = crate::day(now);

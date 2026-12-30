@@ -156,6 +156,15 @@ async fn a_member_removes_another_member() {
     h.sign_in(&pool.id, &carol)
         .await
         .expect_error(410, "device_removed");
+    // The refusal spends the challenge: the same signed answer is not taken twice.
+    let challenge = h.challenge().await;
+    let body = h.session_body(&pool.id, &carol, &challenge);
+    h.post("/v1/sessions", None, body.clone())
+        .await
+        .expect_error(410, "device_removed");
+    h.post("/v1/sessions", None, body)
+        .await
+        .expect_error(401, "challenge_invalid");
 }
 
 /// No chain entry removes the kit's device: the kit signs in for recovery, and
