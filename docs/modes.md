@@ -201,7 +201,8 @@ that names a seq beyond its carrier is refused and reported as a refused chain e
 Removal cut. A removed device keeps writing its own segments until the other devices know it is
 gone, so its later segments must be ignored from a cut point. The cut is recorded in a removal cut
 entry (kind 3) in the same segment as the remove entry, signed by the same key. It names the last
-segment of the removed device that counts, by seq and by hash. The chain payload stays frozen, so the cut cannot live
+segment of the removed device that counts, by seq and by hash. A device's own cut, written when it leaves, names
+the segment that carries it, and counts only there. The chain payload stays frozen, so the cut cannot live
 there.
 
 ## Merging record versions

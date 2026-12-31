@@ -78,6 +78,11 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 - A removed device that signs its old segments again, at or below its cut, counts nothing on a
   device that never read the first copies: the cut names its segment by hash.
+- A device's own cut counts only at the segment that carries it, so a device that leaves cannot
+  name a later seq and keep its records and deletes counted after it left.
+- A blob chunk name too long for an int is skipped, so a member cannot stop a peer pool's blob
+  reads by planting one.
+- `WebDavStore` keeps a refused base URL's query and fragment out of its error text.
 - A wrap copy that opens but fails the chain's commitment no longer hides an honest copy on
   another route.
 - The folder walk of a peer welcome or recovery goes three levels deep and stops at 100000 paths,

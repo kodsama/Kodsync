@@ -1727,6 +1727,11 @@ class _FeedRead {
           if (e.kind != FeedKind.cut) continue;
           final cut = RemovalCut.parse(e.bytes);
           if (chain.removedBy[cut.deviceId] != c.segment.deviceId) continue;
+          // A device's own cut ends at the segment that carries it, so a
+          // leaver cannot name a later seq and keep writing past its leave.
+          if (cut.deviceId == c.segment.deviceId && cut.seq != c.segment.seq) {
+            continue;
+          }
           final prior = cuts[cut.deviceId];
           if (prior == null || cut.seq < prior.seq) cuts[cut.deviceId] = cut;
         }

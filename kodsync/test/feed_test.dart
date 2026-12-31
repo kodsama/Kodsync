@@ -130,6 +130,9 @@ class _World {
   late Uint8List addBobRaw;
   late Uint8List removeBobRaw;
 
+  /// Bob's own removal, in place of [removeBobRaw].
+  late Uint8List leaveBobRaw;
+
   Future<void> build() async {
     owner = _key(1);
     bob = _key(2);
@@ -175,10 +178,19 @@ class _World {
       prev: _zeros(64),
       entries: [await _recordEntry(keys, 'a', 'from bob')],
     );
+    final leave = _Chain()
+      ..head = chain.head
+      ..seq = chain.seq;
     removeBobRaw = await chain.add(
       kind: ChainKind.remove,
       actor: _owner,
       signer: owner,
+      payload: ChainPayload.remove(deviceId: _bob),
+    );
+    leaveBobRaw = await leave.add(
+      kind: ChainKind.remove,
+      actor: _bob,
+      signer: bob,
       payload: ChainPayload.remove(deviceId: _bob),
     );
     ownerSeg1 = await _segment(
@@ -541,6 +553,56 @@ void main() {
       );
       expect(view.heads.containsKey(await _recordId('kept')), isTrue);
     });
+    group('a device that leaves', () {
+      Future<FeedView> leaveAt(int cutSeq) async {
+        final segs = [w.bobSeg0];
+        segs.add(
+          await _segment(
+            device: _bob,
+            signer: w.bob,
+            seq: 1,
+            prev: await sha512(segs.last),
+            entries: [
+              _chainEntry(w.leaveBobRaw),
+              FeedEntry(
+                FeedKind.cut,
+                RemovalCut(deviceId: _bob, seq: cutSeq).encode(),
+              ),
+            ],
+          ),
+        );
+        segs.add(
+          await _segment(
+            device: _bob,
+            signer: w.bob,
+            seq: 2,
+            prev: await sha512(segs.last),
+            entries: [await _recordEntry(w.keys, 'late', 'after leaving')],
+          ),
+        );
+        return readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [w.ownerSeg0, ...segs],
+          archive: MemoryFeedArchive(),
+        );
+      }
+
+      test('is cut at the segment that carries its leave', () async {
+        final view = await leaveAt(1);
+        expect(view.chain.isActive(_bob), isFalse);
+        expect(view.heads.containsKey(await _recordId('a')), isTrue);
+        expect(view.heads.containsKey(await _recordId('late')), isFalse);
+      });
+
+      test('cannot name a later seq to keep writing', () async {
+        final view = await leaveAt(2);
+        expect(view.chain.isActive(_bob), isFalse);
+        expect(view.heads.containsKey(await _recordId('late')), isFalse);
+      });
+    });
+
     group('a cut that names its segment', () {
       late Uint8List bobSeg1;
       late Uint8List ownerCut;
