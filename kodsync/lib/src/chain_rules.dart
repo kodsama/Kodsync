@@ -14,6 +14,9 @@ abstract interface class ChainFacts {
   /// The kit's signing key. The kit signs the recovery entries.
   Uint8List? get kitSignPub;
 
+  /// The sealing key of the pool's live kit.
+  Uint8List? get kitBoxPub;
+
   /// The epoch the chain is at. A rotate entry names the next one.
   int get currentEpoch;
 
@@ -52,7 +55,7 @@ abstract interface class ChainFacts {
   Uint8List? memberSignPub(String deviceId);
 
   /// Whether a device the chain ever admitted holds [signPub] or [boxPub], now
-  /// or before one of its rekeys.
+  /// or before one of its rekeys, or a kit the chain named does.
   bool holdsKey(Uint8List signPub, Uint8List boxPub);
 
   /// Whether a device other than [deviceId] holds [signPub] or [boxPub], as
@@ -79,6 +82,10 @@ abstract interface class ChainMemberRecord {
 mixin ChainMembership implements ChainFacts {
   Map<String, ChainMemberRecord> get devices;
 
+  /// The keys of every kit the chain named, the genesis kit's included. A
+  /// device holding one would sign or open as the kit.
+  Iterable<Uint8List> get kitKeys;
+
   @override
   Iterable<String> get activeDeviceIds => [
     for (final e in devices.entries)
@@ -103,13 +110,19 @@ mixin ChainMembership implements ChainFacts {
 
   @override
   bool holdsKey(Uint8List signPub, Uint8List boxPub) =>
+      _kitNamed(signPub, boxPub) ||
       devices.values.any((d) => _holds(d, signPub, boxPub));
 
   @override
   bool holdsKeyOfOther(String deviceId, Uint8List signPub, Uint8List boxPub) =>
+      _kitNamed(signPub, boxPub) ||
       devices.entries.any(
         (e) => e.key != deviceId && _holds(e.value, signPub, boxPub),
       );
+
+  bool _kitNamed(Uint8List signPub, Uint8List boxPub) => kitKeys.any(
+    (k) => constantTimeEquals(k, signPub) || constantTimeEquals(k, boxPub),
+  );
 
   static bool _holds(
     ChainMemberRecord d,
@@ -226,10 +239,22 @@ Future<String?> _refuseRule({
 }) async {
   switch (entry.kind) {
     case ChainKind.genesis:
-    case ChainKind.kit:
     case ChainKind.delete:
       // The actor is an active member already (see [refuseChainEntry]), and
-      // every member may make a kit or delete the pool.
+      // every member may delete the pool.
+      return null;
+    case ChainKind.kit:
+      // Every member may make a kit, but not on keys a device or an earlier
+      // kit holds: the kit signs recoveries, and its key opens kit wraps. The
+      // live kit, not yet spent, may be stated again by a device that rebuilds
+      // it from its seeds.
+      final restated =
+          !facts.kitSpent &&
+          _sameKey(facts.kitSignPub, body.signPub!) &&
+          _sameKey(facts.kitBoxPub, body.boxPub!);
+      if (!restated && facts.holdsKey(body.signPub!, body.boxPub!)) {
+        return 'the keys belong to a device or kit the chain already named';
+      }
       return null;
     case ChainKind.add:
       final id = body.deviceId!;
@@ -381,3 +406,6 @@ String? _badKeySize(ChainBody body) {
   }
   return null;
 }
+
+bool _sameKey(Uint8List? held, Uint8List key) =>
+    held != null && constantTimeEquals(held, key);

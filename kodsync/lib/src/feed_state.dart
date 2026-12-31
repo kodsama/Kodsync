@@ -280,6 +280,7 @@ class _ChainState with ChainMembership implements ChainFacts {
     required this.kitId,
     required this.kitPackage,
     required this.kitBoxPub,
+    required this.kitKeys,
     this.kitWrapCommit,
   });
 
@@ -289,7 +290,10 @@ class _ChainState with ChainMembership implements ChainFacts {
   Uint8List? kitSignPub;
   Uint8List? kitId;
   Uint8List? kitPackage;
+  @override
   Uint8List? kitBoxPub;
+  @override
+  final List<Uint8List> kitKeys;
   Uint8List? kitWrapCommit;
   int epoch = 1;
   final Map<int, EpochBinding> rotations = {};
@@ -335,6 +339,7 @@ class _ChainState with ChainMembership implements ChainFacts {
           kitId: kitId,
           kitPackage: kitPackage,
           kitBoxPub: kitBoxPub,
+          kitKeys: [...kitKeys],
           kitWrapCommit: kitWrapCommit,
         )
         ..epoch = epoch
@@ -935,6 +940,7 @@ _ChainState _genesisState(ChainBody body) {
     kitId: body.kitId,
     kitPackage: body.kitPackage,
     kitBoxPub: body.kitBoxPub,
+    kitKeys: [body.kitSignPub!, body.kitBoxPub!],
     kitWrapCommit: body.kitWrapCommit,
   );
 }
@@ -1013,6 +1019,7 @@ Future<_ChainState?> _apply(
       next.kitId = body.kitId;
       next.kitPackage = body.kitPackage;
       next.kitBoxPub = body.boxPub;
+      next.kitKeys.addAll([body.signPub!, body.boxPub!]);
       next.kitWrapCommit = body.kitWrapCommit;
       next.kitSpent = false;
       // A recovery the previous kit started must not complete under this one,

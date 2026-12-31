@@ -2519,8 +2519,8 @@ void main() {
         actor: _owner,
         payload: ChainPayload.add(
           deviceId: 'DAVEAAAAAAAAAAAAAAAAAA',
-          signPub: Uint8List(kSignPubBytes),
-          boxPub: _boxFor(Uint8List(kSignPubBytes)),
+          signPub: _key(8).publicKey,
+          boxPub: _boxFor(_key(8).publicKey),
         ),
         signer: w.owner,
         random: _rnd,

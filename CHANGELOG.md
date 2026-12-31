@@ -83,6 +83,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - A blob chunk name too long for an int is skipped, so a member cannot stop a peer pool's blob
   reads by planting one.
 - `WebDavStore` keeps a refused base URL's query and fragment out of its error text.
+- Devices refuse a kit entry on keys a device or an earlier kit of the pool holds, and an add or
+  rekey on a kit's keys, as the server does. A member could otherwise hand a removed device's key
+  to the kit, which signs recoveries.
 - A wrap copy that opens but fails the chain's commitment no longer hides an honest copy on
   another route.
 - The folder walk of a peer welcome or recovery goes three levels deep and stops at 100000 paths,

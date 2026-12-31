@@ -270,7 +270,16 @@ class ChainState with ChainMembership implements ChainFacts {
 
   /// The kit's P3 package, from the latest kit entry or the genesis.
   final Uint8List kitPackage;
+  @override
   final Uint8List kitBoxPub;
+
+  /// A stored state keeps the live kit alone. Entries are judged on the state
+  /// a read builds from the genesis, which keeps every kit's keys.
+  @override
+  Iterable<Uint8List> get kitKeys => [
+    if (kitSignPub.isNotEmpty) kitSignPub,
+    if (kitBoxPub.isNotEmpty) kitBoxPub,
+  ];
 
   /// The commitment the kit's wrap key must match; see [kitWrapCommitment].
   final Uint8List kitWrapCommit;

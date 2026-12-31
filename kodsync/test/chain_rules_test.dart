@@ -86,6 +86,8 @@ class _NoRecoveryFacts implements ChainFacts {
   @override
   final Uint8List kitSignPub;
   @override
+  Uint8List? get kitBoxPub => null;
+  @override
   int get currentEpoch => 0;
   @override
   bool get rotationDue => false;
@@ -436,6 +438,78 @@ void main() {
       );
       expect(view.head!.seq, log.raws.length);
       expect(view.kitSignPub, equals(newKit.publicKey));
+    });
+
+    group('a kit on keys the chain already named', () {
+      Future<Uint8List> kitEntry(Uint8List signPub, Uint8List boxPub) =>
+          log.entry(
+            ChainKind.kit,
+            bob.id,
+            ChainPayload.kit(
+              kitPackage: Uint8List(366),
+              wrapCommit: Uint8List(64),
+              signPub: signPub,
+              kitId: Uint8List(32),
+              boxPub: boxPub,
+            ),
+            bob.sign,
+          );
+
+      test('of a removed device is refused', () async {
+        await _expectRefused(
+          log,
+          await kitEntry(carol.signPub, _bytes(kKemPubBytes)),
+          'kit on a removed device\'s sign key',
+        );
+        await _expectRefused(
+          log,
+          await kitEntry(_bytes(kSignPubBytes), carol.boxPub),
+          'kit on a removed device\'s box key',
+        );
+      });
+
+      test('of an earlier kit is refused', () async {
+        final next = await _Person.make('next');
+        await log.add(
+          ChainKind.kit,
+          alice.id,
+          ChainPayload.kit(
+            signPub: next.signPub,
+            kitId: _bytes(32),
+            kitPackage: Uint8List(366),
+            boxPub: next.boxPub,
+            wrapCommit: _bytes(64),
+          ),
+          alice.sign,
+        );
+        await _expectRefused(
+          log,
+          await kitEntry(kit.signPub, kit.boxPub),
+          'kit back on the genesis kit\'s keys',
+        );
+      });
+
+      test('of the live kit, stated again, is taken', () async {
+        final view = await log.folder(await kitEntry(kit.signPub, kit.boxPub));
+        expect(view.head!.seq, log.raws.length);
+      });
+
+      test('and an add on the genesis kit\'s keys is refused', () async {
+        await _expectRefused(
+          log,
+          await log.entry(
+            ChainKind.add,
+            alice.id,
+            ChainPayload.add(
+              deviceId: erin.id,
+              signPub: kit.signPub,
+              boxPub: erin.boxPub,
+            ),
+            alice.sign,
+          ),
+          'add on the kit\'s key',
+        );
+      });
     });
 
     test('a kit replacement by a removed member', () async {
