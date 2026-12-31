@@ -117,6 +117,25 @@ void main() {
     ).close();
   });
 
+  test('a refused base does not repeat its query or credentials', () {
+    for (final base in [
+      'https://dav.example.com/root?token=s3cret',
+      'http://dav.example.com/root#s3cret',
+      'https://me:s3cret@dav.example.com/root',
+    ]) {
+      expect(
+        () => WebDavStore(Uri.parse(base), client: _TrackingClient()),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => e.toString(),
+            'text',
+            allOf(contains('dav.example.com'), isNot(contains('s3cret'))),
+          ),
+        ),
+      );
+    }
+  });
+
   test('list refuses an answer that is neither 207 nor 404', () async {
     final store = _store((_) => http.Response('', 500));
     await expectLater(

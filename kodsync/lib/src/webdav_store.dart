@@ -32,10 +32,17 @@ class WebDavStore implements FolderStore {
            ),
        _ownsClient = client == null {
     // Credentials in the URL would reach every request and any error text, so
-    // they are refused here, and the message does not repeat them.
+    // they are refused here. A query or fragment may carry a token too, so the
+    // message repeats neither.
+    final shown = Uri(
+      scheme: base.scheme,
+      host: base.host,
+      port: base.hasPort ? base.port : null,
+      path: base.path,
+    ).toString();
     if (base.userInfo.isNotEmpty) {
       throw ArgumentError.value(
-        base.replace(userInfo: ''),
+        shown,
         'base',
         'must not carry credentials; pass them in headers',
       );
@@ -46,7 +53,11 @@ class WebDavStore implements FolderStore {
         !base.hasFragment &&
         base.scheme == 'https';
     if (!ok) {
-      throw ArgumentError.value(base.toString(), 'base', 'must be https');
+      throw ArgumentError.value(
+        shown,
+        'base',
+        'must be https with no query or fragment',
+      );
     }
   }
 
