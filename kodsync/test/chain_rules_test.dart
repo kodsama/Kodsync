@@ -223,6 +223,26 @@ void main() {
       );
     });
 
+    test('an add whose signing key anyone could sign for', () async {
+      // ML-DSA's t1 all zero: the signature with z = 0 verifies for any
+      // message, whatever the seed before it.
+      final degenerate = Uint8List(kSignPubBytes)..fillRange(0, 32, 7);
+      await _expectRefused(
+        log,
+        await log.entry(
+          ChainKind.add,
+          alice.id,
+          ChainPayload.add(
+            deviceId: erin.id,
+            signPub: degenerate,
+            boxPub: erin.boxPub,
+          ),
+          alice.sign,
+        ),
+        'add with a degenerate signing key',
+      );
+    });
+
     test('a kit replacement closes the recovery the old kit opened', () async {
       await log.add(
         ChainKind.recoverStart,

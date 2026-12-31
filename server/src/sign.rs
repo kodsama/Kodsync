@@ -33,6 +33,9 @@ const KEY_CACHE_MAX: usize = 4096;
 static KEY_CACHE: std::sync::Mutex<std::collections::BTreeMap<[u8; 64], SignPub>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// The seed `rho` that opens an ML-DSA public key; `t1` follows it.
+const RHO_BYTES: usize = 32;
+
 #[derive(Clone)]
 pub struct SignPub {
     key: ml_dsa::VerifyingKey<MlDsa87>,
@@ -48,8 +51,16 @@ impl SignPub {
         Self::from_raw(bytes)
     }
 
-    /// The raw key, as a CMS signer's identifier is computed from it.
+    /// The raw key, as a CMS signer's identifier is computed from it. A key whose
+    /// `t1` is all zero is refused: under it the signature with `z = 0` and no
+    /// hints verifies for every message, so anyone could sign as its device.
     pub fn from_raw(raw: &[u8]) -> Option<Self> {
+        if raw
+            .get(RHO_BYTES..)
+            .is_some_and(|t1| t1.iter().all(|&b| b == 0))
+        {
+            return None;
+        }
         let enc = EncodedVerifyingKey::<MlDsa87>::try_from(raw).ok()?;
         Some(Self {
             key: ml_dsa::VerifyingKey::decode(&enc),
@@ -147,6 +158,16 @@ impl SignKey {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_key_whose_t1_is_zero_is_refused() {
+        let mut raw = vec![0u8; SIGN_PUB_BYTES];
+        raw[..RHO_BYTES].fill(7);
+        assert!(SignPub::from_bytes(&raw).is_none());
+        assert!(SignPub::cached(&raw).is_none());
+        raw[RHO_BYTES] = 1;
+        assert!(SignPub::from_bytes(&raw).is_some());
+    }
+
     #[test]
     fn a_full_key_cache_is_emptied_and_the_key_that_filled_it_is_still_answered() {
         // Decoding real keys to fill the cache would take far longer than the check.

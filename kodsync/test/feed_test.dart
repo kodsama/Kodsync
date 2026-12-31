@@ -47,6 +47,12 @@ Uint8List _zeros(int n) => Uint8List(n);
 
 /// Appends chain entries the way a member would: each names the hash of the
 /// entry before it.
+/// A signing key no test holds. Its t1 is not all zero, which the chain
+/// refuses as a key anyone could sign for.
+Uint8List _placeholderSignPub(int n) => Uint8List(kSignPubBytes)
+  ..[0] = n
+  ..[kSignPubBytes - 1] = n;
+
 class _Chain {
   Uint8List head = ChainHead.zeroHash;
   int seq = 0;
@@ -149,7 +155,7 @@ class _World {
         deviceId: _owner,
         signPub: owner.publicKey,
         boxPub: _boxFor(owner.publicKey),
-        kitSignPub: Uint8List(kSignPubBytes),
+        kitSignPub: _placeholderSignPub(255),
         kitId: Uint8List(32),
         kitBoxPub: Uint8List(kKemPubBytes),
       ),
@@ -325,7 +331,7 @@ void main() {
           deviceId: _owner,
           signPub: w.owner.publicKey,
           boxPub: _boxFor(w.owner.publicKey),
-          kitSignPub: Uint8List(kSignPubBytes),
+          kitSignPub: _placeholderSignPub(255),
           kitId: Uint8List(32),
           kitBoxPub: Uint8List(kKemPubBytes),
           kitWrapCommit: Uint8List(64),
@@ -360,7 +366,7 @@ void main() {
           deviceId: _owner,
           signPub: w.owner.publicKey,
           boxPub: _boxFor(w.owner.publicKey),
-          kitSignPub: Uint8List(kSignPubBytes),
+          kitSignPub: _placeholderSignPub(255),
           kitId: Uint8List(32),
           kitBoxPub: Uint8List(kKemPubBytes),
           kitWrapCommit: Uint8List(64),
@@ -415,7 +421,7 @@ void main() {
             deviceId: _owner,
             signPub: w.owner.publicKey,
             boxPub: _boxFor(w.owner.publicKey),
-            kitSignPub: Uint8List(kSignPubBytes),
+            kitSignPub: _placeholderSignPub(255),
             kitId: Uint8List(32),
             kitBoxPub: Uint8List(kKemPubBytes),
           ),
@@ -459,7 +465,7 @@ void main() {
           deviceId: _owner,
           signPub: w.owner.publicKey,
           boxPub: _boxFor(w.owner.publicKey),
-          kitSignPub: Uint8List(kSignPubBytes),
+          kitSignPub: _placeholderSignPub(255),
           kitId: Uint8List(32),
           kitBoxPub: Uint8List(kKemPubBytes),
           kitWrapCommit: Uint8List(64),
@@ -953,7 +959,7 @@ void main() {
             deviceId: _owner,
             signPub: w.owner.publicKey,
             boxPub: _boxFor(w.owner.publicKey),
-            kitSignPub: Uint8List(kSignPubBytes),
+            kitSignPub: _placeholderSignPub(255),
             kitId: Uint8List(32),
             kitBoxPub: Uint8List(kKemPubBytes),
           ),
@@ -1514,7 +1520,7 @@ void main() {
           deviceId: _owner,
           signPub: w.owner.publicKey,
           boxPub: _boxFor(w.owner.publicKey),
-          kitSignPub: Uint8List(kSignPubBytes),
+          kitSignPub: _placeholderSignPub(255),
           kitId: Uint8List(32),
           kitBoxPub: Uint8List(kKemPubBytes),
           kitWrapCommit: Uint8List(64),
@@ -1967,7 +1973,7 @@ void main() {
           deviceId: _owner,
           signPub: w.owner.publicKey,
           boxPub: _boxFor(w.owner.publicKey),
-          kitSignPub: Uint8List(kSignPubBytes),
+          kitSignPub: _placeholderSignPub(255),
           kitId: Uint8List(32),
           kitBoxPub: Uint8List(kKemPubBytes),
           kitWrapCommit: Uint8List(64),
@@ -2044,8 +2050,8 @@ void main() {
           w.bob,
           ChainPayload.add(
             deviceId: 'DAVEAAAAAAAAAAAAAAAAAA',
-            signPub: Uint8List(kSignPubBytes)..[0] = 1,
-            boxPub: _boxFor(Uint8List(kSignPubBytes)..[0] = 1),
+            signPub: _placeholderSignPub(1),
+            boxPub: _boxFor(_placeholderSignPub(1)),
           ),
         );
         final addByCarol = await entryAt(
@@ -2056,8 +2062,8 @@ void main() {
           w.carol,
           ChainPayload.add(
             deviceId: 'EVEAAAAAAAAAAAAAAAAAAA',
-            signPub: Uint8List(kSignPubBytes)..[0] = 2,
-            boxPub: _boxFor(Uint8List(kSignPubBytes)..[0] = 2),
+            signPub: _placeholderSignPub(2),
+            boxPub: _boxFor(_placeholderSignPub(2)),
           ),
         );
         final view = await evaluateChain(
@@ -2085,7 +2091,7 @@ void main() {
           deviceId: _owner,
           signPub: w.owner.publicKey,
           boxPub: _boxFor(w.owner.publicKey),
-          kitSignPub: Uint8List(kSignPubBytes),
+          kitSignPub: _placeholderSignPub(255),
           kitId: Uint8List(32),
           kitBoxPub: Uint8List(kKemPubBytes),
           kitWrapCommit: Uint8List(64),
@@ -2457,7 +2463,7 @@ void main() {
           deviceId: id,
           signPub: signer.publicKey,
           boxPub: _boxFor(signer.publicKey),
-          kitSignPub: Uint8List(kSignPubBytes),
+          kitSignPub: _placeholderSignPub(255),
           kitId: Uint8List(32),
           kitBoxPub: Uint8List(kKemPubBytes),
         ),
@@ -2524,7 +2530,7 @@ void main() {
           deviceId: _owner,
           signPub: w.owner.publicKey,
           boxPub: _boxFor(w.owner.publicKey),
-          kitSignPub: Uint8List(kSignPubBytes),
+          kitSignPub: _placeholderSignPub(255),
           kitId: Uint8List(32),
           kitBoxPub: Uint8List(kKemPubBytes),
         ),
@@ -2577,8 +2583,8 @@ void main() {
             actor: _bob,
             payload: ChainPayload.add(
               deviceId: 'bogus-$i',
-              signPub: Uint8List(kSignPubBytes),
-              boxPub: _boxFor(Uint8List(kSignPubBytes)),
+              signPub: _placeholderSignPub(3),
+              boxPub: _boxFor(_placeholderSignPub(3)),
             ),
             signer: forger,
             random: _rnd,
@@ -2620,7 +2626,7 @@ void main() {
             deviceId: _owner,
             signPub: w.owner.publicKey,
             boxPub: _boxFor(w.owner.publicKey),
-            kitSignPub: Uint8List(kSignPubBytes),
+            kitSignPub: _placeholderSignPub(255),
             kitId: Uint8List(32),
             kitBoxPub: Uint8List(kKemPubBytes),
           ),
@@ -2676,8 +2682,8 @@ void main() {
             actor: _owner,
             payload: ChainPayload.add(
               deviceId: 'bogus-$i',
-              signPub: Uint8List(kSignPubBytes),
-              boxPub: _boxFor(Uint8List(kSignPubBytes)),
+              signPub: _placeholderSignPub(3),
+              boxPub: _boxFor(_placeholderSignPub(3)),
             ),
             signer: forger,
             random: _rnd,
@@ -2756,7 +2762,7 @@ void main() {
           deviceId: _owner,
           signPub: w.owner.publicKey,
           boxPub: _boxFor(w.owner.publicKey),
-          kitSignPub: Uint8List(kSignPubBytes),
+          kitSignPub: _placeholderSignPub(255),
           kitId: Uint8List(32),
           kitBoxPub: Uint8List(kKemPubBytes),
         ),
@@ -2867,7 +2873,7 @@ void main() {
             deviceId: _owner,
             signPub: w.owner.publicKey,
             boxPub: _boxFor(w.owner.publicKey),
-            kitSignPub: Uint8List(kSignPubBytes),
+            kitSignPub: _placeholderSignPub(255),
             kitId: Uint8List(32),
             kitBoxPub: Uint8List(kKemPubBytes),
           ),
@@ -3050,7 +3056,7 @@ void main() {
             deviceId: _owner,
             signPub: w.owner.publicKey,
             boxPub: _boxFor(w.owner.publicKey),
-            kitSignPub: Uint8List(kSignPubBytes),
+            kitSignPub: _placeholderSignPub(255),
             kitId: Uint8List(32),
             kitBoxPub: Uint8List(kKemPubBytes),
           ),

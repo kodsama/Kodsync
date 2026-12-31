@@ -322,10 +322,15 @@ pub struct SessionBody {
     protocol_max: i64,
 }
 
-/// The key an unknown pool or device is checked against: all zeros, which no
-/// device holds. A zero key decodes like any other, so a check against it costs
-/// what a real one does, and its verdict is always a refusal.
-const NO_DEVICE_SIGN_PUB: [u8; crate::sign::SIGN_PUB_BYTES] = [0; crate::sign::SIGN_PUB_BYTES];
+/// The key an unknown pool or device is checked against, so the check costs
+/// what a real one does. It is no device's key and its `t1` is not all zero,
+/// so it decodes like any other. The caller ignores the verdict and refuses
+/// the sign-in.
+const NO_DEVICE_SIGN_PUB: [u8; crate::sign::SIGN_PUB_BYTES] = {
+    let mut key = [0; crate::sign::SIGN_PUB_BYTES];
+    key[crate::sign::SIGN_PUB_BYTES - 1] = 1;
+    key
+};
 
 pub async fn create_session(
     State(state): State<AppState>,
@@ -433,4 +438,16 @@ pub async fn create_session(
         "status": "active",
         "poolProtocol": pool.protocol,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A placeholder that failed to decode would refuse at once, so an unknown
+    /// device would be told apart from a known one by the time it takes.
+    #[test]
+    fn the_unknown_device_key_decodes_like_a_real_one() {
+        assert!(crate::sign::SignPub::from_bytes(&NO_DEVICE_SIGN_PUB).is_some());
+    }
 }

@@ -179,7 +179,9 @@ side acts on it.
   (ML-KEM-1024, HKDF-SHA-512), P3 AuthEnvelopedData with a KEKRecipientInfo (AES-256 key wrap,
   AES-256-GCM), and P4 RFC 5958 key packages. The layouts are in [protocol.md](protocol.md).
 - Nothing negotiates an algorithm. Public keys are raw, fixed-length byte strings (2592 bytes for
-  ML-DSA-87, 1568 for ML-KEM-1024). A key of any other length is refused. No reader exists for
+  ML-DSA-87, 1568 for ML-KEM-1024). A key of any other length is refused. An ML-DSA key whose
+  `t1` is all zero is refused too, by devices and the server: any message verifies under it with
+  the signature `z = 0`, so anyone could sign as its holder. No reader exists for
   another seal, KDF or key type, so a downgrade has nothing to land on.
 - Asymmetric key seeds come from libcrypto's DRBG (`RAND_bytes`, through `OpenSslRandom`) and never
   from a KDF, as FIPS 204 and FIPS 203 ask. Symmetric keys come from HKDF-SHA-512.

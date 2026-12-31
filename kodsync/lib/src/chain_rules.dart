@@ -185,7 +185,7 @@ Future<String?> refuseChainEntry({
   ChainVerdicts? verdicts,
 }) async {
   final checks = verdicts ?? ChainVerdicts();
-  final badKey = _badKeySize(body);
+  final badKey = _badKey(body);
   if (badKey != null) return badKey;
   if (entry.kind == ChainKind.genesis) {
     if (facts != null) return 'genesis after the chain began';
@@ -399,12 +399,20 @@ Future<bool> _signedBy(
 ) =>
     verdicts.verifies(app: app, poolId: poolId, entry: entry, signPub: signPub);
 
+/// The seed `rho` that opens an ML-DSA public key; `t1` follows it.
+const int _rhoBytes = 32;
+
 /// A key of the wrong size would pass every check here and throw only in the
 /// rotation that seals to it, which then holds every member's writes.
-String? _badKeySize(ChainBody body) {
+String? _badKey(ChainBody body) {
   for (final key in [body.signPub, body.kitSignPub]) {
     if (key != null && key.length != kSignPubBytes) {
       return 'a signing key has the wrong size';
+    }
+    // An ML-DSA key whose t1 is all zero takes the signature with z = 0 and no
+    // hints for every message, so anyone could sign as its holder.
+    if (key != null && key.skip(_rhoBytes).every((b) => b == 0)) {
+      return 'a signing key is degenerate';
     }
   }
   for (final key in [body.boxPub, body.kitBoxPub]) {
