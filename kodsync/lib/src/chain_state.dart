@@ -334,6 +334,12 @@ class ChainState with ChainMembership implements ChainFacts {
   @override
   String? get pendingDevice => pending?.deviceId;
 
+  @override
+  bool recoveryHoldsKey(Uint8List signPub, Uint8List boxPub) =>
+      pending != null &&
+      (constantTimeEquals(pending!.signPub, signPub) ||
+          constantTimeEquals(pending!.boxPub, boxPub));
+
   /// The verified state without its entries: the head this device holds and
   /// what the entries made of it. It is stored locally so a restart resumes
   /// from the head instead of replaying from genesis. Trusted like the keys

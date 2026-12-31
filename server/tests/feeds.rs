@@ -893,6 +893,52 @@ async fn an_add_cannot_take_the_keys_of_an_open_recovery() {
     h.sign_in(&pool.id, &lost).await.expect(200);
 }
 
+/// A member that rekeys onto the box key of an open recovery takes nothing:
+/// the complete still admits the recovered device.
+#[tokio::test]
+async fn a_rekey_cannot_take_the_keys_of_an_open_recovery() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let bob = keyed(&Dev::new().id, &random::<32>(), &Dev::new().box_pub);
+    let token = add_member(&h, &pool, 1, &bob).await;
+    let lost = Dev::new();
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        2,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "lost.start", start)
+        .await
+        .expect(201);
+    let onto = keyed(&bob.id, &random::<32>(), &lost.box_pub);
+    h.write_segment(
+        &pool,
+        &token,
+        &bob,
+        0,
+        &[(SEG_CHAIN, rekey_entry(&pool, 3, &bob, &onto))],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &onto)
+        .await
+        .expect_error(401, "signature_invalid");
+    at(&now, START_MS + WAIT_MS);
+    let complete = kit_entry(
+        &pool,
+        &pool.recovery,
+        3,
+        Kind::RecoverComplete,
+        &remove_payload(&lost.id),
+    );
+    h.write_recovery(&pool, "lost.complete", complete)
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &lost).await.expect(200);
+}
+
 #[tokio::test]
 async fn a_recovery_completes_only_once_the_wait_has_passed_on_the_store_clock() {
     let (h, now) = timed().await;

@@ -100,6 +100,8 @@ class _NoRecoveryFacts implements ChainFacts {
   @override
   String? get pendingDevice => null;
   @override
+  bool recoveryHoldsKey(Uint8List signPub, Uint8List boxPub) => false;
+  @override
   Iterable<String> get activeDeviceIds => const ['owner-id'];
   @override
   bool isActive(String deviceId) => deviceId == 'owner-id';
@@ -438,6 +440,65 @@ void main() {
       );
       expect(view.head!.seq, log.raws.length);
       expect(view.kitSignPub, equals(newKit.publicKey));
+    });
+
+    group('while a recovery is open', () {
+      setUp(() async {
+        await log.add(
+          ChainKind.recoverStart,
+          kKitActor,
+          ChainPayload.recoverStart(
+            deviceId: erin.id,
+            signPub: erin.signPub,
+            boxPub: erin.boxPub,
+          ),
+          kit.sign,
+        );
+      });
+
+      test('an add on its keys under another id is refused', () async {
+        final other = await _Person.make('other');
+        await _expectRefused(
+          log,
+          await log.entry(
+            ChainKind.add,
+            alice.id,
+            ChainPayload.add(
+              deviceId: other.id,
+              signPub: other.signPub,
+              boxPub: erin.boxPub,
+            ),
+            alice.sign,
+          ),
+          'add on the recovering device\'s box key',
+        );
+      });
+
+      test('a rekey onto its keys is refused', () async {
+        final newSign = SignKey.fromSeed(_bytes(32));
+        final h = await log.head();
+        await _expectRefused(
+          log,
+          await log.entry(
+            ChainKind.rekey,
+            bob.id,
+            await ChainPayload.rekey(
+              app: _app,
+              poolId: _pool,
+              seq: h.nextSeq,
+              prev: h.nextPrev,
+              actor: bob.id,
+              newSigner: newSign,
+              signPub: newSign.publicKey,
+              boxPub: erin.boxPub,
+              fromSeq: 0,
+              random: _rand,
+            ),
+            bob.sign,
+          ),
+          'rekey onto the recovering device\'s box key',
+        );
+      });
     });
 
     group('a kit on keys the chain already named', () {

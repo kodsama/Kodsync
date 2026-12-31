@@ -38,6 +38,10 @@ abstract interface class ChainFacts {
   /// The device whose recovery is open, if one is.
   String? get pendingDevice;
 
+  /// Whether the open recovery names [signPub] or [boxPub]. A device that took
+  /// either first would leave the recovery's complete nothing to admit.
+  bool recoveryHoldsKey(Uint8List signPub, Uint8List boxPub);
+
   /// Every device that is an active member.
   Iterable<String> get activeDeviceIds;
 
@@ -261,7 +265,10 @@ Future<String?> _refuseRule({
       final idRefusal = _refuseNewDevice(id);
       if (idRefusal != null) return idRefusal;
       if (facts.isKnown(id)) return 'the device is already a member';
-      if (facts.pendingDevice == id) return 'a recovery of the device is open';
+      if (facts.pendingDevice == id ||
+          facts.recoveryHoldsKey(body.signPub!, body.boxPub!)) {
+        return 'a recovery of the device is open';
+      }
       // A hello is not signed, so anyone can copy a member's public keys into
       // one. A second device with those keys would be that member twice.
       if (facts.holdsKey(body.signPub!, body.boxPub!)) {
@@ -291,7 +298,8 @@ Future<String?> _refuseRule({
     case ChainKind.rekey:
       // A rekey may not move a device onto keys another device holds, or one
       // a removed device still holds would open the pool's records.
-      if (facts.holdsKeyOfOther(entry.actor, body.signPub!, body.boxPub!)) {
+      if (facts.holdsKeyOfOther(entry.actor, body.signPub!, body.boxPub!) ||
+          facts.recoveryHoldsKey(body.signPub!, body.boxPub!)) {
         return 'the keys belong to another device the chain admitted';
       }
       return _refuseRekey(app, poolId, entry, body);

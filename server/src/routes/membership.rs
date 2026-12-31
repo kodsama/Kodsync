@@ -415,10 +415,15 @@ pub(crate) async fn apply_entry(
     {
         return Ok(Outcome::Ignored);
     }
+    // A rekey onto the keys of an open recovery would leave its complete
+    // nothing to admit, as an add on them would.
     if let Payload::Rekey {
         sign_pub, box_pub, ..
     } = &payload
-        && !keys_free_for(conn, &pool.id, &entry.actor, &[sign_pub, box_pub]).await?
+        && (!keys_free_for(conn, &pool.id, &entry.actor, &[sign_pub, box_pub]).await?
+            || open_recovery(conn, &pool.id)
+                .await?
+                .is_some_and(|open| &open.sign_pub == sign_pub || &open.box_pub == box_pub))
     {
         return Ok(Outcome::Ignored);
     }

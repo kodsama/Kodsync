@@ -170,12 +170,12 @@ Rules applied to each type in a feed pool:
 | Type | Accepted when |
 | --- | --- |
 | genesis | seq 0, signed by the creator's own key; the creator is the first member, admitted at seq 0 |
-| add | actor is an active member; the new device id is unused, including ids of removed devices, and is not the device of an open recovery; neither of its keys belongs to a device the chain ever admitted, including the keys that device held before a rekey, nor to a kit the chain named |
+| add | actor is an active member; the new device id is unused, including ids of removed devices, and is not the device of an open recovery; neither of its keys is the open recovery's, and neither belongs to a device the chain ever admitted, including the keys that device held before a rekey, nor to a kit the chain named |
 | remove | actor is an active member; the device is an active member, the actor itself or another. Any member may remove any member, the creator included, and the last active member may leave |
 | kit | actor is an active member, whether or not a veto stands; neither of its keys belongs to a device the chain admitted or to an earlier kit, except that the live kit, not yet spent, may be stated again |
 | rotate | a rotation is due (a remove or rekey left another active member); actor is any active member; epoch is the next one; the wraps sit at the path its commitment `SHA-512(u32(epoch) \|\| key \|\| auth)` names, and `auth` binds the head the entry follows |
 | delete | actor is an active member; the pool is gone after it |
-| rekey | actor is the device; the new key signs its own position and `fromSeq`; `fromSeq` never moves back; neither new key belongs to another device the chain admitted or to a kit the chain named |
+| rekey | actor is the device; the new key signs its own position and `fromSeq`; `fromSeq` never moves back; neither new key belongs to another device the chain admitted, to a kit the chain named, or to the open recovery |
 | recover-start | actor is the kit, signed by its key; no other recovery is open; the chain does not know the device id (no member, removed device or earlier recovery used it), nor either of its keys |
 | recover-cancel | actor is an active member; names the open recovery |
 | recover-complete | actor is the kit; names the open recovery; carries an active member's countersign of that recovery's start, or the recovery clock has passed the wait with no contest (see Recovery); then adds the device as an active member, admitted at this seq |

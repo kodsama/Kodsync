@@ -321,6 +321,12 @@ class _ChainState with ChainMembership implements ChainFacts {
   String? get pendingDevice => pending?.id;
 
   @override
+  bool recoveryHoldsKey(Uint8List signPub, Uint8List boxPub) =>
+      pending != null &&
+      (constantTimeEquals(pending!.signPub, signPub) ||
+          constantTimeEquals(pending!.boxPub, boxPub));
+
+  @override
   Map<String, ChainMemberRecord> get devices => members;
 
   /// Applies [rotationDueAfter] for entry [e].

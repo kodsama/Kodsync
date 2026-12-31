@@ -88,6 +88,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - Devices refuse a kit entry on keys a device or an earlier kit of the pool holds, and an add or
   rekey on a kit's keys, as the server does. A member could otherwise hand a removed device's key
   to the kit, which signs recoveries.
+- A rekey onto the keys of an open recovery is refused on devices and on the server, and an add
+  on them is refused on devices too, so a member cannot leave a recovery's complete nothing to
+  admit.
 - A wrap copy that opens but fails the chain's commitment no longer hides an honest copy on
   another route.
 - The folder walk of a peer welcome or recovery goes three levels deep and stops at 100000 paths,
