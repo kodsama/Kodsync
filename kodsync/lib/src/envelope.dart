@@ -13,8 +13,8 @@ import 'pool_keys.dart';
 
 /// Version, flags, epoch and the writer's verified chain head (seq and hash),
 /// in clear. The nonces follow inside the sealed part, and the cipher
-/// authenticates the whole header. The head is what lets a reader tell whether
-/// the writer saw the same chain it does.
+/// authenticates the whole header. The head records the chain the writer had
+/// verified when it sealed the record; no read decides anything by it.
 const int kHeaderBytes = 6 + 8 + kChainHashBytes;
 const int kMaxInflated = 8 * 1024 * 1024;
 
