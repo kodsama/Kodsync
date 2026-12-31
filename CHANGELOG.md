@@ -91,6 +91,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - A rekey onto the keys of an open recovery is refused on devices and on the server, and an add
   on them is refused on devices too, so a member cannot leave a recovery's complete nothing to
   admit.
+- Server: a write's store time is read under the pool's write lock. A write that waited on the
+  lock could carry a time before a member's write that committed first, so a recovery complete
+  could miss the member write that contests it.
 - A wrap copy that opens but fails the chain's commitment no longer hides an honest copy on
   another route.
 - The folder walk of a peer welcome or recovery goes three levels deep and stops at 100000 paths,

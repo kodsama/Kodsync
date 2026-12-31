@@ -332,7 +332,6 @@ pub async fn put(
             "A recovery file is at most 20 KB.",
         ));
     }
-    let now_ms = state.now_ms();
     // ML-DSA checks run before the write lock, against the keys a plain read
     // sees, so one large segment does not stall every writer of the pool.
     // Under the lock a key that changed meanwhile is checked again.
@@ -363,6 +362,10 @@ pub async fn put(
     };
     drop(conn);
     let mut tx = begin_write(&state, Scope::Pool(&pool_id)).await?;
+    // The store time is read under the lock: a recovery's wait and its contest
+    // compare the stamps of writes in the order they commit, so a write that
+    // waited on the lock must not carry a time before the one that held it.
+    let now_ms = state.now_ms();
     auth.recheck(&mut tx).await?;
     let pool = fetch_pool(&mut tx, &pool_id).await?;
     // The write that carries a delete passes this check: the pool is marked only

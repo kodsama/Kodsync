@@ -801,6 +801,34 @@ async fn kit_token(h: &Harness, pool: &Pool, key: &SignKey) -> String {
     reply.body["session"]["token"].as_str().unwrap().to_owned()
 }
 
+/// A recovery is contested by the member writes stamped after its start, and
+/// a complete counts its wait to its own stamp. Each stamp is read under the
+/// pool's write lock, so a write that waited on the lock is not stamped before
+/// a write that held it and committed first.
+#[tokio::test]
+async fn a_write_is_stamped_when_it_takes_the_pool_lock() {
+    let (h, now) = timed().await;
+    let pool = h.create_pool("notes").await;
+    let held = kodsync::db::begin_write(&h.state, kodsync::db::Scope::Pool(&pool.id))
+        .await
+        .unwrap();
+    let write = h.put_file(&pool.id, &pool.token, "blobs/one", b"hello".to_vec());
+    let later = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        at(&now, START_MS + 1000);
+        drop(held);
+    };
+    let (reply, ()) = tokio::join!(write, later);
+    reply.expect(201);
+    let read = h.get_file(&pool.id, &pool.token, "blobs/one").await;
+    let written: u64 = read.headers["x-kodsync-written-ms"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(written, START_MS + 1000);
+}
+
 #[tokio::test]
 async fn a_recovery_start_admits_nothing_and_its_complete_admits_the_device() {
     let (h, now) = timed().await;
