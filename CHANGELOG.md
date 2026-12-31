@@ -91,6 +91,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - A rekey onto the keys of an open recovery is refused on devices and on the server, and an add
   on them is refused on devices too, so a member cannot leave a recovery's complete nothing to
   admit.
+- Server: a segment is checked under the key its device held for its seq, so after a rekey a
+  route that lacks the device's older segments still takes them, and an old key signs no seq past
+  its era. A rekey whose `fromSeq` moves back changes nothing, as on devices.
 - Server: a write's store time is read under the pool's write lock. A write that waited on the
   lock could carry a time before a member's write that committed first, so a recovery complete
   could miss the member write that contests it.

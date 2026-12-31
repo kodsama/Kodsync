@@ -76,7 +76,7 @@ pub(crate) async fn precheck_segment(
     {
         return Err(invalid("the segment names another pool, device or seq"));
     }
-    let writer_key = device_key(conn, &pool.id, writer)
+    let writer_key = segment_key(conn, &pool.id, writer, seq)
         .await?
         .ok_or_else(chain::not_permitted)?;
     if !segment.verify(&writer_key) {
@@ -193,7 +193,7 @@ pub(crate) async fn apply_segment(
     max_devices: i64,
 ) -> Result<bool, ApiError> {
     let segment = Segment::parse(data).map_err(|why| ApiError::invalid("body", why))?;
-    let key = device_key(conn, &pool.id, &segment.device_id)
+    let key = segment_key(conn, &pool.id, &segment.device_id, segment.seq)
         .await?
         .ok_or_else(chain::not_permitted)?;
     still_signed(&checked.writer_key, &key, |key| segment.verify(key))?;
@@ -321,6 +321,34 @@ async fn device_key(
     )
     .bind(pool_id)
     .bind(device_id)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// The key that signs `device_id`'s segment at `seq`: its current key from the
+/// seq that key starts at, and below it the key of the era that covers `seq`.
+/// A route that lacks a segment from before a rekey can then still take it,
+/// and no key signs a seq outside its own era, as the devices read the feed.
+async fn segment_key(
+    conn: &mut AnyConnection,
+    pool_id: &str,
+    device_id: &str,
+    seq: u64,
+) -> Result<Option<Vec<u8>>, ApiError> {
+    let seq = i64::try_from(seq).unwrap_or(i64::MAX);
+    Ok(sqlx::query_scalar(
+        "SELECT sign_pub FROM devices
+         WHERE pool_id = $1 AND id = $2 AND status <> 'removed' AND sign_from_seq <= $3
+         UNION ALL
+         SELECT e.sign_pub FROM device_key_eras e
+         JOIN devices d ON d.pool_id = e.pool_id AND d.id = e.device_id
+         WHERE e.pool_id = $1 AND e.device_id = $2 AND d.status <> 'removed'
+           AND e.from_seq <= $3 AND $3 < e.until_seq
+         LIMIT 1",
+    )
+    .bind(pool_id)
+    .bind(device_id)
+    .bind(seq)
     .fetch_optional(conn)
     .await?)
 }
@@ -558,24 +586,50 @@ pub(crate) async fn apply_entry(
             return Ok(Outcome::Ended);
         }
         Payload::Rekey {
-            sign_pub, box_pub, ..
+            sign_pub,
+            box_pub,
+            from_seq,
+            ..
         } => {
+            let from_seq = i64::try_from(from_seq).unwrap_or(i64::MAX);
+            let (old_pub, old_from): (Vec<u8>, i64) = sqlx::query_as(
+                "SELECT sign_pub, sign_from_seq FROM devices WHERE pool_id = $1 AND id = $2",
+            )
+            .bind(&pool.id)
+            .bind(&entry.actor)
+            .fetch_one(&mut *conn)
+            .await?;
             // A rekey applies only past the last one applied, so an older one a
-            // member relays again cannot roll the device's keys back.
+            // member relays again cannot roll the device's keys back. Its
+            // fromSeq never moves back either, as the devices hold.
             let moved = sqlx::query(
-                "UPDATE devices SET sign_pub = $1, box_pub = $2, rekey_seq = $3
-                 WHERE pool_id = $4 AND id = $5 AND rekey_seq < $3",
+                "UPDATE devices SET sign_pub = $1, box_pub = $2, rekey_seq = $3, sign_from_seq = $6
+                 WHERE pool_id = $4 AND id = $5 AND rekey_seq < $3 AND sign_from_seq <= $6",
             )
             .bind(&sign_pub)
             .bind(&box_pub)
             .bind(seq)
             .bind(&pool.id)
             .bind(&entry.actor)
+            .bind(from_seq)
             .execute(&mut *conn)
             .await?
             .rows_affected()
                 > 0;
             if moved {
+                // The old key keeps signing the seqs of its own era, so the
+                // device's older segments still reach a route that lacks them.
+                sqlx::query(
+                    "INSERT INTO device_key_eras (pool_id, device_id, sign_pub, from_seq, until_seq)
+                     VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING",
+                )
+                .bind(&pool.id)
+                .bind(&entry.actor)
+                .bind(&old_pub)
+                .bind(old_from)
+                .bind(from_seq)
+                .execute(&mut *conn)
+                .await?;
                 remember_keys(conn, &pool.id, &entry.actor, &sign_pub, &box_pub).await?;
                 // A session opened under the old key ends with it, so a stolen
                 // token does not outlive the key it was issued to.

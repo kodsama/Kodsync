@@ -448,7 +448,8 @@ paths:
       description: >
         The body is the raw file, at most 8 MiB, sent as `application/octet-stream`.
         A file under `feeds/<deviceId>/<seq>.seg` must be a feed segment signed by
-        that device's current key, carry the pool id and the seq its name gives,
+        that device's key for its seq (the current key from the `fromSeq` of the
+        device's last rekey on, the key it held then below that), carry the pool id and the seq its name gives,
         and may be relayed by any member. Its chain entries then apply. A file
         under `recover/<h>.start` or `recover/<h>.complete` is a kit-signed chain
         entry whose SHA-512, base64url, is `<h>`. A countersign under

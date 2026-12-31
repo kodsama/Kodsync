@@ -49,7 +49,7 @@ A pool's server route is a blind file store with write checks. It can:
 It cannot:
 
 - read a segment, chain entry, wrap or record, since each is sealed or signed under keys it lacks;
-- write a segment for a device that did not sign it with that device's current key;
+- write a segment for a device that did not sign it with that device's key for its seq;
 - write a chain entry it cannot sign for its actor. Entries are signed, and devices check them again;
 - remove a device. A removed device's requests get `410 device_removed` with the signed removal
   entry. The device forgets the pool only when that entry verifies against the chain it holds:
@@ -66,8 +66,9 @@ It cannot:
 
 Write checks the server runs:
 
-- A segment goes only into the feed of the device that signed it. The signature must match that
-  device's current key, and the device must not be removed. Any member may relay a segment. The
+- A segment goes only into the feed of the device that signed it. The signature must match the
+  key that device held for the segment's seq: its current key from the `fromSeq` of its last
+  rekey on, the key before it below that. The device must not be removed. Any member may relay a segment. The
   relayer does not need to be the writer.
 - Feed files of another device may be deleted only by an active member. A device may delete its own feed.
   Any member may delete a file under `wraps/`, `offers/`, `recover/`, `clock/` or `blobs/`, another
@@ -85,7 +86,7 @@ Write checks the server runs:
   device id the pool has held, removed ones included, or for a public key a device of the pool has
   held, the creator's and the kit's from the genesis included, is refused. A rekey to a public key another device of the pool holds or has held is refused
   too, and so is a rekey at or below the seq of the device's last applied one, so an older rekey
-  relayed again cannot roll its keys back. A kit entry naming a public key a device of the pool holds or has held is refused, since the
+  relayed again cannot roll its keys back, and a rekey whose `fromSeq` is below the current key's. A kit entry naming a public key a device of the pool holds or has held is refused, since the
   kit's device row would sign in as that device. An add or a rekey naming the keys of an open recovery is refused
   too. A recovery complete admits the device it names and changes nothing else; the kit is spent only
   when that device got in.

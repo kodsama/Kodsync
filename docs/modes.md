@@ -386,7 +386,9 @@ what they ask for. It opens nothing and checks only who may write. The server's 
   - the feed belongs to the device that signed the segment, and the segment names the same app,
     pool, device and seq as its path;
   - the device is in the pool and not removed;
-  - the signature verifies under the device's current key.
+  - the signature verifies under the device's key for that seq: its current key from the seq a
+    rekey named on, and below it the key it held then, so a route that lacks an old segment can
+    still take it.
 
   The chain entries inside an accepted segment are applied to the server's view of the members,
   under the server's authority rules (see [protocol.md](protocol.md#enforcement)). An entry that

@@ -2485,6 +2485,11 @@ async fn copies_of_one_removal_in_a_segment_pay_the_budget() {
 
 /// A device's rekey to `to` at chain seq `seq`, signed by its key `from`.
 fn rekey_entry(pool: &Pool, seq: u64, from: &Dev, to: &Dev) -> Vec<u8> {
+    rekey_entry_from(pool, seq, from, to, 0)
+}
+
+/// A rekey of `from` onto `to`'s keys whose new key signs from `from_seq` on.
+fn rekey_entry_from(pool: &Pool, seq: u64, from: &Dev, to: &Dev, from_seq: u64) -> Vec<u8> {
     let message = kodsync::chain::rekey_message(
         &pool.app,
         &pool.id,
@@ -2493,11 +2498,11 @@ fn rekey_entry(pool: &Pool, seq: u64, from: &Dev, to: &Dev) -> Vec<u8> {
         &from.id,
         &to.key.public(),
         &to.box_pub,
-        0,
+        from_seq,
     )
     .unwrap();
     let signed = kodsync::cms::sign_p1(&to.key, &message);
-    let payload = rekey_payload(&to.key.public(), &to.box_pub, 0, &signed);
+    let payload = rekey_payload(&to.key.public(), &to.box_pub, from_seq, &signed);
     entry(
         &pool.app,
         &pool.id,
@@ -2517,6 +2522,76 @@ fn keyed(id: &str, seed: &[u8; 32], box_pub: &[u8]) -> Dev {
         id: id.to_owned(),
         box_pub: box_pub.to_vec(),
     }
+}
+
+/// After a rekey, a segment of the device's old era still reaches a route
+/// that lacks it, under the old key. Each key signs only the seqs of its era.
+#[tokio::test]
+async fn a_segment_from_before_a_rekey_is_taken_under_the_key_of_its_era() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let id = Dev::new().id;
+    let old = keyed(&id, &random::<32>(), &Dev::new().box_pub);
+    let new = keyed(&id, &random::<32>(), &Dev::new().box_pub);
+    let token = add_member(&h, &pool, 1, &old).await;
+    h.write_segment(
+        &pool,
+        &token,
+        &old,
+        1,
+        &[(SEG_CHAIN, rekey_entry_from(&pool, 2, &old, &new, 2))],
+    )
+    .await
+    .expect(201);
+    let token = h.token(&pool.id, &new).await;
+    h.write_segment(&pool, &token, &new, 2, &[])
+        .await
+        .expect(201);
+    h.write_segment(&pool, &token, &old, 0, &[])
+        .await
+        .expect(201);
+    h.write_segment(&pool, &token, &new, 3, &[])
+        .await
+        .expect(201);
+    h.write_segment(&pool, &token, &old, 4, &[])
+        .await
+        .expect_error(400, "invalid_request");
+}
+
+/// A rekey whose new key would start before the current one changes nothing,
+/// so a later key cannot take over seqs an earlier rekey gave up.
+#[tokio::test]
+async fn a_rekey_cannot_move_its_from_seq_back() {
+    let h = Harness::new().await;
+    let pool = h.create_pool("notes").await;
+    let id = Dev::new().id;
+    let k1 = keyed(&id, &random::<32>(), &Dev::new().box_pub);
+    let k2 = keyed(&id, &random::<32>(), &Dev::new().box_pub);
+    let k3 = keyed(&id, &random::<32>(), &Dev::new().box_pub);
+    let token = add_member(&h, &pool, 1, &k1).await;
+    h.write_segment(
+        &pool,
+        &token,
+        &k1,
+        2,
+        &[(SEG_CHAIN, rekey_entry_from(&pool, 2, &k1, &k2, 3))],
+    )
+    .await
+    .expect(201);
+    let token = h.token(&pool.id, &k2).await;
+    h.write_segment(
+        &pool,
+        &token,
+        &k2,
+        3,
+        &[(SEG_CHAIN, rekey_entry_from(&pool, 3, &k2, &k3, 1))],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &k2).await.expect(200);
+    h.sign_in(&pool.id, &k3)
+        .await
+        .expect_error(401, "signature_invalid");
 }
 
 /// A device's older rekey, relayed again after later ones, does not roll its
