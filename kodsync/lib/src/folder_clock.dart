@@ -50,7 +50,7 @@ List<FolderStore>? _clockStores(FolderStore store) => store is! PoolStore
 RecoveryElapsed folderRecoveryClock({
   required FolderStore store,
   required Random random,
-  Duration wait = kRecoveryWait,
+  Duration wait = kRecoveryMinWait,
 }) => (startHash) async {
   final stores = _clockStores(store);
   if (stores == null) return false;

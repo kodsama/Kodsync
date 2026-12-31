@@ -2,6 +2,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'chain.dart';
+import 'chain_state.dart' show kRecoveryMinWait;
 import 'cms.dart';
 import 'codec.dart';
 import 'crypto.dart';
@@ -349,17 +350,11 @@ Future<T> _firstOpening<T>(
   throw first!;
 }
 
-/// How long a recovery waits before a member countersigns it, counted on that
-/// member's own clock from its first sight of the recover-start entry. The
-/// chain carries no trusted time; `docs/security.md` says which clock each
-/// device trusts when no member answers.
-const Duration kRecoveryWait = Duration(hours: 72);
-
 /// Whether a recovery first seen at [firstSeenMs] may complete at [nowMs].
 bool recoveryWaitElapsed({
   required int firstSeenMs,
   required int nowMs,
-  Duration wait = kRecoveryWait,
+  Duration wait = kRecoveryMinWait,
 }) => nowMs - firstSeenMs >= wait.inMilliseconds;
 
 /// A member's countersign of an open recovery, or null when the member must

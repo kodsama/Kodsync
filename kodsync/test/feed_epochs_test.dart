@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:kodsync/kodsync.dart' show PoolRoute;
 import 'package:kodsync/src/chain.dart';
+import 'package:kodsync/src/chain_state.dart' show kRecoveryMinWait;
 import 'package:kodsync/src/cms.dart';
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/errors.dart';
@@ -1084,8 +1085,8 @@ void main() {
           nowMs: now,
           random: _rnd,
         );
-        expect(await ask(now: kRecoveryWait.inMilliseconds - 1), isNull);
-        final signed = await ask(now: kRecoveryWait.inMilliseconds);
+        expect(await ask(now: kRecoveryMinWait.inMilliseconds - 1), isNull);
+        final signed = await ask(now: kRecoveryMinWait.inMilliseconds);
         expect(signed, isNotNull);
         expect(
           await wireVerifies(
@@ -1208,14 +1209,14 @@ void main() {
       expect(
         recoveryWaitElapsed(
           firstSeenMs: start,
-          nowMs: start + kRecoveryWait.inMilliseconds - 1,
+          nowMs: start + kRecoveryMinWait.inMilliseconds - 1,
         ),
         isFalse,
       );
       expect(
         recoveryWaitElapsed(
           firstSeenMs: start,
-          nowMs: start + kRecoveryWait.inMilliseconds,
+          nowMs: start + kRecoveryMinWait.inMilliseconds,
         ),
         isTrue,
       );
