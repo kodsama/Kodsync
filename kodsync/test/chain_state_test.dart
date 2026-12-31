@@ -753,6 +753,11 @@ void main() {
           state.pending?.startHash,
           await ChainEntry.parse(chain.raws.last).hash(),
         );
+        // The stored state names the open recovery's keys as taken, as the
+        // read that judges entries does.
+        expect(state.recoveryHoldsKey(bob.signPub, carol.boxPub), isTrue);
+        expect(state.recoveryHoldsKey(carol.signPub, bob.boxPub), isTrue);
+        expect(state.recoveryHoldsKey(carol.signPub, carol.boxPub), isFalse);
       },
     );
 
