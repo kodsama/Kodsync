@@ -167,10 +167,11 @@ side acts on it.
 
 ## Controls
 
-- Stored data depends on symmetric cryptography only. Records are sealed under 512-bit epoch
-  secrets. Every wrap of an epoch key mixes in a symmetric secret the recipient already holds: the
+- Stored data depends on symmetric cryptography only. Records are sealed with AES-256 under keys
+  derived from 512-bit epoch secrets. Every wrap of an epoch key mixes in a symmetric secret the recipient already holds: the
   previous epoch key for a device, a key derived from the kit for the recovery kit. Breaking every
-  public-key algorithm in a recorded wrap still leaves a 512-bit symmetric secret to find.
+  public-key algorithm in a recorded wrap still leaves a 512-bit secret to find, or the wrap's
+  256-bit AES key, which a quantum search finds in no fewer than 2^128 runs.
 - Algorithms are CNSA 2.0 only, with no switch: ML-KEM-1024 (FIPS 203), ML-DSA-87 (FIPS 204),
   AES-256-GCM, AES-256 key wrap (RFC 3394), SHA-512, HMAC-SHA-512 and HKDF-SHA-512. Nothing else
   seals, signs or derives keys, and nothing else is offered on the wire or accepted on read. The
@@ -748,8 +749,9 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
   existing pool are not re-checked. So a lapsed subscription keeps its pool until the app's backend or an
   admin acts. A leaked app signing key lets anyone create pools for that app until the key is replaced.
   `KODSYNC_MAX_POOLS` caps the number of pools. At the cap, creation answers `503 server_busy`.
-- **Quantum margins**: with every public-key scheme assumed broken, what remains is symmetric: 512-bit
-  epoch secrets, the 256-bit recovery and backup words (Grover's search needs 2^128 sequential runs of the
+- **Quantum margins**: with every public-key scheme assumed broken, what remains is symmetric:
+  AES-256 seals and wraps under keys derived from 512-bit epoch secrets (a quantum search of an
+  AES-256 key takes 2^128 runs), the 256-bit recovery and backup words (Grover's search needs 2^128 sequential runs of the
   key derivation, out of reach), and the 256-bit offer secret, so a recorded welcome stays closed too. A
   removed device that already held epoch keys and also breaks the KEMs could open the next wraps. Removal
   assumes it cannot do both.
@@ -760,6 +762,8 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
   refused, loopback included. Peer sessions are mutual TLS: each device presents a self-signed ML-DSA-87
   certificate, and the other side pins the raw key. A dialer pins one member's key. A listener admits any
   active member's key. Kit recovery sessions present the kit key, which members pin to the chain's kit.
+  The kit's own dialer pins nothing, since it holds no chain yet: it reads the responder's chain and
+  sends nothing until the responder is an active member of it.
   TLS 1.2 is not offered, by the package or by the proxy in `server/proxy`: it has no ML-KEM key
   exchange, so a recorded session would rest on a scheme a quantum computer breaks. Every client is a
   Kodsync build, which speaks TLS 1.3, so no client needs 1.2.

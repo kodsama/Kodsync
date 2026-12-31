@@ -233,7 +233,8 @@ its own. The full inventory is in [security.md](docs/security.md#cryptographic-i
 - **A route can withhold data, never forge it.** Every file is signed or sealed. A route that
   hides or drops a file cannot change what the devices read. Devices detect a route that hides
   their own writes.
-- **Stored data rests on symmetric keys.** Records are sealed under 512-bit epoch secrets, and
+- **Stored data rests on symmetric keys.** Records are sealed with AES-256 under keys derived from
+  512-bit epoch secrets, and
   every wrap of an epoch key also needs a secret the recipient already holds, so recorded data
   stays sealed even if a quantum computer breaks every public-key scheme.
 - **Membership is a signed chain.** Every add, removal, rotation, kit change and recovery is

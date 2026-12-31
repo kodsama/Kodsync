@@ -296,6 +296,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 
 ### Fixed
 
+- The security docs state the sealing strength as it is: records and wraps are AES-256 under keys
+  derived from 512-bit epoch secrets, a 2^128 quantum search, not 512 bits. They also say the kit's
+  own recovery dialer pins no key and sends nothing until the responder proves membership.
 - A removed member's address that takes the connection and says nothing no longer stalls a sync for
   up to 20 seconds per address. A member that an earlier exchange of the round showed as removed is
   no longer dialed, and a direct dial's TLS handshake gets 10 seconds, the time the member's listener

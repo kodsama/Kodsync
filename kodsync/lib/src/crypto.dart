@@ -15,8 +15,9 @@ final Uint8List _zeroSalt = Uint8List(64);
 Uint8List versioned(String name) =>
     utf8.encode('kodsync/$kProtocolVersion/$name');
 
-/// Symmetric keys, epoch secrets and HKDF output are 64 bytes: a 256-bit key
-/// has no margin against a quantum search of a 256-bit space.
+/// Epoch secrets, the secrets wraps mix in, and HKDF output are 64 bytes. The
+/// AES-256 keys derived from them are 32: a quantum search of 256 bits still
+/// takes 2^128 runs, the margin CNSA 2.0 sets.
 const int kKeyBytes = 64;
 const int kHashBytes = 64;
 

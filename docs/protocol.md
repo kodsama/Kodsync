@@ -64,8 +64,8 @@ Every secret rests on CNSA 2.0 algorithms (NSA's Commercial National Security Al
 
 Design rules:
 
-- Stored data depends on symmetric cryptography only. Records are sealed under 512-bit epoch
-  secrets, and every wrap of an epoch key also mixes in a symmetric secret the recipient already
+- Stored data depends on symmetric cryptography only. Records are sealed with AES-256 under keys
+  derived from 512-bit epoch secrets, and every wrap of an epoch key also mixes in a symmetric secret the recipient already
   holds (see Wraps). Someone who records everything and later breaks every public-key
   algorithm, post-quantum ones included, still faces symmetric keys.
 - Seeds come from the random bit generator (the platform's secure random) and nowhere else. A
@@ -302,7 +302,7 @@ first one opens them in order. A device that receives its first epoch above that
 there (see [Security](security.md)). The kit's `W` comes from the kit's sign seed, which only the
 words open; members learn `W` from the sealed `_ks.recovery` record so a rotation can wrap for the
 kit. An outsider holds neither: to open any wrap it must already know a 512-bit epoch secret or the
-256-bit words.
+256-bit words, or find the wrap's 256-bit AES key.
 
 A rotate entry's commitment is `commitment_e = SHA-512(u32(e) || PK_e || auth_e)`. It covers the key as
 well as the auth, because a device that lacks `PK_{e-1}` cannot recompute the auth and would
