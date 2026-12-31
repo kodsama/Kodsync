@@ -92,6 +92,19 @@ server {
     # A location with its own limit_req list does not inherit this one, so the root
     # location repeats it.
     limit_req zone=public burst=100 nodelay;
+    # A body over the size limit is refused here, before the app sees it, so the
+    # refusal carries the app's JSON error and not nginx's page.
+    error_page 413 @body_too_large;
+
+    location @body_too_large {
+        default_type application/json;
+        return 413 '{"error":{"code":"body_too_large","message":"The request body is too large."}}';
+    }
+
+    location @file_too_large {
+        default_type application/json;
+        return 413 '{"error":{"code":"file_too_large","message":"A pool file is at most 8 MiB."}}';
+    }
 
     # The admin dashboard and its API stay off the public site unless
     # KODSYNC_ADMIN_PUBLIC=true. Reach them through the loopback listener below
@@ -118,6 +131,7 @@ server {
     # blob chunk of 4 MiB with its envelope. Every other route takes 1 MiB.
     location ~ ^/v1/pools/[^/]+/files/ {
         client_max_body_size 8m;
+        error_page 413 @file_too_large;
         limit_req zone=public burst=100 nodelay;
         proxy_pass http://sync_api;
         proxy_http_version 1.1;
@@ -160,7 +174,14 @@ server {
     add_header Strict-Transport-Security "max-age=31536000" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "no-referrer" always;
-    return 421;
+    # The public site's limits hold here too. A `return` runs before nginx applies
+    # them, so the 421 comes from try_files, which runs after.
+    limit_conn perip 64;
+    limit_conn allconn 2000;
+    limit_req zone=public burst=100 nodelay;
+    location / {
+        try_files /nonexistent =421;
+    }
 }
 
 # Plain HTTP on a port that compose publishes on 127.0.0.1 only. Reach it with

@@ -96,6 +96,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   its era. A rekey whose `fromSeq` moves back changes nothing, as on devices.
 - Devices and the server refuse an ML-DSA public key whose `t1` is all zero. Every message
   verifies under such a key, so a member admitted under one could be signed for by anyone.
+- Proxy: the server that answers unknown host names with 421 applies the public site's connection
+  and rate limits, which a `return` skipped. A body over a size limit gets the app's JSON error
+  (`body_too_large`, `file_too_large`) instead of nginx's HTML page.
 - Server: closing an offer checks its owner again under the write lock, so a close that waited
   on the lock cannot remove the hello another device wrote meanwhile.
 - Server: a write's store time is read under the pool's write lock. A write that waited on the

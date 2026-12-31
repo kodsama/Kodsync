@@ -110,7 +110,16 @@ fn an_unknown_host_is_refused_before_the_api() {
         .expect("default server");
     assert!(default.contains("listen 8443 ssl default_server;"));
     assert!(default.contains("server_name _;"));
-    assert!(default.contains("return 421;"));
+    // A return would answer before the limits apply, so try_files answers.
+    assert!(default.contains("try_files /nonexistent =421;"));
+    assert!(!default.contains("return 421;"));
+    for limit in [
+        "limit_conn perip 64;",
+        "limit_conn allconn 2000;",
+        "limit_req zone=public burst=100 nodelay;",
+    ] {
+        assert!(default.contains(limit), "the default server lacks {limit}");
+    }
     assert!(!default.contains("proxy_pass"));
     let public_server = &servers(&public)[0];
     assert!(!public_server.contains("default_server"));
@@ -262,6 +271,34 @@ fn every_proxied_location_streams_request_bodies() {
             "{header} buffers request bodies"
         );
     }
+}
+
+/// A body over a size limit is refused by nginx before the app, with the
+/// app's JSON error: `file_too_large` on the pool file route, `body_too_large`
+/// elsewhere, as the app answers them.
+#[test]
+fn an_oversize_body_gets_the_json_error() {
+    let t = read("proxy/default.conf.template");
+    let public = &servers(&t)[0];
+    assert!(public.contains("error_page 413 @body_too_large;"));
+    let all = locations(&t);
+    let page = |name: &str| {
+        all.iter()
+            .find(|(h, _)| h == &format!("location @{name}"))
+            .unwrap_or_else(|| panic!("no @{name} location"))
+            .1
+            .clone()
+    };
+    for name in ["body_too_large", "file_too_large"] {
+        let body = page(name);
+        assert!(body.contains("default_type application/json;"));
+        assert!(body.contains(&format!("return 413 '{{\"error\":{{\"code\":\"{name}\"")));
+    }
+    let files = all
+        .iter()
+        .find(|(h, _)| h.contains("/files/"))
+        .expect("pool file location");
+    assert!(files.1.contains("error_page 413 @file_too_large;"));
 }
 
 /// nginx's `client_max_body_size` in bytes, from its `k` or `m` form.
