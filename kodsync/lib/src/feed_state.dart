@@ -12,6 +12,7 @@ import 'chain_state.dart';
 import 'codec.dart';
 import 'config.dart';
 import 'crypto.dart';
+import 'der.dart' show compareDerBytes;
 import 'envelope.dart';
 import 'errors.dart';
 import 'feed.dart';
@@ -1740,7 +1741,14 @@ class _FeedRead {
             continue;
           }
           final prior = cuts[cut.deviceId];
-          if (prior == null || cut.seq < prior.seq) cuts[cut.deviceId] = cut;
+          // Two cuts at one seq settle on the lower encoding, so every reader
+          // takes the same one whatever order the route lists them in.
+          if (prior == null ||
+              cut.seq < prior.seq ||
+              (cut.seq == prior.seq &&
+                  compareDerBytes(e.bytes, prior.encode()) < 0)) {
+            cuts[cut.deviceId] = cut;
+          }
         }
       }
     }

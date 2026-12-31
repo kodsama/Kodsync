@@ -80,6 +80,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   device that never read the first copies: the cut names its segment by hash.
 - A device's own cut counts only at the segment that carries it, so a device that leaves cannot
   name a later seq and keep its records and deletes counted after it left.
+- Two cuts of one device at one seq settle on the lower encoding, so devices that list them in
+  another order count the same segments.
 - A blob chunk name too long for an int is skipped, so a member cannot stop a peer pool's blob
   reads by planting one.
 - `WebDavStore` keeps a refused base URL's query and fragment out of its error text.

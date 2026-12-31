@@ -663,6 +663,46 @@ void main() {
         expect(view.heads.containsKey(await _recordId('a')), isFalse);
       });
 
+      test('settles two cuts at one seq the same in either order', () async {
+        final other = await _segment(
+          device: _bob,
+          signer: w.bob,
+          seq: 1,
+          prev: await sha512(w.bobSeg0),
+          entries: [await _recordEntry(w.keys, 'other', 'another seq 1')],
+        );
+        final cuts = [
+          for (final seg in [bobSeg1, other])
+            FeedEntry(
+              FeedKind.cut,
+              RemovalCut(
+                deviceId: _bob,
+                seq: 1,
+                hash: await sha512(seg),
+              ).encode(),
+            ),
+        ];
+        Future<bool> keptWith(List<FeedEntry> order) async {
+          final owner = await _segment(
+            device: _owner,
+            signer: w.owner,
+            seq: 1,
+            prev: await sha512(w.ownerSeg0),
+            entries: [_chainEntry(w.removeBobRaw), ...order],
+          );
+          final view = await readFeeds(
+            signatures: SignatureCache(),
+            app: _app,
+            poolId: _pool,
+            segments: [w.ownerSeg0, owner, w.bobSeg0, bobSeg1],
+            archive: MemoryFeedArchive(),
+          );
+          return view.heads.containsKey(await _recordId('kept'));
+        }
+
+        expect(await keptWith(cuts), await keptWith(cuts.reversed.toList()));
+      });
+
       test('counts nothing of a removed device whose cut segment is '
           'gone', () async {
         final view = await read([w.bobSeg0]);
