@@ -241,13 +241,18 @@ pub async fn delete(
                 .is_ok_and(|hash| digests_equal(&hash, &owner)) => {}
         Some(_) => return Err(ApiError::token_invalid()),
     }
-    // The hello is written once and its owner hash never changes, so the
-    // check above still holds under the lock.
+    // An expired hello is replaced by the next owner's, so the owner is checked
+    // again under the lock: a close that waited on it must not remove an offer
+    // another device now holds.
     let mut tx = begin_write(&state, Scope::Server).await?;
-    sqlx::query("DELETE FROM offer_files WHERE offer_id = $1")
-        .bind(&offer_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "DELETE FROM offer_files WHERE offer_id = $1 AND EXISTS (
+             SELECT 1 FROM offer_files WHERE offer_id = $1 AND name = 'hello' AND owner_hash = $2)",
+    )
+    .bind(&offer_id)
+    .bind(owner.to_vec())
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

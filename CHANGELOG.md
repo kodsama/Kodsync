@@ -94,6 +94,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - Server: a segment is checked under the key its device held for its seq, so after a rekey a
   route that lacks the device's older segments still takes them, and an old key signs no seq past
   its era. A rekey whose `fromSeq` moves back changes nothing, as on devices.
+- Server: closing an offer checks its owner again under the write lock, so a close that waited
+  on the lock cannot remove the hello another device wrote meanwhile.
 - Server: a write's store time is read under the pool's write lock. A write that waited on the
   lock could carry a time before a member's write that committed first, so a recovery complete
   could miss the member write that contests it.

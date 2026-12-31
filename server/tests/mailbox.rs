@@ -146,6 +146,40 @@ async fn only_the_hello_owner_closes_an_offer() {
         .expect_error(410, "offer_gone");
 }
 
+/// A close checked against one owner's hello does not remove the hello of the
+/// next owner, written while the close waited on the lock.
+#[tokio::test]
+async fn a_close_leaves_a_hello_another_owner_wrote_meanwhile() {
+    let h = Harness::new().await;
+    let offer = offer_id();
+    h.put_offer(
+        &offer,
+        "hello",
+        Some(&owner_token(&offer)),
+        b"hello".to_vec(),
+    )
+    .await
+    .expect(201);
+    let mut held = kodsync::db::begin_write(&h.state, kodsync::db::Scope::Server)
+        .await
+        .unwrap();
+    let token = owner_token(&offer);
+    let close = h.delete_offer(&offer, &token);
+    let next = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        sqlx::query("UPDATE offer_files SET owner_hash = $1 WHERE offer_id = $2")
+            .bind(random::<64>().to_vec())
+            .bind(&offer)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        held.commit().await.unwrap();
+    };
+    let (reply, ()) = tokio::join!(close, next);
+    reply.expect(204);
+    h.get_offer(&offer, "hello").await.expect(200);
+}
+
 #[tokio::test]
 async fn deleting_an_offer_that_never_existed_is_not_an_error() {
     let h = Harness::new().await;
