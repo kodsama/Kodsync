@@ -94,6 +94,23 @@ void main() {
     );
   });
 
+  test('a chunk name past an int does not stop the fetch', () async {
+    final p = await pool();
+    final ref = await p.a.sync.putBlob(bytes);
+    // Any member may write under blobs/, so a name the pattern matches but
+    // no int holds is planted where B lists the blob's chunks.
+    final held = chunkFile(p.aDir, ref.id, 0)!.parent.path;
+    final planted = Directory(p.bDir.path + held.substring(p.aDir.path.length))
+      ..createSync(recursive: true);
+    File('${planted.path}/99999999999999999999.chunk').writeAsBytesSync([0]);
+    final server = await online(p.a);
+    try {
+      expect(await p.b.sync.getBlob(ref), bytes);
+    } finally {
+      await server.close();
+    }
+  });
+
   test('a chunk that does not open under the record\'s key is not kept, and '
       'the file reads as unavailable', () async {
     final p = await pool();

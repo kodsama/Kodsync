@@ -3948,10 +3948,11 @@ extension _FolderPools on Kodsync {
 
 final RegExp _chunkName = RegExp(r'^(0|[1-9]\d*)\.chunk$');
 
-/// The chunk indices among the names of a blob's directory.
+/// The chunk indices among the names of a blob's directory. Any member may
+/// write under blobs/, so a name too long for an int is skipped, not thrown on.
 Set<int> _chunkIndices(List<String> names) => {
   for (final n in names)
-    if (_chunkName.firstMatch(n) case final m?) int.parse(m.group(1)!),
+    if (_chunkName.firstMatch(n) case final m?) ?int.tryParse(m.group(1)!),
 };
 
 /// A feed archive that answers reads from [_inner] and keeps nothing. A welcome
