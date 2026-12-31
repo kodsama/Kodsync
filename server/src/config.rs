@@ -154,10 +154,12 @@ fn addr_is_loopback(addr: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// `[::ffff:0.0.0.0]` binds every IPv4 address on a dual-stack host, so the
+/// mapped form counts as the wildcard it maps.
 fn addr_is_unspecified(addr: &str) -> bool {
     addr_host(addr)
         .parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_unspecified())
+        .is_ok_and(|ip| ip.to_canonical().is_unspecified())
 }
 
 impl Config {
@@ -986,6 +988,13 @@ mod tests {
             ("KODSYNC_ADMIN_ALLOW_PUBLIC_BIND", "true"),
         ];
         assert!(load(&v6_wildcard, "").is_err());
+        let mapped_wildcard = [
+            public[0],
+            public[1],
+            ("KODSYNC_ADMIN_ADDR", "[::ffff:0.0.0.0]:8082"),
+            ("KODSYNC_ADMIN_ALLOW_PUBLIC_BIND", "true"),
+        ];
+        assert!(load(&mapped_wildcard, "").is_err());
         // Without rate limits, admin token guesses are unbounded: a public admin
         // address needs them even when the API itself is on loopback.
         let unlimited = [

@@ -99,6 +99,7 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - Proxy: the server that answers unknown host names with 421 applies the public site's connection
   and rate limits, which a `return` skipped. A body over a size limit gets the app's JSON error
   (`body_too_large`, `file_too_large`) instead of nginx's HTML page.
+- Server: `KODSYNC_ADMIN_ADDR` refuses `[::ffff:0.0.0.0]` as the wildcard it is.
 - Server: closing an offer checks its owner again under the write lock, so a close that waited
   on the lock cannot remove the hello another device wrote meanwhile.
 - Server: a write's store time is read under the pool's write lock. A write that waited on the
