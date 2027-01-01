@@ -59,6 +59,22 @@ class _RefusingFolder extends MemoryFolderStore {
   }
 }
 
+/// A folder that refuses new recovery starts once [refuse] is set, as a
+/// provider that lets this device read but not write them would.
+class _NoStartWrites extends ClockFolderStore {
+  _NoStartWrites(super.clock);
+
+  bool refuse = false;
+
+  @override
+  Future<bool> writeOnce(String path, Uint8List bytes) async {
+    if (refuse && path.endsWith('.start')) {
+      throw const KodsyncException('the folder refuses the write');
+    }
+    return super.writeOnce(path, bytes);
+  }
+}
+
 /// A secret store whose next write fails, as a locked keychain would.
 class _FailOnceSecrets extends MemorySecretStore {
   bool failNext = false;
@@ -502,6 +518,31 @@ void main() {
 
         await _memberCountersigns(g, clock, sawStart: true);
         expect(g.folder.files[start], bytes);
+      },
+    );
+
+    test(
+      'a member that cannot write a deleted start back still reads it',
+      () async {
+        final clock = TestClock();
+        final folder = _NoStartWrites(clock);
+        final g = await folderGroup(2, folder: folder, clock: clock.call);
+        final r = folderDevice('recovering', 9, clock: clock.call);
+        await r.open();
+        await r.recover(
+          poolId: g.poolId,
+          words: g.wordsText,
+          route: PoolRoute.folder(_folderOf(g)),
+        );
+        await g.devices[1].sync(g.adapters[1]);
+        final start = folder.files.keys.singleWhere(
+          (k) => k.endsWith('.start'),
+        );
+        folder.files.remove(start);
+        folder.refuse = true;
+
+        await _memberCountersigns(g, clock, sawStart: true);
+        expect(folder.files.containsKey(start), isFalse);
       },
     );
 
