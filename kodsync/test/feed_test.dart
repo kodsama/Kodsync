@@ -3557,6 +3557,14 @@ void main() {
         ),
       );
       expect(merged.records.single.modifiedMs, 7);
+      final older = await mergeFeedRecords(
+        keys: w.keys,
+        view: await twoHeads(ownerAt: 3),
+        adapter: _Adapter(
+          (l, r) => Merged(Uint8List.fromList(utf8Bytes('merged text'))),
+        ),
+      );
+      expect(older.records.single.modifiedMs, 6);
     });
 
     Future<Map<String, Uint8List?>> routesOf(
