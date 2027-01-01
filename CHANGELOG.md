@@ -15,6 +15,10 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   `createPool` with more throws `ArgumentError`; a device that reads more route records keeps at
   most that many, so a member cannot slow every sync with routes.
 - `changes(pollEvery:)` under 100 ms (`kChangesPollMin`) throws `ArgumentError`.
+- A rotate entry commits to the pool's naming key as well: `SHA-512(u32(epoch) || key || naming ||
+  auth)`. A device at 1.5.0 or older cannot open the epochs such a rotation makes. Rotations of 1.5.0
+  or older are still read, but not for an epoch after one that binds the naming key, so a member cannot
+  hand a joiner whose epoch 1 was dropped a naming key of its own.
 - A removal cut of another device written by 1.5.0 or older, which names no segment, counts the
   removed device's records only on a device that archived its segment at the cut before. A device
   that never held that segment counts none of them.

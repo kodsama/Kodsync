@@ -14,8 +14,9 @@ import 'pool_store.dart' show copiesOf;
 import 'wrap.dart';
 
 /// Epoch wraps. They are files beside the feeds, written once.
-/// A rotate entry in the chain names each epoch and commits to `SHA-512(auth)`,
-/// so a wrap that the chain does not vouch for is refused.
+/// A rotate entry in the chain names each epoch and commits to its key, the
+/// naming key and its auth (`epochCommitment`), so a wrap that the chain does
+/// not vouch for is refused.
 
 /// The folder path of one wrap. Epoch 1 has no rotate entry, so its wrap sits
 /// under `genesis`; later epochs sit under the tag their rotate entry commits to.
@@ -153,12 +154,15 @@ Future<EpochRotation> rotateEpoch({
   // member on the bound key, and for whoever got the losing wraps.
   if (chain.epoch >= 2) {
     final binding = chain.rotations[chain.epoch];
-    final held = await epochCommitment(
-      epoch: chain.epoch,
-      key: keys.key(chain.epoch),
-      auth: keys.authOf(chain.epoch),
-    );
-    if (binding == null || !constantTimeEquals(held, binding.authHash)) {
+    if (binding == null ||
+        await commitmentForm(
+              binding.authHash,
+              epoch: chain.epoch,
+              key: keys.key(chain.epoch),
+              naming: keys.naming,
+              auth: keys.authOf(chain.epoch),
+            ) ==
+            null) {
       throw IntegrityException(
         'the key held for epoch ${chain.epoch} is not the one the chain binds',
       );
@@ -183,7 +187,12 @@ Future<EpochRotation> rotateEpoch({
     chainHead: head.hash,
     previousKey: previous,
   );
-  final authHash = await epochCommitment(epoch: epoch, key: key, auth: auth);
+  final authHash = await epochCommitment(
+    epoch: epoch,
+    key: key,
+    naming: keys.naming,
+    auth: auth,
+  );
   final epochKey = EpochKey(
     epoch: epoch,
     key: key,
@@ -251,6 +260,7 @@ Future<Uint8List?> openEpochs({
 }) async {
   var epoch = from ?? (held.isEmpty ? 1 : held.keys.reduce(max) + 1);
   var seenNaming = naming;
+  var bound = false;
   while (epoch <= chain.epoch) {
     final binding = epoch == 1 ? null : chain.rotations[epoch];
     if (epoch > 1 && binding == null) {
@@ -315,17 +325,21 @@ Future<Uint8List?> openEpochs({
         held: Map.of(held),
         wrap: opened,
         binding: binding,
+        requireBound: bound,
       );
       return opened;
     });
     seenNaming = wrap.naming;
-    await acceptEpoch(
-      app: app,
-      poolId: poolId,
-      held: held,
-      wrap: wrap,
-      binding: binding,
-    );
+    bound =
+        await acceptEpoch(
+          app: app,
+          poolId: poolId,
+          held: held,
+          wrap: wrap,
+          binding: binding,
+          requireBound: bound,
+        ) ||
+        bound;
     auths?[epoch] = wrap.auth;
     epoch++;
   }

@@ -304,6 +304,7 @@ void main() {
       authHash: await epochCommitment(
         epoch: 2,
         key: pk2,
+        naming: Uint8List(64),
         auth: (await epoch2()).auth,
       ),
       chainHead: head,

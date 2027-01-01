@@ -1424,14 +1424,18 @@ extension _FolderPools on Kodsync {
     final held = <int, Uint8List>{};
     final auths = <int, Uint8List>{};
     Uint8List? naming;
+    var bound = false;
     for (final e in w.epochs.keys.toList()..sort()) {
-      await acceptEpoch(
-        app: config.appId,
-        poolId: w.poolId,
-        held: held,
-        wrap: w.epochs[e]!,
-        binding: view.chain.rotations[e],
-      );
+      bound =
+          await acceptEpoch(
+            app: config.appId,
+            poolId: w.poolId,
+            held: held,
+            wrap: w.epochs[e]!,
+            binding: view.chain.rotations[e],
+            requireBound: bound,
+          ) ||
+          bound;
       auths[e] = w.epochs[e]!.auth;
       naming = Kodsync._commonNaming(naming, w.epochs[e]!.naming);
     }
@@ -2634,13 +2638,16 @@ extension _FolderPools on Kodsync {
     var moved = false;
     for (final epoch in p.keys.epochs.keys.toList()) {
       if (epoch < 2) continue;
-      final own = await epochCommitment(
-        epoch: epoch,
-        key: p.keys.key(epoch),
-        auth: p.keys.authOf(epoch),
-      );
       final binding = view.chain.rotations[epoch];
-      if (binding != null && constantTimeEquals(own, binding.authHash)) {
+      if (binding != null &&
+          await commitmentForm(
+                binding.authHash,
+                epoch: epoch,
+                key: p.keys.key(epoch),
+                naming: p.keys.naming,
+                auth: p.keys.authOf(epoch),
+              ) !=
+              null) {
         continue;
       }
       p.keys.orphanEpoch(epoch);

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:kodsync/src/chain.dart';
 import 'package:kodsync/src/chain_state.dart';
+import 'package:kodsync/src/codec.dart';
 import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/errors.dart';
 import 'package:kodsync/src/wrap.dart';
@@ -23,7 +24,12 @@ Future<EpochBinding> _binding({
   required Uint8List chainHead,
 }) async => EpochBinding(
   actor: 'alice',
-  authHash: await epochCommitment(epoch: epoch, key: key, auth: auth),
+  authHash: await epochCommitment(
+    epoch: epoch,
+    key: key,
+    naming: Uint8List(64),
+    auth: auth,
+  ),
   chainHead: chainHead,
 );
 
@@ -60,6 +66,61 @@ void main() {
       binding: await _binding(epoch: 2, key: k2, auth: auth2, chainHead: head),
     );
     expect(held[2], k2);
+  });
+
+  group('the naming key', () {
+    late Uint8List auth2;
+    setUp(() async {
+      auth2 = await epochAuth(
+        app: _app,
+        poolId: _pool,
+        epoch: 2,
+        key: k2,
+        previousKey: k1,
+        chainHead: head,
+      );
+    });
+
+    Future<bool> accept(
+      Uint8List naming,
+      Uint8List authHash, {
+      bool requireBound = false,
+    }) => acceptEpoch(
+      app: _app,
+      poolId: _pool,
+      held: {1: k1},
+      wrap: EpochKey(naming: naming, epoch: 2, key: k2, auth: auth2),
+      binding: EpochBinding(
+        actor: 'alice',
+        authHash: authHash,
+        chainHead: head,
+      ),
+      requireBound: requireBound,
+    );
+
+    test('another than the rotation committed to is refused', () async {
+      final bound = await epochCommitment(
+        epoch: 2,
+        key: k2,
+        naming: Uint8List(64),
+        auth: auth2,
+      );
+      expect(await accept(Uint8List(64), bound), isTrue);
+      await expectLater(
+        accept(Uint8List(64)..[0] = 1, bound),
+        throwsA(isA<IntegrityException>()),
+      );
+    });
+
+    test('a rotation of 1.5.0, which does not commit to it, is accepted, but '
+        'not after one that does', () async {
+      final legacy = await sha512(cat([u32(2), k2, auth2]));
+      expect(await accept(Uint8List(64), legacy), isFalse);
+      await expectLater(
+        accept(Uint8List(64), legacy, requireBound: true),
+        throwsA(isA<IntegrityException>()),
+      );
+    });
   });
 
   test('an epoch with no rotate entry in the chain is refused', () async {

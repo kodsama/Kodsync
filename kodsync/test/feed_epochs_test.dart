@@ -769,6 +769,7 @@ void main() {
       final authHash = await epochCommitment(
         epoch: 2,
         key: forgedKey,
+        naming: await poolNaming(_app, _pool, p.key1),
         auth: auth,
       );
       await p.chain.add(

@@ -176,7 +176,7 @@ Rules applied to each type in a feed pool:
 | add | actor is an active member; the new device id is unused, including ids of removed devices, and is not the device of an open recovery; neither of its keys is the open recovery's, and neither belongs to a device the chain ever admitted, including the keys that device held before a rekey, nor to a kit the chain named |
 | remove | actor is an active member; the device is an active member, the actor itself or another. Any member may remove any member, the creator included, and the last active member may leave |
 | kit | actor is an active member, whether or not a veto stands; neither of its keys belongs to a device the chain admitted or to an earlier kit, except that the live kit, not yet spent, may be stated again |
-| rotate | a rotation is due (a remove or rekey left another active member); actor is any active member; epoch is the next one; the wraps sit at the path its commitment `SHA-512(u32(epoch) \|\| key \|\| auth)` names, and `auth` binds the head the entry follows |
+| rotate | a rotation is due (a remove or rekey left another active member); actor is any active member; epoch is the next one; the wraps sit at the path its commitment `SHA-512(u32(epoch) \|\| key \|\| naming \|\| auth)` names, and `auth` binds the head the entry follows |
 | delete | actor is an active member; the pool is gone after it |
 | rekey | actor is the device; the new key signs its own position and `fromSeq`; `fromSeq` is past the current key's; neither new key belongs to another device the chain admitted, to a kit the chain named, or to the open recovery |
 | recover-start | actor is the kit, signed by its key; no other recovery is open; the chain does not know the device id (no member, removed device or earlier recovery used it), nor either of its keys |
@@ -759,8 +759,10 @@ A new device never needs old segments. Its join reads the chain and the current 
 
 A rotation is two writes, in this order. First the wraps, one file per active member and one for the kit,
 each written once at `wraps/<epoch>/<b64u commitment>/<recipient>.wrap`, where the commitment is
-`SHA-512(u32(epoch) || key || auth_epoch)`. Then the segment with the rotate entry, which commits to that
-same value. `auth_epoch` is an HMAC over the epoch, the
+`SHA-512(u32(epoch) || key || naming || auth_epoch)`, with `naming` the pool's naming key. Then the
+segment with the rotate entry, which commits to that same value. A rotation written by 1.5.0 or older
+commits to `SHA-512(u32(epoch) || key || auth_epoch)`; a device still accepts that form, but not for
+an epoch after one whose rotation binds the naming key. `auth_epoch` is an HMAC over the epoch, the
 new key and the rotate entry's `prev`, the chain head it follows (see
 [protocol.md](protocol.md#wraps-an-epoch-key-sealed-to-one-recipient)). A reader opens a wrap only where the
 chain says the epoch is, and refuses a wrap whose auth does not hash to the committed value, even when the

@@ -358,7 +358,7 @@ Types, with the payload each carries (`lp` fields, integers big-endian):
 | genesis | 1 | `lp(deviceId) lp(signPub) lp(boxPub) lp(kitSignPub) lp(kitId) lp(kitPackage) lp(kitBoxPub) lp(kitWrapCommit)` | the creator, signing with its own key. |
 | add | 2 | `lp(deviceId) lp(signPub) lp(boxPub)` | an active member approving an offer |
 | remove | 3 | `lp(deviceId)` | an active member: any device still in the pool, the actor itself included |
-| rotate | 4 | `u32(epoch) || SHA-512(u32(epoch) \|\| PK_epoch \|\| auth_epoch)` | an active member |
+| rotate | 4 | `u32(epoch) || SHA-512(u32(epoch) \|\| PK_epoch \|\| naming \|\| auth_epoch)` | an active member |
 | kit | 5 | `lp(signPub) lp(kitId) lp(kitPackage) lp(boxPub) lp(wrapCommit)`: the new kit's public keys, id and package, and the commitment to its wrap key | an active member |
 | recover-start | 7 | `lp(deviceId) lp(signPub) lp(boxPub)` | `recovery` |
 | recover-cancel | 8 | `lp(deviceId)` | any active member |
@@ -385,7 +385,9 @@ not parse. The number is never used again, so a stored entry of it cannot mean a
   must sit at a seq of at least `fromSeq - 1`, so `fromSeq` is at most one past it. The carrier backs
   the rekey while its signature verifies, and the device's archived segments back it too; a rekey no
   segment backs is not applied.
-- A rotate's commitment is `SHA-512(u32(epoch) || PK_epoch || auth_epoch)`, binding the epoch key and its auth. See [Wraps](#wraps-an-epoch-key-sealed-to-one-recipient).
+- A rotate's commitment is `SHA-512(u32(epoch) || PK_epoch || naming || auth_epoch)`, binding the epoch key, the
+  pool's naming key and the auth. Rotations of 1.5.0 or older commit to `SHA-512(u32(epoch) || PK_epoch || auth_epoch)`,
+  which is read only for epochs before the first rotation that binds the naming key. See [Wraps](#wraps-an-epoch-key-sealed-to-one-recipient).
   Its `prev` is the `chainHead` that tag binds to.
 - A recover-complete's countersign is a P1 by an active member over
   `"kodsync/2/recover-attest\n" || lp(app) || lp(poolId) || lp(deviceId) || SHA-512(recover-start entry)`,

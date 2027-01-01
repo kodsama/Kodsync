@@ -1082,12 +1082,14 @@ class Kodsync {
             'the chain has no rotate entry for epoch $e',
           );
         }
-        final commitment = await epochCommitment(
+        final form = await commitmentForm(
+          binding.authHash,
           epoch: e,
           key: keys.key(e),
+          naming: keys.naming,
           auth: auth,
         );
-        if (!constantTimeEquals(commitment, binding.authHash)) {
+        if (form == null) {
           throw IntegrityException('epoch $e does not match its rotate entry');
         }
       }

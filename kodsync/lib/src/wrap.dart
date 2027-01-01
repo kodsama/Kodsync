@@ -57,12 +57,36 @@ Future<Uint8List> epochAuth({
 
 /// What a rotate entry commits to. The key is in the commitment because a
 /// joiner that lacks the previous key cannot recompute the auth, so without it
-/// nothing in the chain would bind the key the joiner receives.
+/// nothing in the chain would bind the key the joiner receives. The naming key
+/// is in it for the same reason: a joiner whose epoch 1 was dropped cannot
+/// derive it, and a member could otherwise hand each device another one.
 Future<Uint8List> epochCommitment({
   required int epoch,
   required Uint8List key,
+  required Uint8List naming,
   required Uint8List auth,
-}) => sha512(cat([u32(epoch), key, auth]));
+}) => sha512(cat([u32(epoch), key, naming, auth]));
+
+/// Which form of commitment [authHash] is for these values: true for
+/// [epochCommitment], false for the form rotations of 1.5.0 or older wrote,
+/// which leaves the naming key out, and null for neither.
+Future<bool?> commitmentForm(
+  Uint8List authHash, {
+  required int epoch,
+  required Uint8List key,
+  required Uint8List naming,
+  required Uint8List auth,
+}) async {
+  final bound = await epochCommitment(
+    epoch: epoch,
+    key: key,
+    naming: naming,
+    auth: auth,
+  );
+  if (constantTimeEquals(bound, authHash)) return true;
+  final legacy = await sha512(cat([u32(epoch), key, auth]));
+  return constantTimeEquals(legacy, authHash) ? false : null;
+}
 
 /// The kit's proof of the first epoch key, carried as `auth` of the kit's
 /// epoch-1 wrap. Only the words can make it. Without it a server, which knows
@@ -154,12 +178,18 @@ Future<EpochKey> unwrapEpochKey({
 /// key already held. [binding] is that rotate entry, read from a verified chain
 /// (null for epoch 1, which genesis binds). Throws [IntegrityException]
 /// otherwise, so a server or a removed device cannot slip in an epoch of its own.
-Future<void> acceptEpoch({
+///
+/// Returns whether the rotate entry binds the naming key. With [requireBound]
+/// a rotate entry in the form of 1.5.0 or older is refused: once a pool's
+/// rotations bind the naming key, a member cannot drop back to the form that
+/// does not.
+Future<bool> acceptEpoch({
   required String app,
   required String poolId,
   required Map<int, Uint8List> held,
   required EpochKey wrap,
   required EpochBinding? binding,
+  bool requireBound = false,
 }) async {
   // The auth is checked before a held key returns early: callers keep the
   // wrap's auth for the welcomes and kits they seal, so an unchecked one would
@@ -169,26 +199,33 @@ Future<void> acceptEpoch({
       throw const IntegrityException('epoch 1 auth is not the zero value');
     }
     _keepHeld(held, wrap);
-    return;
+    return false;
   }
   if (binding == null) {
     throw const IntegrityException(
       'the chain has no rotate entry for this epoch',
     );
   }
-  final commitment = await epochCommitment(
+  final bound = await commitmentForm(
+    binding.authHash,
     epoch: wrap.epoch,
     key: wrap.key,
+    naming: wrap.naming,
     auth: wrap.auth,
   );
-  if (!constantTimeEquals(commitment, binding.authHash)) {
+  if (bound == null) {
     throw const IntegrityException(
       'epoch auth is not the one the chain committed to',
     );
   }
+  if (!bound && requireBound) {
+    throw const IntegrityException(
+      'a rotation after one that binds the naming key does not bind it',
+    );
+  }
   if (held.containsKey(wrap.epoch)) {
     _keepHeld(held, wrap);
-    return;
+    return bound;
   }
   final previous = held[wrap.epoch - 1];
   if (previous == null) {
@@ -200,7 +237,7 @@ Future<void> acceptEpoch({
       throw const IntegrityException('epoch chain has a gap');
     }
     held[wrap.epoch] = wrap.key;
-    return;
+    return bound;
   }
   final expected = await epochAuth(
     app: app,
@@ -214,6 +251,7 @@ Future<void> acceptEpoch({
     throw const IntegrityException('epoch auth does not verify');
   }
   held[wrap.epoch] = wrap.key;
+  return bound;
 }
 
 /// Stores [wrap]'s key, or checks it against the key [held] already has for
