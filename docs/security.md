@@ -72,7 +72,8 @@ Write checks the server runs:
   relayer does not need to be the writer.
 - Feed files of another device may be deleted only by an active member. A device may delete its own feed.
   Any member may delete a file under `wraps/`, `offers/`, `recover/`, `clock/` or `blobs/`, another
-  member's included. The kit deletes only `clock/` files.
+  member's included. The kit deletes only `clock/` files. A member that saw a recovery start writes
+  a deleted start back while the recovery is open, so a delete does not hide the recovery.
 - A recovery start or complete must be signed by the kit. The server applies it only after the
   signature checks.
 - A chain entry in a stored segment changes the server's rows only when its actor is a device that

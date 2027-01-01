@@ -63,7 +63,11 @@ void main() {
       final g = await folderGroup(2, folder: folder, ownerArchive: archive);
       await g.syncAll();
       for (var i = 0; i < 3; i++) {
-        folder.files['recover/junk$i.start'] = Uint8List.fromList([1, 2, 3]);
+        folder.files['recover/${'a' * 85}$i.start'] = Uint8List.fromList([
+          1,
+          2,
+          3,
+        ]);
       }
       final owner = folderDevice(
         'owner',
@@ -83,6 +87,32 @@ void main() {
       );
     });
 
+    test('names that are not entry names do not count toward the cap, and a '
+        'file that does not hash to its name is skipped', () async {
+      final folder = MemoryFolderStore();
+      final archive = MemoryFeedArchive();
+      final g = await folderGroup(2, folder: folder, ownerArchive: archive);
+      await g.syncAll();
+      for (var i = 0; i < 3; i++) {
+        folder.files['recover/junk$i.start'] = Uint8List.fromList([1, 2, 3]);
+      }
+      folder.files['recover/${'c' * 86}.start'] = Uint8List.fromList([4]);
+      final owner = folderDevice(
+        'owner',
+        1,
+        secrets: g.secrets[0],
+        folder: folder,
+        archive: archive,
+        limits: const FolderLimits(filesPerSync: 2),
+      );
+      await owner.open();
+
+      final report = await owner.sync(g.ownerAdapter);
+
+      // Only the feeds are over so small a cap; the recovery files are not.
+      expect(report.refusals.where((r) => r.deviceId == null), isEmpty);
+    });
+
     test('recovery files over the sync byte cap are refused, not read as no '
         'recovery open', () async {
       final folder = MemoryFolderStore();
@@ -90,7 +120,7 @@ void main() {
       final g = await folderGroup(2, folder: folder, ownerArchive: archive);
       await g.syncAll();
       const cap = 1024 * 1024;
-      folder.files['recover/big.start'] = Uint8List(cap + 1);
+      folder.files['recover/${'b' * 86}.start'] = Uint8List(cap + 1);
       final owner = folderDevice(
         'owner',
         1,
@@ -141,7 +171,11 @@ void main() {
         final archive = MemoryFeedArchive();
         final g = await folderGroup(2, folder: folder, ownerArchive: archive);
         await g.syncAll();
-        folder.files['recover/x.start'] = Uint8List.fromList([1, 2, 3]);
+        folder.files['recover/${'x' * 86}.start'] = Uint8List.fromList([
+          1,
+          2,
+          3,
+        ]);
         final owner = folderDevice(
           'owner',
           1,

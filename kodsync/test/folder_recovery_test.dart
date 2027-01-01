@@ -478,6 +478,33 @@ void main() {
       expect(_attests(g), hasLength(1));
     });
 
+    test(
+      'a member that saw a start keeps it, and writes back a deleted one',
+      () async {
+        final clock = TestClock();
+        final g = await folderGroup(
+          2,
+          folder: ClockFolderStore(clock),
+          clock: clock.call,
+        );
+        final r = folderDevice('recovering', 9, clock: clock.call);
+        await r.open();
+        await r.recover(
+          poolId: g.poolId,
+          words: g.wordsText,
+          route: PoolRoute.folder(_folderOf(g)),
+        );
+        await g.devices[1].sync(g.adapters[1]);
+        final start = g.folder.files.keys.singleWhere(
+          (k) => k.endsWith('.start'),
+        );
+        final bytes = g.folder.files.remove(start)!;
+
+        await _memberCountersigns(g, clock, sawStart: true);
+        expect(g.folder.files[start], bytes);
+      },
+    );
+
     test('a member keeps the first sight of the open start alone', () async {
       final clock = TestClock();
       final g = await folderGroup(

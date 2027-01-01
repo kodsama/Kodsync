@@ -431,6 +431,12 @@ offers/<offerId>.welcome        the member's sealed welcome, written once the di
 clock/<probe>.probe             a probe file the recovery clock writes and removes at each read
 ```
 
+A device reads as recovery entries only the `recover/` files named `<hash>.start` or `<hash>.complete`
+whose bytes hash to `<hash>` (SHA-512, base64url); other names do not count toward the sync's caps. A
+member keeps the start of a recovery it saw open, and writes it back while its chain still holds that
+recovery open, so a member who deletes the file cannot hide the recovery from the devices that saw it.
+A start written back gets a new file time, which only lengthens the provider clock's wait.
+
 - **Write once.** A segment name is never reused by its writer. Some providers ignore write-once,
   so `WebDavStore` checks with a HEAD before its conditional PUT, because rclone's WebDAV server
   ignores `If-None-Match`. The check and the PUT are not atomic; a device never writes a name twice,

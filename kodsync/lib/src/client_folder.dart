@@ -606,7 +606,7 @@ extension _FolderPools on Kodsync {
     required bool asPeer,
   }) async {
     final store = folder.store;
-    final loose = await _looseChain(folder);
+    final loose = await _looseChain(folder, poolId: poolId);
     return readFeeds(
       app: config.appId,
       poolId: poolId,
@@ -2963,27 +2963,39 @@ extension _FolderPools on Kodsync {
   /// reported as a refusal and yields no entries: an entry left out would read
   /// as a recovery that is not open, and the countersign would then be skipped
   /// without a word.
+  ///
+  /// Only a file named for its own SHA-512 is an entry, so names of any other
+  /// form do not count toward the caps, and a file that does not hash to its
+  /// name is skipped. The start of a recovery this device saw open in pool
+  /// [poolId], and that its stored chain still holds open, is read from the
+  /// secret store as well, and written back when the folder lost it: a member
+  /// who deletes it cannot hide the recovery from the devices that saw it, nor
+  /// from those they sync with.
   Future<({List<Uint8List> entries, List<FolderRefusal> refusals})> _looseChain(
-    FolderMode folder,
-  ) async {
+    FolderMode folder, {
+    required String poolId,
+  }) async {
     final store = folder.store;
     final limits = folder.limits;
-    final List<String> names;
+    final List<String> listed;
     try {
-      names = await store.list('recover');
+      listed = await store.list('recover');
     } on FolderLimitException {
       return _refusedLoose(FolderRefusalKind.overLimit);
     } on KodsyncException {
       return _refusedLoose(FolderRefusalKind.malformed);
     }
+    final names = [
+      for (final name in listed)
+        if (_recoverEntryName.hasMatch(name)) name,
+    ];
     if (names.length > limits.filesPerSync) {
       return _refusedLoose(FolderRefusalKind.overLimit);
     }
     final out = <Uint8List>[];
+    final found = <String>{};
     var bytes = 0;
     for (final name in names) {
-      if (!isSafeEntryName(name)) continue;
-      if (!name.endsWith('.start') && !name.endsWith('.complete')) continue;
       final Uint8List? raw;
       try {
         raw = await store.read('recover/$name');
@@ -2995,9 +3007,54 @@ extension _FolderPools on Kodsync {
       if (bytes > limits.bytesPerSync) {
         return _refusedLoose(FolderRefusalKind.overLimit);
       }
+      final hash = b64u(await sha512(raw));
+      if (name.substring(0, name.indexOf('.')) != hash) continue;
+      found.add(hash);
       out.add(raw);
     }
+    final held = await _heldRecoverStart(poolId);
+    final open = _pool?.keys.poolId == poolId
+        ? _pool!.chain.pending?.startHash
+        : null;
+    if (held != null && open != null) {
+      final hash = await sha512(held);
+      if (constantTimeEquals(hash, open) && !found.contains(b64u(hash))) {
+        out.add(held);
+        try {
+          await store.writeOnce(recoverStartPath(hash), held);
+        } on KodsyncException {
+          // A device that may not write the folder still reads the start.
+        }
+      }
+    }
     return (entries: out, refusals: const <FolderRefusal>[]);
+  }
+
+  static final RegExp _recoverEntryName = RegExp(
+    r'^[A-Za-z0-9_-]{86}\.(start|complete)$',
+  );
+
+  String get _recoverStartKey => 'kodsync.${config.appId}.recover-start';
+
+  /// The start of the recovery this device last saw open in pool [poolId].
+  Future<Uint8List?> _heldRecoverStart(String poolId) async {
+    final raw = await _secrets.read(_recoverStartKey);
+    if (raw == null) return null;
+    final j = jsonDecode(utf8.decode(raw)) as Map<String, Object?>;
+    return j['pool'] == poolId ? unb64u(j['entry']! as String) : null;
+  }
+
+  /// Keeps the start with hash [start] as the folder holds it, so a later
+  /// read still finds it after a member deletes the file.
+  Future<void> _keepRecoverStart(String poolId, Uint8List start) async {
+    final held = await _heldRecoverStart(poolId);
+    if (held != null && constantTimeEquals(await sha512(held), start)) return;
+    final raw = await _requireFolder.store.read(recoverStartPath(start));
+    if (raw == null || !constantTimeEquals(await sha512(raw), start)) return;
+    await _secrets.write(
+      _recoverStartKey,
+      _json({'pool': poolId, 'entry': b64u(raw)}),
+    );
   }
 
   static ({List<Uint8List> entries, List<FolderRefusal> refusals})
@@ -3018,6 +3075,7 @@ extension _FolderPools on Kodsync {
       return;
     }
     final key = b64u(start);
+    await _keepRecoverStart(p.keys.poolId, start);
     final seen = await _readRecoverSeen();
     final firstSeen = seen[key] ?? _nowMs;
     // Only the pending start is kept: one recovery is open at a time, so the
@@ -3886,7 +3944,10 @@ extension _FolderPools on Kodsync {
         await add(raw);
       }
     }
-    for (final raw in (await _looseChain(folder)).entries) {
+    for (final raw in (await _looseChain(
+      folder,
+      poolId: _requirePool.keys.poolId,
+    )).entries) {
       await add(raw);
     }
     for (final device in {...v.chain.members.keys, ...v.seen.keys}) {

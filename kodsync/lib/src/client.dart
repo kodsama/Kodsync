@@ -920,6 +920,7 @@ class Kodsync {
     _folderPublishKey,
     _admissionKey,
     _recoverSeenKey,
+    _recoverStartKey,
     _inviteSeenKey,
   ];
 
