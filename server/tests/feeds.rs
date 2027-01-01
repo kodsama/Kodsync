@@ -2155,6 +2155,59 @@ async fn a_member_cannot_add_devices_past_the_cap() {
         .expect_error(401, "signature_invalid");
 }
 
+/// A full pool starts no recovery, so kit after kit cannot grow it past its
+/// cap; and an open recovery holds the slot of the device it would admit.
+#[tokio::test]
+async fn a_recovery_counts_against_the_device_cap() {
+    let h = Harness::with_config(|c| c.max_devices_per_pool = 3).await;
+    let pool = h.create_pool("notes").await;
+    let bob = Dev::new();
+    add_member(&h, &pool, 1, &bob).await;
+    let lost = Dev::new();
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        2,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    // The file is kept as any file is; the start applies nothing.
+    h.write_recovery(&pool, "lost.start", start)
+        .await
+        .expect(201);
+    assert_eq!(
+        h.sql_i64(
+            "SELECT COUNT(*) FROM recovering WHERE pool_id = $1",
+            &pool.id
+        )
+        .await,
+        0,
+        "owner, kit and bob fill the pool"
+    );
+
+    // Owner, kit and the open recovery fill a pool of three.
+    let h = Harness::with_config(|c| c.max_devices_per_pool = 3).await;
+    let pool = h.create_pool("notes").await;
+    let start = kit_entry(
+        &pool,
+        &pool.recovery,
+        1,
+        Kind::RecoverStart,
+        &device_payload(&lost),
+    );
+    h.write_recovery(&pool, "lost.start", start)
+        .await
+        .expect(201);
+    let carol = Dev::new();
+    let carol_add = chain(&pool, &pool.owner, 2, Kind::Add, &device_payload(&carol));
+    h.write_segment(&pool, &pool.token, &pool.owner, 0, &[carol_add])
+        .await
+        .expect(201);
+    h.sign_in(&pool.id, &carol)
+        .await
+        .expect_error(401, "signature_invalid");
+}
+
 /// A removed device that holds no bytes no longer counts, so the owner can admit
 /// another device in its place once the pool is at its cap.
 #[tokio::test]

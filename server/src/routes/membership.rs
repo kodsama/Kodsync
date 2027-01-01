@@ -466,8 +466,7 @@ pub(crate) async fn apply_entry(
             box_pub,
         } => {
             // Past the cap the add is not admitted: the device gets no key, so
-            // it cannot sign in or write. Recovery is not capped, since each kit
-            // admits one device.
+            // it cannot sign in or write. An open recovery holds a slot too.
             // A recovery open for the device refuses its add, as the devices do.
             // Its keys are refused too: an add under another id would take
             // them, and the complete could then admit nothing.
@@ -488,9 +487,12 @@ pub(crate) async fn apply_entry(
             // Refused while the kit is spent or another recovery is open: the
             // pool holds one recovery at a time, and a spent kit starts none.
             // A device the pool knows, or whose keys it has held, starts none either.
+            // A full pool starts none: the recovered device takes a slot, so
+            // kit after kit could otherwise grow the pool past its cap.
             let starts = anchored
                 && kit_spent == 0
                 && open_recovery(conn, &pool.id).await?.is_none()
+                && live_devices(conn, &pool.id).await? < max_devices
                 && admissible(conn, &pool.id, &device_id, &sign_pub, &box_pub).await?;
             if starts {
                 sqlx::query(
@@ -780,16 +782,18 @@ fn rekey_proven(
 }
 
 /// The devices that count against the cap: those the pool holds or has
-/// invited, its kit's row included, and each removed device that still holds
-/// bytes on the server. A removed device's files stay until a member deletes
-/// them, so without the last term adds and removals in turn would mint a fresh
-/// device budget each time. Once its files are gone, a removed id frees its slot.
+/// invited, its kit's row included, the device an open recovery would admit,
+/// and each removed device that still holds bytes on the server. A removed
+/// device's files stay until a member deletes them, so without that term adds
+/// and removals in turn would mint a fresh device budget each time. Once its
+/// files are gone, a removed id frees its slot.
 async fn live_devices(conn: &mut AnyConnection, pool_id: &str) -> Result<i64, ApiError> {
     Ok(sqlx::query_scalar(
-        "SELECT COUNT(*) FROM devices d WHERE d.pool_id = $1 AND (
+        "SELECT (SELECT COUNT(*) FROM devices d WHERE d.pool_id = $1 AND (
              d.status <> 'removed' OR EXISTS (
                  SELECT 1 FROM device_bytes b
-                 WHERE b.pool_id = d.pool_id AND b.device_id = d.id AND b.bytes > 0))",
+                 WHERE b.pool_id = d.pool_id AND b.device_id = d.id AND b.bytes > 0)))
+           + (SELECT COUNT(*) FROM recovering r WHERE r.pool_id = $1)",
     )
     .bind(pool_id)
     .fetch_one(conn)

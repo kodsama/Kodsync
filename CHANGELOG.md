@@ -109,6 +109,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   and rate limits, which a `return` skipped. A body over a size limit gets the app's JSON error
   (`body_too_large`, `file_too_large`) instead of nginx's HTML page.
 - Server: `KODSYNC_ADMIN_ADDR` refuses `[::ffff:0.0.0.0]` as the wildcard it is.
+- Server: a recovery counts against `KODSYNC_MAX_DEVICES_PER_POOL`. An open recovery holds a slot,
+  and a full pool starts none, so kit after kit cannot grow a pool past its cap.
 - Server: closing an offer checks its owner again under the write lock, so a close that waited
   on the lock cannot remove the hello another device wrote meanwhile.
 - Server: a write's store time is read under the pool's write lock. A write that waited on the

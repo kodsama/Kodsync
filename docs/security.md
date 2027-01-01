@@ -707,7 +707,8 @@ it takes `https://` and the request's Host. Never an `http` origin, and no signa
   while others fill the pool; the other entries of that write, copies of the same removal, and a device
   removing itself pay like any write. The budget is per device id, and a pool holds at most `KODSYNC_MAX_DEVICES_PER_POOL` devices (32
   by default), a removed device counting while it still holds bytes, so a member cannot mint a fresh budget
-  by adding and removing devices: the chain's adds past the cap are not admitted. Writes that apply no chain entry stop
+  by adding and removing devices, or by recovering one after another: the chain's adds and recovery starts past the cap are not
+  admitted, and an open recovery holds a slot. Writes that apply no chain entry stop
   at three quarters of the limit (`507 quota_exceeded`), so the rest stays free for chain entries. Only entries that apply count: an entry that verifies
   but changes nothing earns no more room than no entry, and a recovery file counts only when it
   applies as a start or complete. A member relaying another device's segment does not move its cost.
