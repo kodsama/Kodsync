@@ -577,7 +577,7 @@ dependencies:
     git:
       url: https://github.com/kodsama/Kodsync.git
       path: kodsync
-      ref: v1.5.0
+      ref: v1.6.0
 ```
 
 `pubspec.lock` pins the commit, so every machine builds the same code. Upgrade by moving `ref` to a newer tag after reading `CHANGELOG.md`; a protocol or API break is listed there.
