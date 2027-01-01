@@ -46,7 +46,22 @@ void checkRecordName(String collection, String localId) {
   if (n < 1 || n > 128) {
     throw ArgumentError.value(localId, 'id', 'must be 1 to 128 bytes');
   }
+  // Another member writes the ids this device opens, and the app shows or
+  // logs them: a control or bidi character could break a line or reorder
+  // what a person reads.
+  if (_idRefused.hasMatch(localId)) {
+    throw ArgumentError.value(
+      localId,
+      'id',
+      'must hold no control or bidi characters',
+    );
+  }
 }
+
+final RegExp _idRefused = RegExp(
+  r'[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029'
+  r'\u202a-\u202e\u2066-\u2069]',
+);
 
 /// Plain length after padding: the bucket [bucketLength] gives, capped at
 /// [kPlainMaxBytes], so padding never turns a record that fits into one the

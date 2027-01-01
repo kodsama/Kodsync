@@ -647,7 +647,9 @@ do not compare it with their own chain; it records what the writer saw, and it i
 
 - `collection`: 1 to 64 of `a-z`, `0-9`, `.`, `_`, `-`. Names starting with `_ks.` belong to the
   library.
-- `localId`: 1 to 128 bytes of UTF-8, the app's own id.
+- `localId`: 1 to 128 bytes of UTF-8, the app's own id, with no control character (C0, DEL, C1,
+  U+2028, U+2029) and no bidi control (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069).
+  A record whose id breaks this rule is refused when it is written and when it is opened.
 - `modifiedMs`: when the app made the change. The default conflict rule compares it, then
   `writerDeviceId`.
 - `schema`: the app's own payload version, passed through untouched, so an app can migrate its own

@@ -15,6 +15,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   `createPool` with more throws `ArgumentError`; a device that reads more route records keeps at
   most that many, so a member cannot slow every sync with routes.
 - `changes(pollEvery:)` under 100 ms (`kChangesPollMin`) throws `ArgumentError`.
+- A record id holding a control or bidi character throws `ArgumentError` on write, and a record
+  another member wrote with one is refused when it is opened, so no such id reaches the app.
 - A folder entry whose name holds `*`, `?`, `"`, `<`, `>` or `|`, or is `CONIN$` or `CONOUT$`, is
   refused as malformed on every folder store. The server already refused these names.
 - A loopback address is refused by default by `WebDavStore`, the peer dials and listens, and the relay.

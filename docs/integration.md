@@ -141,7 +141,7 @@ The adapter is the only place that knows the app's tables.
 
 - Every synced table gets `modifiedMs` (int, set on every local write), `dirty` (bool) and, for deletes, a tombstone row or a pending-delete table. Soft delete with a `deletedAtMs` column is simplest.
 - `collection` is a stable name per table: `contacts`, `interactions`, `places`. 1 to 64 of `a-z0-9._-`. Never use a name starting with `_ks.`.
-- `id` is the row's own stable id (a UUID). 1 to 128 bytes.
+- `id` is the row's own stable id (a UUID). 1 to 128 bytes, with no control or bidi character.
 - `body` is the row serialised by the app, usually JSON bytes. The library compresses it when that helps. A sealed record is at most 256 KiB.
 - `schema` is the app's payload version. Bump it when the JSON shape changes and migrate on `applyRemote`. A device that meets a schema newer than it understands should keep the bytes and show an "update the app" notice instead of dropping the record.
 - `pendingChanges(limit:)` returns dirty rows, oldest first, at most `limit`. The library asks for 200 at a time. A row too large to seal stays dirty and comes first on every call, so the library asks for more rows to reach the valid ones behind it.

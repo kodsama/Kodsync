@@ -338,6 +338,10 @@ void main() {
     expect(() => checkRecordName('Bad Name', 'x'), throwsArgumentError);
     expect(() => checkRecordName('ok', ''), throwsArgumentError);
     expect(() => checkRecordName('ok', 'x' * 129), throwsArgumentError);
+    expect(() => checkRecordName('ok', 'a\nb'), throwsArgumentError);
+    expect(() => checkRecordName('ok', 'a\u0085b'), throwsArgumentError);
+    expect(() => checkRecordName('ok', 'txt.\u202egpj'), throwsArgumentError);
+    expect(() => checkRecordName('ok', 'caf\u00e9-\u{1f600}'), returnsNormally);
     expect(isReservedCollection('_ks.member'), isTrue);
     expect(isReservedCollection('notes'), isFalse);
   });
