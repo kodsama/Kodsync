@@ -953,12 +953,13 @@ _ChainState _genesisState(ChainBody body) {
 }
 
 /// Moves the actor of rekey [e] to its new keys in [next]. False when the new
-/// key would start before the current one: a later rekey cannot reopen seqs
-/// an earlier key already gave up.
+/// key would not start after the current one: a later rekey cannot reopen
+/// seqs an earlier key already gave up, nor leave the current key an era of
+/// no seqs.
 bool _applyRekey(_ChainState next, ChainEntry e, ChainBody body) {
   final actor = next.members[e.actor]!;
   final fromSeq = body.fromSeq!;
-  if (fromSeq < actor.signFromSeq) return false;
+  if (fromSeq <= actor.signFromSeq) return false;
   actor.formerSignEras = [
     ...actor.formerSignEras,
     KeyEra(
@@ -1771,6 +1772,18 @@ class _FeedRead {
       if (cutHash != null) {
         final atCut = entry.value[cut!.seq];
         if (atCut == null || !_same(atCut.hash, cutHash)) continue;
+      } else if (!active && cut != null && chain.removedBy[device] != device) {
+        // A cut of another device from 1.5.0 or older names no segment, so a
+        // removed device could sign its old seqs again. It counts only where
+        // this device archived the segment at the cut before the removed
+        // device could change it, and only when the folder still holds that one.
+        final held = await archive.segment(device, cut.seq);
+        final atCut = entry.value[cut.seq];
+        if (held == null ||
+            atCut == null ||
+            !_same(await sha512(held), atCut.hash)) {
+          continue;
+        }
       }
       for (final c in entry.value.values) {
         if (!active && (cut == null || c.segment.seq > cut.seq)) continue;

@@ -142,7 +142,7 @@ class RemovalCut {
   /// device that signs its old seqs again cannot pass its new records to a
   /// device that never read the first ones. Null in a device's cut of itself,
   /// which sits in the segment it would name, and in cuts written by 1.5.0 or
-  /// older.
+  /// older, which count only against the segment a reader archived before.
   final Uint8List? hash;
 
   Uint8List encode() => cat([lpStr(deviceId), u64(seq), ?hash]);

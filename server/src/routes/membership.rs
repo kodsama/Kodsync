@@ -601,10 +601,11 @@ pub(crate) async fn apply_entry(
             .await?;
             // A rekey applies only past the last one applied, so an older one a
             // member relays again cannot roll the device's keys back. Its
-            // fromSeq never moves back either, as the devices hold.
+            // fromSeq moves strictly forward, as the devices hold: an equal one
+            // would give the current key an era of no seqs.
             let moved = sqlx::query(
                 "UPDATE devices SET sign_pub = $1, box_pub = $2, rekey_seq = $3, sign_from_seq = $6
-                 WHERE pool_id = $4 AND id = $5 AND rekey_seq < $3 AND sign_from_seq <= $6",
+                 WHERE pool_id = $4 AND id = $5 AND rekey_seq < $3 AND sign_from_seq < $6",
             )
             .bind(&sign_pub)
             .bind(&box_pub)

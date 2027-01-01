@@ -1238,7 +1238,7 @@ void main() {
           newSigner: fresh,
           signPub: fresh.publicKey,
           boxPub: freshBox.publicKey,
-          fromSeq: 0,
+          fromSeq: 1,
           random: _rnd,
         );
         await p.chain.add(
@@ -1268,7 +1268,7 @@ void main() {
           newSigner: impostor,
           signPub: fresh.publicKey,
           boxPub: (_box(22)).publicKey,
-          fromSeq: 0,
+          fromSeq: 1,
           random: _rnd,
         );
         await p.chain.add(

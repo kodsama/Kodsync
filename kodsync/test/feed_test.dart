@@ -199,17 +199,23 @@ class _World {
       signer: bob,
       payload: ChainPayload.remove(deviceId: _bob),
     );
-    ownerSeg1 = await _segment(
-      device: _owner,
-      signer: owner,
-      seq: 1,
-      prev: await sha512(ownerSeg0),
-      entries: [
-        _chainEntry(removeBobRaw),
-        FeedEntry(FeedKind.cut, RemovalCut(deviceId: _bob, seq: 0).encode()),
-      ],
-    );
+    ownerSeg1 = await cutBobAt(bobSeg0);
   }
+
+  /// Owner's segment 1: Bob's removal, cut at Bob's segment 0 [bobSeg].
+  Future<Uint8List> cutBobAt(Uint8List bobSeg) async => _segment(
+    device: _owner,
+    signer: owner,
+    seq: 1,
+    prev: await sha512(ownerSeg0),
+    entries: [
+      _chainEntry(removeBobRaw),
+      FeedEntry(
+        FeedKind.cut,
+        RemovalCut(deviceId: _bob, seq: 0, hash: await sha512(bobSeg)).encode(),
+      ),
+    ],
+  );
 }
 
 /// A fake app side: `resolve` records each call and answers with [choice].
@@ -521,9 +527,56 @@ void main() {
       },
     );
 
+    group('a cut from 1.5.0, which names no segment', () {
+      Future<FeedView> readWith(
+        Uint8List bobSeg0,
+        MemoryFeedArchive archive,
+      ) async {
+        final legacyCut = await _segment(
+          device: _owner,
+          signer: w.owner,
+          seq: 1,
+          prev: await sha512(w.ownerSeg0),
+          entries: [
+            _chainEntry(w.removeBobRaw),
+            FeedEntry(
+              FeedKind.cut,
+              RemovalCut(deviceId: _bob, seq: 0).encode(),
+            ),
+          ],
+        );
+        return readFeeds(
+          signatures: SignatureCache(),
+          app: _app,
+          poolId: _pool,
+          segments: [w.ownerSeg0, bobSeg0, legacyCut],
+          archive: archive,
+        );
+      }
+
+      test('counts the removed feed this device archived before', () async {
+        final archive = MemoryFeedArchive();
+        await archive.store(_bob, 0, w.bobSeg0);
+        final view = await readWith(w.bobSeg0, archive);
+        expect(view.heads.containsKey(await _recordId('a')), isTrue);
+      });
+
+      test('counts nothing of a removed feed this device never held', () async {
+        final view = await readWith(w.bobSeg0, MemoryFeedArchive());
+        expect(view.heads.containsKey(await _recordId('a')), isFalse);
+      });
+    });
+
     test('a removed device cannot shorten its own cut', () async {
       // The remover cuts Bob at seq 1, so his seq 1 record counts. Bob then
       // writes a cut at seq 0 to drop it. Only the remover's cut counts.
+      final bobSeg1 = await _segment(
+        device: _bob,
+        signer: w.bob,
+        seq: 1,
+        prev: await sha512(w.bobSeg0),
+        entries: [await _recordEntry(w.keys, 'kept', 'seq 1 counts')],
+      );
       final ownerCut = await _segment(
         device: _owner,
         signer: w.owner,
@@ -531,15 +584,15 @@ void main() {
         prev: await sha512(w.ownerSeg0),
         entries: [
           _chainEntry(w.removeBobRaw),
-          FeedEntry(FeedKind.cut, RemovalCut(deviceId: _bob, seq: 1).encode()),
+          FeedEntry(
+            FeedKind.cut,
+            RemovalCut(
+              deviceId: _bob,
+              seq: 1,
+              hash: await sha512(bobSeg1),
+            ).encode(),
+          ),
         ],
-      );
-      final bobSeg1 = await _segment(
-        device: _bob,
-        signer: w.bob,
-        seq: 1,
-        prev: await sha512(w.bobSeg0),
-        entries: [await _recordEntry(w.keys, 'kept', 'seq 1 counts')],
       );
       final bobSeg2 = await _segment(
         device: _bob,
@@ -1589,7 +1642,7 @@ void main() {
             newSigner: next,
             signPub: next.publicKey,
             boxPub: _boxFor(next.publicKey),
-            fromSeq: 0,
+            fromSeq: 1,
             random: _rnd,
           ),
         );
@@ -3107,6 +3160,64 @@ void main() {
         return (view: view, seq: 3);
       }
 
+      test('a second rekey from the same seq is not applied', () async {
+        final chain = _Chain();
+        final genesis = await chain.add(
+          kind: ChainKind.genesis,
+          actor: _owner,
+          signer: w.owner,
+          payload: ChainPayload.genesis(
+            kitPackage: Uint8List(366),
+            kitWrapCommit: Uint8List(64),
+            deviceId: _owner,
+            signPub: w.owner.publicKey,
+            boxPub: _boxFor(w.owner.publicKey),
+            kitSignPub: _placeholderSignPub(0x40),
+            kitId: Uint8List(32),
+            kitBoxPub: Uint8List(kKemPubBytes),
+          ),
+        );
+        final addBob = await chain.add(
+          kind: ChainKind.add,
+          actor: _owner,
+          signer: w.owner,
+          payload: ChainPayload.add(
+            deviceId: _bob,
+            signPub: w.bob.publicKey,
+            boxPub: _boxFor(w.bob.publicKey),
+          ),
+        );
+        Future<Uint8List> rekeyTo(SignKey next, SignKey signer) async =>
+            chain.add(
+              kind: ChainKind.rekey,
+              actor: _bob,
+              signer: signer,
+              payload: await ChainPayload.rekey(
+                app: _app,
+                poolId: _pool,
+                seq: chain.seq,
+                prev: chain.head,
+                actor: _bob,
+                newSigner: next,
+                signPub: next.publicKey,
+                boxPub: _boxFor(next.publicKey),
+                fromSeq: 1,
+                random: _rnd,
+              ),
+            );
+        final first = _key(0x53);
+        final second = _key(0x54);
+        final one = await rekeyTo(first, w.bob);
+        final two = await rekeyTo(second, first);
+        final view = await evaluateChain(
+          app: _app,
+          poolId: _pool,
+          raw: [genesis, addBob, one, two],
+        );
+        // The first key would sign no seq at all.
+        expect(view.members[_bob]!.signPub, first.publicKey);
+      });
+
       test(
         'a new device cannot reuse a signing key a rekeyed device gave up',
         () async {
@@ -3159,13 +3270,6 @@ void main() {
         parents: const [],
         random: _rnd,
       );
-      final ownerSeg = await _segment(
-        device: _owner,
-        signer: w.owner,
-        seq: 2,
-        prev: await sha512(w.ownerSeg1),
-        entries: [FeedEntry(FeedKind.record, ownerV.encode())],
-      );
       final bobSeg = await _segment(
         device: _bob,
         signer: w.bob,
@@ -3173,14 +3277,22 @@ void main() {
         prev: _zeros(64),
         entries: [FeedEntry(FeedKind.record, bobV.encode())],
       );
-      final base = [w.ownerSeg0, w.ownerSeg1, ownerSeg, bobSeg];
+      final ownerSeg1 = await w.cutBobAt(bobSeg);
+      final ownerSeg = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 2,
+        prev: await sha512(ownerSeg1),
+        entries: [FeedEntry(FeedKind.record, ownerV.encode())],
+      );
+      final base = [w.ownerSeg0, ownerSeg1, ownerSeg, bobSeg];
       final adapter = _Adapter((local, remote) => const KeepLocal());
       final recordId = await _recordId('a');
       final view = await readFeeds(
         signatures: SignatureCache(),
         app: _app,
         poolId: _pool,
-        segments: [w.ownerSeg0, ownerSeg, w.ownerSeg1, bobSeg].reversed,
+        segments: [w.ownerSeg0, ownerSeg, ownerSeg1, bobSeg].reversed,
         archive: MemoryFeedArchive(),
       );
       expect(view.heads[recordId], hasLength(2));
@@ -3231,19 +3343,20 @@ void main() {
         parents: const [],
         random: _rnd,
       );
-      final ownerSeg = await _segment(
-        device: _owner,
-        signer: w.owner,
-        seq: 2,
-        prev: await sha512(w.ownerSeg1),
-        entries: [FeedEntry(FeedKind.record, ownerV.encode())],
-      );
       final bobSeg = await _segment(
         device: _bob,
         signer: w.bob,
         seq: 0,
         prev: _zeros(64),
         entries: [FeedEntry(FeedKind.record, bobV.encode())],
+      );
+      final ownerSeg1 = await w.cutBobAt(bobSeg);
+      final ownerSeg = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 2,
+        prev: await sha512(ownerSeg1),
+        entries: [FeedEntry(FeedKind.record, ownerV.encode())],
       );
       final heads = [await ownerV.id(), await bobV.id()];
       final resolved = await sealRecordVersion(
@@ -3270,7 +3383,7 @@ void main() {
         signatures: SignatureCache(),
         app: _app,
         poolId: _pool,
-        segments: [w.ownerSeg0, w.ownerSeg1, ownerSeg, bobSeg, resolveSeg],
+        segments: [w.ownerSeg0, ownerSeg1, ownerSeg, bobSeg, resolveSeg],
         archive: MemoryFeedArchive(),
       );
       final merged = await mergeFeedRecords(
@@ -3375,18 +3488,6 @@ void main() {
       PoolKeys? bobKeys,
       int ownerAt = 5,
     }) async {
-      final ownerSeg = await _segment(
-        device: _owner,
-        signer: w.owner,
-        seq: 2,
-        prev: await sha512(w.ownerSeg1),
-        entries: [
-          FeedEntry(
-            FeedKind.record,
-            await sealed(ownerKeys ?? w.keys, _owner, 'owner text', ownerAt),
-          ),
-        ],
-      );
       final bobSeg = await _segment(
         device: _bob,
         signer: w.bob,
@@ -3399,11 +3500,24 @@ void main() {
           ),
         ],
       );
+      final ownerSeg1 = await w.cutBobAt(bobSeg);
+      final ownerSeg = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 2,
+        prev: await sha512(ownerSeg1),
+        entries: [
+          FeedEntry(
+            FeedKind.record,
+            await sealed(ownerKeys ?? w.keys, _owner, 'owner text', ownerAt),
+          ),
+        ],
+      );
       return readFeeds(
         signatures: SignatureCache(),
         app: _app,
         poolId: _pool,
-        segments: [w.ownerSeg0, w.ownerSeg1, ownerSeg, bobSeg],
+        segments: [w.ownerSeg0, ownerSeg1, ownerSeg, bobSeg],
         archive: MemoryFeedArchive(),
       );
     }
@@ -3468,13 +3582,6 @@ void main() {
           random: _rnd,
         )).encode(),
       );
-      final ownerSeg = await _segment(
-        device: _owner,
-        signer: w.owner,
-        seq: 2,
-        prev: await sha512(w.ownerSeg1),
-        entries: [await head(w.keys, _owner, owner)],
-      );
       final bobSeg = await _segment(
         device: _bob,
         signer: w.bob,
@@ -3482,11 +3589,19 @@ void main() {
         prev: _zeros(64),
         entries: [await head(w.keys, _bob, bob)],
       );
+      final ownerSeg1 = await w.cutBobAt(bobSeg);
+      final ownerSeg = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 2,
+        prev: await sha512(ownerSeg1),
+        entries: [await head(w.keys, _owner, owner)],
+      );
       final view = await readFeeds(
         signatures: SignatureCache(),
         app: _app,
         poolId: _pool,
-        segments: [w.ownerSeg0, w.ownerSeg1, ownerSeg, bobSeg],
+        segments: [w.ownerSeg0, ownerSeg1, ownerSeg, bobSeg],
         archive: MemoryFeedArchive(),
       );
       return (await mergeFeedRecords(
@@ -3593,29 +3708,6 @@ void main() {
         naming: w.keys.naming,
         epochs: {2: Uint8List.fromList(List.filled(64, 9))},
       );
-      final ownerSeg = await _segment(
-        device: _owner,
-        signer: w.owner,
-        seq: 2,
-        prev: await sha512(w.ownerSeg1),
-        entries: [
-          FeedEntry(
-            FeedKind.record,
-            (await sealRecordVersion(
-              keys: w.keys,
-              writerHead: ChainHead(0, ChainHead.zeroHash),
-              collection: kRouteCollection,
-              localId: 'r',
-              body: Uint8List.fromList(utf8Bytes('old')),
-              modifiedMs: 5,
-              schema: 1,
-              writerDeviceId: _owner,
-              parents: const [],
-              random: _rnd,
-            )).encode(),
-          ),
-        ],
-      );
       final bobSeg = await _segment(
         device: _bob,
         signer: w.bob,
@@ -3639,6 +3731,30 @@ void main() {
           ),
         ],
       );
+      final ownerSeg1 = await w.cutBobAt(bobSeg);
+      final ownerSeg = await _segment(
+        device: _owner,
+        signer: w.owner,
+        seq: 2,
+        prev: await sha512(ownerSeg1),
+        entries: [
+          FeedEntry(
+            FeedKind.record,
+            (await sealRecordVersion(
+              keys: w.keys,
+              writerHead: ChainHead(0, ChainHead.zeroHash),
+              collection: kRouteCollection,
+              localId: 'r',
+              body: Uint8List.fromList(utf8Bytes('old')),
+              modifiedMs: 5,
+              schema: 1,
+              writerDeviceId: _owner,
+              parents: const [],
+              random: _rnd,
+            )).encode(),
+          ),
+        ],
+      );
       // The device holds epoch 2 alone, and both route heads are sealed under
       // epoch 1, which the chain has reached.
       final merged = await mergeFeedRecords(
@@ -3647,7 +3763,7 @@ void main() {
           signatures: SignatureCache(),
           app: _app,
           poolId: _pool,
-          segments: [w.ownerSeg0, w.ownerSeg1, ownerSeg, bobSeg],
+          segments: [w.ownerSeg0, ownerSeg1, ownerSeg, bobSeg],
           archive: MemoryFeedArchive(),
         ),
         adapter: _Adapter((l, r) => const KeepLocal()),

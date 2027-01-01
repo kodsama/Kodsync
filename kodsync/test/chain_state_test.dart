@@ -571,7 +571,7 @@ void main() {
           newSigner: newSign,
           signPub: newSign.publicKey,
           boxPub: newBox.publicKey,
-          fromSeq: 0,
+          fromSeq: 1,
           random: _rand,
         );
         final rekey = await chain.build(
@@ -617,7 +617,7 @@ void main() {
         newSigner: carol.sign,
         signPub: newSign.publicKey,
         boxPub: newBox.publicKey,
-        fromSeq: 0,
+        fromSeq: 1,
         random: _rand,
       );
       final rekey = await chain.build(
@@ -1460,7 +1460,7 @@ void main() {
           newSigner: newSign,
           signPub: newSign.publicKey,
           boxPub: newBox.publicKey,
-          fromSeq: 0,
+          fromSeq: 1,
           random: _rand,
         );
         final rekey = await chain.build(

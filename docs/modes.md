@@ -66,8 +66,10 @@ What feeds give:
   When the folder's segment at the cut is missing or hashes otherwise, none of the removed device's
   records count. Segments link by hash, so the cut fixes every segment up to it, and a removed device
   that signs its old seqs again cannot pass new records to a device that never read the first copies.
-  A reader at 1.5.0 or older refuses a cut with a hash as malformed. Cuts written at 1.5.0 or older
-  carry none and still count by seq alone.
+  A reader at 1.5.0 or older refuses a cut with a hash as malformed. A cut of another device written
+  at 1.5.0 or older carries none. It counts only where the reader archived the removed device's
+  segment at the cut before, and the folder's segment there is that one; a reader that never held it
+  counts none of the removed device's records.
 - Chain entries a removed device signed before its removal still count, since they are signed by
   their actor and the rules already reject any entry it signs after its removal.
 - A cut entry counts only when it is in a segment signed by an active member (removing another device)
@@ -175,7 +177,7 @@ Rules applied to each type in a feed pool:
 | kit | actor is an active member, whether or not a veto stands; neither of its keys belongs to a device the chain admitted or to an earlier kit, except that the live kit, not yet spent, may be stated again |
 | rotate | a rotation is due (a remove or rekey left another active member); actor is any active member; epoch is the next one; the wraps sit at the path its commitment `SHA-512(u32(epoch) \|\| key \|\| auth)` names, and `auth` binds the head the entry follows |
 | delete | actor is an active member; the pool is gone after it |
-| rekey | actor is the device; the new key signs its own position and `fromSeq`; `fromSeq` never moves back; neither new key belongs to another device the chain admitted, to a kit the chain named, or to the open recovery |
+| rekey | actor is the device; the new key signs its own position and `fromSeq`; `fromSeq` is past the current key's; neither new key belongs to another device the chain admitted, to a kit the chain named, or to the open recovery |
 | recover-start | actor is the kit, signed by its key; no other recovery is open; the chain does not know the device id (no member, removed device or earlier recovery used it), nor either of its keys |
 | recover-cancel | actor is an active member; names the open recovery |
 | recover-complete | actor is the kit; names the open recovery; carries an active member's countersign of that recovery's start, or the recovery clock has passed the wait with no contest (see Recovery); then adds the device as an active member, admitted at this seq |
@@ -187,7 +189,7 @@ Keys and eras. A rekey names `fromSeq`, the first feed seq the new key signs. Th
 of signing keys is therefore a list of eras, each a key and the seqs it covers: the superseded key
 covers seqs below `fromSeq`, the new key covers seqs from it. A segment counts only under the key
 whose era covers its seq. A stolen superseded key that writes at or after the rekey point is
-refused, and so is a later rekey that moves `fromSeq` back. Segments carry no key field: the
+refused, and so is a later rekey whose `fromSeq` is not past the current key's. Segments carry no key field: the
 signature selects the era, so the format of a segment is unchanged.
 
 A rekey is backed by the segment that carries it: a segment of the device at seq `s` backs a rekey whose

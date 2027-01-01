@@ -511,7 +511,7 @@ void main() {
               newSigner: newSign,
               signPub: newSign.publicKey,
               boxPub: erin.boxPub,
-              fromSeq: 0,
+              fromSeq: 1,
               random: _rand,
             ),
             bob.sign,
@@ -705,7 +705,7 @@ void main() {
           newSigner: newSign,
           signPub: newSign.publicKey,
           boxPub: bob.boxPub,
-          fromSeq: 0,
+          fromSeq: 1,
           random: _rand,
         );
         await log.add(ChainKind.rekey, bob.id, payload, bob.sign);
@@ -748,7 +748,7 @@ void main() {
         newSigner: newSign,
         signPub: newSign.publicKey,
         boxPub: bob.boxPub,
-        fromSeq: 0,
+        fromSeq: 1,
         random: _rand,
       );
       await log.add(ChainKind.rekey, bob.id, payload, bob.sign);
@@ -793,7 +793,7 @@ void main() {
         newSigner: otherSign,
         signPub: newSign.publicKey,
         boxPub: bob.boxPub,
-        fromSeq: 0,
+        fromSeq: 1,
         random: _rand,
       );
       await _expectRefused(
@@ -816,7 +816,7 @@ void main() {
         signPub: newSign.publicKey,
         // Carol was removed in setUp, and she still holds this box key.
         boxPub: carol.boxPub,
-        fromSeq: 0,
+        fromSeq: 1,
         random: _rand,
       );
       await _expectRefused(

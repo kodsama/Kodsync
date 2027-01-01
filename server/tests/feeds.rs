@@ -467,11 +467,11 @@ async fn a_rekey_moves_the_device_to_its_new_keys() {
         &bob.id,
         &fresh.key.public(),
         &fresh.box_pub,
-        0,
+        1,
     )
     .unwrap();
     let signed = kodsync::cms::sign_p1(&fresh.key, &message);
-    let payload = rekey_payload(&fresh.key.public(), &fresh.box_pub, 0, &signed);
+    let payload = rekey_payload(&fresh.key.public(), &fresh.box_pub, 1, &signed);
     h.write_segment(
         &pool,
         &bob_token,
@@ -530,11 +530,11 @@ async fn a_rekey_the_new_key_did_not_sign_changes_nothing() {
         &bob.id,
         &fresh.key.public(),
         &fresh.box_pub,
-        0,
+        1,
     )
     .unwrap();
     let signed_by_old = kodsync::cms::sign_p1(&bob.key, &message);
-    let payload = rekey_payload(&fresh.key.public(), &fresh.box_pub, 0, &signed_by_old);
+    let payload = rekey_payload(&fresh.key.public(), &fresh.box_pub, 1, &signed_by_old);
     h.write_segment(
         &pool,
         &h.token(&pool.id, &bob).await,
@@ -592,11 +592,11 @@ async fn a_rekey_cannot_take_the_keys_of_a_removed_device() {
         &carol.id,
         &bob.key.public(),
         &bob.box_pub,
-        0,
+        1,
     )
     .unwrap();
     let signed = kodsync::cms::sign_p1(&bob.key, &message);
-    let payload = rekey_payload(&bob.key.public(), &bob.box_pub, 0, &signed);
+    let payload = rekey_payload(&bob.key.public(), &bob.box_pub, 1, &signed);
     h.write_segment(
         &pool,
         &carol_token,
@@ -946,7 +946,7 @@ async fn a_rekey_cannot_take_the_keys_of_an_open_recovery() {
         &token,
         &bob,
         0,
-        &[(SEG_CHAIN, rekey_entry(&pool, 3, &bob, &onto))],
+        &[(SEG_CHAIN, rekey_entry_from(&pool, 3, &bob, &onto, 1))],
     )
     .await
     .expect(201);
@@ -2484,10 +2484,6 @@ async fn copies_of_one_removal_in_a_segment_pay_the_budget() {
 }
 
 /// A device's rekey to `to` at chain seq `seq`, signed by its key `from`.
-fn rekey_entry(pool: &Pool, seq: u64, from: &Dev, to: &Dev) -> Vec<u8> {
-    rekey_entry_from(pool, seq, from, to, 0)
-}
-
 /// A rekey of `from` onto `to`'s keys whose new key signs from `from_seq` on.
 fn rekey_entry_from(pool: &Pool, seq: u64, from: &Dev, to: &Dev, from_seq: u64) -> Vec<u8> {
     let message = kodsync::chain::rekey_message(
@@ -2592,6 +2588,20 @@ async fn a_rekey_cannot_move_its_from_seq_back() {
     h.sign_in(&pool.id, &k3)
         .await
         .expect_error(401, "signature_invalid");
+    // Nor may it start where the current key starts: that era would be empty.
+    h.write_segment(
+        &pool,
+        &token,
+        &k2,
+        4,
+        &[(SEG_CHAIN, rekey_entry_from(&pool, 4, &k2, &k3, 3))],
+    )
+    .await
+    .expect(201);
+    h.sign_in(&pool.id, &k2).await.expect(200);
+    h.sign_in(&pool.id, &k3)
+        .await
+        .expect_error(401, "signature_invalid");
 }
 
 /// A device's older rekey, relayed again after later ones, does not roll its
@@ -2607,7 +2617,7 @@ async fn an_older_rekey_relayed_later_does_not_roll_the_keys_back() {
     let k2 = keyed(&id, &s2, &b2);
     let k3 = keyed(&id, &s3, &b3);
     let token = add_member(&h, &pool, 1, &k1).await;
-    let first = rekey_entry(&pool, 2, &k1, &k2);
+    let first = rekey_entry_from(&pool, 2, &k1, &k2, 1);
     h.write_segment(&pool, &token, &k1, 0, &[(SEG_CHAIN, first.clone())])
         .await
         .expect(201);
@@ -2617,7 +2627,7 @@ async fn an_older_rekey_relayed_later_does_not_roll_the_keys_back() {
         &token,
         &k2,
         1,
-        &[(SEG_CHAIN, rekey_entry(&pool, 3, &k2, &k3))],
+        &[(SEG_CHAIN, rekey_entry_from(&pool, 3, &k2, &k3, 2))],
     )
     .await
     .expect(201);
@@ -2627,7 +2637,7 @@ async fn an_older_rekey_relayed_later_does_not_roll_the_keys_back() {
         &token,
         &k3,
         2,
-        &[(SEG_CHAIN, rekey_entry(&pool, 4, &k3, &k1))],
+        &[(SEG_CHAIN, rekey_entry_from(&pool, 4, &k3, &k1, 3))],
     )
     .await
     .expect(201);

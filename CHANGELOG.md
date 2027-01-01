@@ -15,6 +15,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
   `createPool` with more throws `ArgumentError`; a device that reads more route records keeps at
   most that many, so a member cannot slow every sync with routes.
 - `changes(pollEvery:)` under 100 ms (`kChangesPollMin`) throws `ArgumentError`.
+- A removal cut of another device written by 1.5.0 or older, which names no segment, counts the
+  removed device's records only on a device that archived its segment at the cut before. A device
+  that never held that segment counts none of them.
 - A record id holding a control or bidi character throws `ArgumentError` on write, and a record
   another member wrote with one is refused when it is opened, so no such id reaches the app.
 - A folder entry whose name holds `*`, `?`, `"`, `<`, `>` or `|`, or is `CONIN$` or `CONOUT$`, is
@@ -98,6 +101,8 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - Server: a segment is checked under the key its device held for its seq, so after a rekey a
   route that lacks the device's older segments still takes them, and an old key signs no seq past
   its era. A rekey whose `fromSeq` moves back changes nothing, as on devices.
+- A rekey whose `fromSeq` equals the current key's is refused on devices and on the server, as one
+  below it was, so no key is left an era of no seqs.
 - Devices and the server refuse an ML-DSA public key whose `t1` is all zero. Every message
   verifies under such a key, so a member admitted under one could be signed for by anyone.
 - Proxy: the server that answers unknown host names with 421 applies the public site's connection
