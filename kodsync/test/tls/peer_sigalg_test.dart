@@ -6,30 +6,50 @@ void main() {
   group('the peer signature algorithm', () {
     test('mldsa87 passes', () {
       expect(
-        () => checkPeerSigalg('mldsa87', peerAuthenticated: true),
+        () => checkPeerSigalg(
+          'mldsa87',
+          peerAuthenticated: true,
+          peerRequired: true,
+        ),
         returnsNormally,
       );
     });
 
     test('an unknown algorithm is refused, not read as the profile', () {
       expect(
-        () => checkPeerSigalg(null, peerAuthenticated: true),
+        () =>
+            checkPeerSigalg(null, peerAuthenticated: true, peerRequired: true),
         throwsA(isA<TlsFailure>()),
       );
     });
 
     test('another algorithm is refused', () {
       expect(
-        () =>
-            checkPeerSigalg('ecdsa_secp256r1_sha256', peerAuthenticated: true),
+        () => checkPeerSigalg(
+          'ecdsa_secp256r1_sha256',
+          peerAuthenticated: true,
+          peerRequired: true,
+        ),
         throwsA(isA<TlsFailure>()),
       );
     });
 
     test('a peer that presented no certificate is not checked', () {
       expect(
-        () => checkPeerSigalg(null, peerAuthenticated: false),
+        () => checkPeerSigalg(
+          null,
+          peerAuthenticated: false,
+          peerRequired: false,
+        ),
         returnsNormally,
+      );
+    });
+
+    test('a session that asked for a certificate and got none is refused', () {
+      expect(
+        () =>
+            checkPeerSigalg(null, peerAuthenticated: false, peerRequired: true),
+        throwsA(isA<TlsFailure>()),
       );
     });
   });

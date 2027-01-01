@@ -158,7 +158,7 @@ final class TlsSession implements PeerChannel {
     try {
       await session._handshake(native, timeout);
       session._peerKey = _peerCertificateKey(lib, native.ssl);
-      session._checkNegotiated();
+      session._checkNegotiated(peerRequired: verify != _Verify.none);
       return session;
     } catch (_) {
       await session._abort();
@@ -168,7 +168,7 @@ final class TlsSession implements PeerChannel {
 
   /// The profile is also checked on what was negotiated, so a peer that
   /// answers outside it fails even if OpenSSL accepted the offer.
-  void _checkNegotiated() {
+  void _checkNegotiated({required bool peerRequired}) {
     final ssl = _native.ssl;
     final cipher = _lib.sslCurrentCipher(ssl);
     final group = _lib.sslGroupName(ssl);
@@ -190,7 +190,11 @@ final class TlsSession implements PeerChannel {
           ? out.value.toDartString()
           : null;
     });
-    checkPeerSigalg(sigalg, peerAuthenticated: _peerKey.isNotEmpty);
+    checkPeerSigalg(
+      sigalg,
+      peerAuthenticated: _peerKey.isNotEmpty,
+      peerRequired: peerRequired,
+    );
   }
 
   /// Frees everything without close_notify: the handshake did not finish.
@@ -747,9 +751,20 @@ Future<bool> checkOfferProof(
 /// Refuses a peer that authenticated with anything but mldsa87. A lookup that
 /// fails or names nothing is a refusal too, so an unknown algorithm is never
 /// read as the profile's. A peer that presented no certificate signs nothing
-/// that is checked, so it passes.
-void checkPeerSigalg(String? sigalg, {required bool peerAuthenticated}) {
-  if (!peerAuthenticated) return;
+/// that is checked, so it passes only where no certificate was asked for: a
+/// handshake a resumed or PSK session finished without one must not stand in
+/// for the pinned key.
+void checkPeerSigalg(
+  String? sigalg, {
+  required bool peerAuthenticated,
+  required bool peerRequired,
+}) {
+  if (!peerAuthenticated) {
+    if (peerRequired) {
+      throw TlsIntegrityFailure('the peer presented no certificate');
+    }
+    return;
+  }
   if (sigalg != kProfileSigalg) {
     throw TlsIntegrityFailure(
       'peer signed with ${sigalg ?? 'an unknown algorithm'}, outside the TLS profile',
