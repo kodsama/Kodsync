@@ -90,6 +90,9 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 - A blob chunk name too long for an int is skipped, so a member cannot stop a peer pool's blob
   reads by planting one.
 - `WebDavStore` keeps a refused base URL's query and fragment out of its error text.
+- An error message that repeats a path, device id, host or header another member or a route wrote
+  escapes its control and bidi characters and cuts it at 80 characters, so it cannot forge or hide
+  text in a log or on screen.
 - A recovery file counts only when named for the SHA-512 of its bytes, so other names cannot push a
   recovery listing over its cap. A member keeps the start of a recovery it saw open and writes it
   back if a member deletes it, so the recovery stays in sight.

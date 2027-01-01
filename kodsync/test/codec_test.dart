@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:kodsync/src/codec.dart';
 import 'package:kodsync/src/errors.dart';
+import 'package:kodsync/src/folder_store.dart' show checkFolderPath;
 import 'package:test/test.dart';
 
 Uint8List _hexBytes(String hex) => Uint8List.fromList([
@@ -70,6 +71,30 @@ void main() {
           cap: 100,
         ),
         throwsA(isA<IntegrityException>()),
+      );
+    });
+  });
+
+  group('a value an error message shows', () {
+    test('escapes control and bidi characters', () {
+      expect(shown('a\nb\u202ec'), r'a\u{a}b\u{202e}c');
+    });
+
+    test('is cut at 80 characters', () {
+      expect(shown('x' * 81), '${'x' * 80}...');
+      expect(shown('x' * 80), 'x' * 80);
+    });
+
+    test('keeps a path that forges a log line on one line', () {
+      expect(
+        () => checkFolderPath('a/b\nERROR forged'),
+        throwsA(
+          isA<KodsyncException>().having(
+            (e) => e.message,
+            'message',
+            isNot(contains('\n')),
+          ),
+        ),
       );
     });
   });

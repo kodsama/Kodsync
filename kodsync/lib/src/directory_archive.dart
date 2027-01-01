@@ -86,7 +86,7 @@ class DirectoryFeedArchive implements FeedArchive {
 
   static void _checkDevice(String deviceId) {
     if (!_validDevice(deviceId)) {
-      throw KodsyncException('not a device id: $deviceId');
+      throw KodsyncException('not a device id: ${shown(deviceId)}');
     }
   }
 

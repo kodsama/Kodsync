@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
 
+import '../codec.dart';
 import '../errors.dart';
 import '../peer_session.dart';
 import '../peer_socket_io.dart';
@@ -238,7 +239,7 @@ final class ProfileHttpClient extends http.BaseClient {
     if (length == null) return null;
     final n = int.tryParse(length);
     if (n == null || n < 0 || n > maxBodyBytes) {
-      throw PeerException('response length "$length" is not allowed');
+      throw PeerException('response length "${shown(length)}" is not allowed');
     }
     return n;
   }

@@ -2717,7 +2717,7 @@ extension _FolderPools on Kodsync {
     }
     _requireMember(view.chain);
     if (!view.chain.isActive(deviceId)) {
-      throw KodsyncException('device $deviceId is not in the pool');
+      throw KodsyncException('device ${shown(deviceId)} is not in the pool');
     }
     // The removal rotates, and the rotation wraps for a live kit. Refused here,
     // before the remove entry lands, so a removal never stays half done.
@@ -2865,7 +2865,7 @@ extension _FolderPools on Kodsync {
     Future<bool> Function() ours,
   ) async {
     if (await store.writeOnce(path, bytes) || await ours()) return;
-    throw KodsyncException('the folder already holds $path');
+    throw KodsyncException('the folder already holds ${shown(path)}');
   }
 
   /// Whether this device may make the rotation the chain is due for: the chain

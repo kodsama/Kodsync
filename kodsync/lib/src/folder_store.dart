@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import 'codec.dart';
 import 'errors.dart';
 import 'feed.dart' show kFeedMaxBytes;
 import 'members.dart' show isValidDeviceId;
@@ -109,10 +110,10 @@ bool _isPortableSegment(String part) =>
 /// Throws [KodsyncException] for a path that could leave the folder or name
 /// nothing: an empty path, or a segment [_isPortableSegment] refuses.
 void checkFolderPath(String path) {
-  if (path.isEmpty) throw KodsyncException('not a folder path: $path');
+  if (path.isEmpty) throw KodsyncException('not a folder path: ${shown(path)}');
   for (final part in path.split('/')) {
     if (!_isPortableSegment(part)) {
-      throw KodsyncException('not a folder path: $path');
+      throw KodsyncException('not a folder path: ${shown(path)}');
     }
   }
 }
@@ -265,7 +266,9 @@ Future<List<String>> filesUnder(
   Future<void> walk(String dir, int depth) async {
     for (final name in await listReadable(store, dir) ?? const <String>[]) {
       if (++listed > maxPaths) {
-        throw FolderLimitException('$dir holds more than $maxPaths paths');
+        throw FolderLimitException(
+          '${shown(dir)} holds more than $maxPaths paths',
+        );
       }
       final path = '$dir/$name';
       final children = await listReadable(store, path);

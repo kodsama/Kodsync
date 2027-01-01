@@ -92,7 +92,7 @@ final RegExp _unsafeText = RegExp(
 /// another path, and the bearer token would go with the request.
 String _segment(String name) {
   if (name.isEmpty || name == '.' || name == '..') {
-    throw KodsyncException('not a path segment: $name');
+    throw KodsyncException('not a path segment: ${shown(name)}');
   }
   return Uri.encodeComponent(name);
 }

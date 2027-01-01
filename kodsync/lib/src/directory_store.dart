@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
+import 'codec.dart';
 import 'crypto.dart';
 import 'errors.dart';
 import 'folder_store.dart';
@@ -48,7 +49,9 @@ class DirectoryStore implements FolderStore {
     final names = <String>[];
     await for (final e in d.list(followLinks: false)) {
       if (names.length >= maxEntries) {
-        throw FolderLimitException('$dir lists more than $maxEntries names');
+        throw FolderLimitException(
+          '${shown(dir)} lists more than $maxEntries names',
+        );
       }
       names.add(e.uri.pathSegments.where((s) => s.isNotEmpty).last);
     }
@@ -174,7 +177,7 @@ Future<String> locateInFolder(
     if (i == parts.length - 1 && allowFinalLink) break;
     final type = await FileSystemEntity.type(current, followLinks: false);
     if (type == FileSystemEntityType.link) {
-      throw KodsyncException('a link in the folder is refused: $path');
+      throw KodsyncException('a link in the folder is refused: ${shown(path)}');
     }
   }
   return current;
@@ -193,7 +196,7 @@ void makeOwnerOnly(
   // of whatever it names outside the folder.
   if (FileSystemEntity.typeSync(path, followLinks: false) ==
       FileSystemEntityType.link) {
-    throw KodsyncException('a link in the folder is refused: $path');
+    throw KodsyncException('a link in the folder is refused: ${shown(path)}');
   }
   if (Platform.isWindows) return;
   chmod(path, 0x180);

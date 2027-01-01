@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import 'codec.dart';
 import 'errors.dart';
 import 'folder_store.dart';
 import 'tls/https_client.dart';
@@ -143,7 +144,7 @@ class WebDavStore implements FolderStore {
       names.add(name);
       if (names.length > kMaxListingEntries) {
         throw FolderLimitException(
-          '$dir lists more than $kMaxListingEntries names',
+          '${shown(dir)} lists more than $kMaxListingEntries names',
         );
       }
     }
@@ -280,7 +281,9 @@ class WebDavStore implements FolderStore {
         ? null
         : _httpDateMs(_unescapeXml(match.group(1)!));
     if (ms == null) {
-      throw KodsyncException('the server gave no getlastmodified for $path');
+      throw KodsyncException(
+        'the server gave no getlastmodified for ${shown(path)}',
+      );
     }
     return ms;
   }

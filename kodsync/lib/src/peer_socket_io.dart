@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
 
+import 'codec.dart';
 import 'errors.dart';
 import 'peer_session.dart';
 
@@ -322,12 +323,12 @@ Future<List<InternetAddress>> _dialable(
         ? [literal]
         : await (lookup ?? InternetAddress.lookup)(host).timeout(timeout);
   } on SocketException {
-    throw PeerUnreachableException('no address for $host');
+    throw PeerUnreachableException('no address for ${shown(host)}');
   } on TimeoutException {
-    throw PeerUnreachableException('no address for $host');
+    throw PeerUnreachableException('no address for ${shown(host)}');
   }
   if (found.isEmpty || !found.every((a) => _routesToPeer(_judged(a)))) {
-    throw PeerException('not a peer address: $host');
+    throw PeerException('not a peer address: ${shown(host)}');
   }
   if (!allowLoopback && found.any((a) => _judged(a).isLoopback)) {
     throw PeerException(

@@ -75,11 +75,13 @@ class ServerStore implements FolderStore {
       // The server's cap on one listing refuses that feed alone, as a
       // listing over this store's own cap does, not the whole route.
       if (e.code != 'listing_too_large') rethrow;
-      throw FolderLimitException('$dir lists more than the server returns');
+      throw FolderLimitException(
+        '${shown(dir)} lists more than the server returns',
+      );
     }
     if (names.length > kMaxListingEntries) {
       throw FolderLimitException(
-        '$dir lists more than $kMaxListingEntries names',
+        '${shown(dir)} lists more than $kMaxListingEntries names',
       );
     }
     return names.where(isSafeEntryName).toList();

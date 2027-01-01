@@ -149,3 +149,24 @@ Uint8List inflateRaw(List<int> bytes, {required int cap}) {
   }
   return out._out.takeBytes();
 }
+
+/// A control or bidi character: it could break a log line, or reorder what a
+/// person reads.
+final RegExp unshownCharacter = RegExp(
+  r'[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029'
+  r'\u202a-\u202e\u2066-\u2069]',
+);
+
+/// [value] as an error message shows it: each [unshownCharacter] escaped, and
+/// cut at 80 characters. Names, paths and hosts another member or a route
+/// wrote go through it, so they cannot forge or hide text in a message.
+String shown(String value) {
+  final runes = value.runes;
+  final cut = runes.length > 80
+      ? '${String.fromCharCodes(runes.take(80))}...'
+      : value;
+  return cut.replaceAllMapped(
+    unshownCharacter,
+    (m) => '\\u{${m[0]!.codeUnitAt(0).toRadixString(16)}}',
+  );
+}
