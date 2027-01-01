@@ -115,13 +115,13 @@ case "$target" in
     esac
     lib="$out/libkodsync_openssl.so"
     "$(ndk_bin)/clang" --target="$triple$android_api" -shared \
-      -Wl,-soname,libkodsync_openssl.so -Wl,-z,max-page-size=16384 \
+      -Wl,-soname,libkodsync_openssl.so -Wl,-z,max-page-size=16384 -Wl,-Bsymbolic -Wl,-z,now \
       -Wl,--whole-archive "$src/libssl.a" "$src/libcrypto.a" -Wl,--no-whole-archive \
       ${ldflags[@]+"${ldflags[@]}"} -o "$lib"
     ;;
   linux-*)
     lib="$out/libkodsync_openssl.so"
-    "${CC:-cc}" -shared -Wl,-soname,libkodsync_openssl.so \
+    "${CC:-cc}" -shared -Wl,-soname,libkodsync_openssl.so -Wl,-Bsymbolic -Wl,-z,now \
       -Wl,--whole-archive "$src/libssl.a" "$src/libcrypto.a" -Wl,--no-whole-archive \
       -lpthread -ldl ${ldflags[@]+"${ldflags[@]}"} -o "$lib"
     ;;
@@ -132,5 +132,11 @@ case "$target" in
       -Wl,--export-all-symbols -lws2_32 -lgdi32 -lcrypt32 -luser32 -ladvapi32 -lbcrypt \
       ${ldflags[@]+"${ldflags[@]}"} -o "$lib"
     ;;
+esac
+# -Bsymbolic above also keeps a libcrypto the process already loaded from taking
+# these calls over; plt_check.sh says why a PLT call to itself crashes.
+case "$target" in
+  android-*) "$(dirname "$0")/plt_check.sh" "$lib" "$(ndk_bin)/llvm-readelf" ;;
+  linux-*) "$(dirname "$0")/plt_check.sh" "$lib" ;;
 esac
 echo "$lib"

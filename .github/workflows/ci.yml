@@ -379,6 +379,7 @@ jobs:
           persist-credentials: false
       - run: shellcheck tool/*.sh tool/openssl/*.sh server/tool/*.sh
       - run: bash tool/openssl/cache_test.sh
+      - run: bash tool/openssl/plt_check_test.sh
       - run: docker compose -f server/docker-compose.yml config --quiet
       - uses: ./.github/actions/openssl
       - name: Dummy ML-DSA-87 certificate

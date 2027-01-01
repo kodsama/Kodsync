@@ -4,6 +4,16 @@ Changes to the Dart package (`kodsync/`) and the server (`server/`). The format 
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Dispatching the release workflow on
 `main` with a `v*` tag publishes the server image, its SBOM and checksums, signed with ML-DSA-87.
 
+## Unreleased
+
+### Fixed
+
+- The bundled OpenSSL for Linux crashed on the first ML-DSA key load on a processor with
+  AVX-512: the library called its own Keccak assembly through a lazily bound PLT slot, whose
+  resolver overwrote a register the assembly reads. Linux and Android builds now bind those
+  calls at link time (`-Bsymbolic`, `-z now`), and the build fails if a library still calls
+  its own functions through the PLT.
+
 ## 1.6.0 - 2027-01-01
 
 Fixes from a third security audit of the package and the server. Devices of a pool must update
