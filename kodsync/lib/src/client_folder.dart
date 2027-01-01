@@ -616,7 +616,7 @@ extension _FolderPools on Kodsync {
       listingRefusals: [...listed.refusals, ...loose.refusals],
       signatures: _signatures,
       loose: loose.entries,
-      genesis: stored?.chain.hashes.firstOrNull,
+      genesis: stored?.chain.hashes.firstOrNull ?? _joinGenesis,
       knownMembers: stored?.chain.devices.keys ?? const [],
       knownChain: stored?.chain.hashes ?? const [],
       acks: stored?.chain.acks ?? const {},
@@ -1377,11 +1377,12 @@ extension _FolderPools on Kodsync {
     Welcome w,
     Uint8List invitedBySignPub,
   ) async {
-    var view = await _readFolderView(folder, w.poolId);
+    _joinGenesis = null;
+    var view = await _readJoinView(folder, w);
     final deadline = _clock().add(kInviteWindow);
     while (!_admissionVisible(view, w) && _clock().isBefore(deadline)) {
       await _sleep(_pollEvery);
-      view = await _readFolderView(folder, w.poolId);
+      view = await _readJoinView(folder, w);
     }
     final head = view.chain.head;
     if (head == null || head.seq < w.chainSeq) {
@@ -2559,6 +2560,24 @@ extension _FolderPools on Kodsync {
       if (a[i] != b[i]) return false;
     }
     return true;
+  }
+
+  /// The folder as the join reads it. While no genesis is pinned and the read
+  /// finds several, each is tried in turn, and the one whose chain holds the
+  /// welcome's entry is pinned: only the member's own chain holds that entry.
+  Future<FeedView> _readJoinView(FolderMode folder, Welcome w) async {
+    final view = await _readFolderView(folder, w.poolId);
+    if (_joinGenesis != null || view.chain.head != null) return view;
+    for (final fork in view.chain.forks) {
+      if (fork.seq != 0) continue;
+      for (final raw in fork.entries) {
+        _joinGenesis = await sha512(raw);
+        final pinned = await _readFolderView(folder, w.poolId);
+        if (await _holdsWelcomeEntry(pinned.chain, w)) return pinned;
+      }
+    }
+    _joinGenesis = null;
+    return view;
   }
 
   /// Whether the welcome's entry is in [chain]. An add that commuted with

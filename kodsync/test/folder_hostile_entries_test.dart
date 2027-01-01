@@ -9,9 +9,10 @@ import 'package:kodsync/src/crypto.dart';
 import 'package:kodsync/src/feed.dart';
 import 'package:kodsync/src/feed_writer.dart';
 import 'package:kodsync/src/folder_store.dart';
-import 'package:kodsync/testing.dart' show MemorySecretStore;
+import 'package:kodsync/testing.dart' show MemoryAdapter, MemorySecretStore;
 import 'package:test/test.dart';
 
+import 'support/admit.dart';
 import 'support/folder_group.dart';
 import 'support/memory_feed_archive.dart';
 
@@ -42,6 +43,47 @@ class _HostileFolder extends MemoryFolderStore {
 }
 
 /// The members write first, then the owner reads what they wrote.
+/// Writes a genesis of a stranger's own into [store], as anyone with write
+/// access to the folder can.
+Future<void> _plantGenesis(MemoryFolderStore store, String poolId) async {
+  const rogueId = 'RogueAAAAAAAAAAAAAAAAA';
+  final rogue = SignKey.fromSeed(Uint8List(32)..[0] = 9);
+  final genesis = await buildChainEntry(
+    app: folderTestApp,
+    poolId: poolId,
+    seq: 0,
+    prev: ChainHead.zeroHash,
+    kind: ChainKind.genesis,
+    actor: rogueId,
+    payload: ChainPayload.genesis(
+      kitPackage: Uint8List(366),
+      kitWrapCommit: Uint8List(64),
+      deviceId: rogueId,
+      signPub: rogue.publicKey,
+      boxPub: KemKey.fromSeed(Uint8List(64)..[0] = 9).publicKey,
+      kitSignPub: rogue.publicKey,
+      kitId: Uint8List(32),
+      kitBoxPub: KemKey.fromSeed(Uint8List(64)..[0] = 8).publicKey,
+    ),
+    signer: rogue,
+    random: Random(1),
+  );
+  // Written as a device would, then copied in: anyone with write access to
+  // the folder can do as much.
+  final staging = MemoryFolderStore();
+  await FeedWriter(
+    app: folderTestApp,
+    poolId: poolId,
+    deviceId: rogueId,
+    archive: MemoryFeedArchive(),
+    folder: staging,
+    signer: rogue,
+    random: Random(2),
+    marker: PublishMarker(MemorySecretStore(), 'publish'),
+  ).append([FeedEntry(FeedKind.chain, genesis)]);
+  store.files.addAll(staging.files);
+}
+
 Future<void> _round(FolderGroup g) async {
   for (var i = g.devices.length - 1; i >= 0; i--) {
     await g.devices[i].sync(g.adapters[i]);
@@ -173,42 +215,7 @@ void main() {
       final g = await folderGroup(2, folder: store);
       await _round(g);
       final poolId = normalizePoolId(g.poolId)!;
-      const rogueId = 'RogueAAAAAAAAAAAAAAAAA';
-      final rogue = SignKey.fromSeed(Uint8List(32)..[0] = 9);
-      final genesis = await buildChainEntry(
-        app: folderTestApp,
-        poolId: poolId,
-        seq: 0,
-        prev: ChainHead.zeroHash,
-        kind: ChainKind.genesis,
-        actor: rogueId,
-        payload: ChainPayload.genesis(
-          kitPackage: Uint8List(366),
-          kitWrapCommit: Uint8List(64),
-          deviceId: rogueId,
-          signPub: rogue.publicKey,
-          boxPub: KemKey.fromSeed(Uint8List(64)..[0] = 9).publicKey,
-          kitSignPub: rogue.publicKey,
-          kitId: Uint8List(32),
-          kitBoxPub: KemKey.fromSeed(Uint8List(64)..[0] = 8).publicKey,
-        ),
-        signer: rogue,
-        random: Random(1),
-      );
-      // Written as a device would, then copied in: anyone with write access to
-      // the folder can do as much.
-      final staging = MemoryFolderStore();
-      await FeedWriter(
-        app: folderTestApp,
-        poolId: poolId,
-        deviceId: rogueId,
-        archive: MemoryFeedArchive(),
-        folder: staging,
-        signer: rogue,
-        random: Random(2),
-        marker: PublishMarker(MemorySecretStore(), 'publish'),
-      ).append([FeedEntry(FeedKind.chain, genesis)]);
-      store.files.addAll(staging.files);
+      await _plantGenesis(store, poolId);
 
       g.adapters[1].put('notes', 'm1', 'after the plant', modifiedMs: 1);
       await _round(g);
@@ -216,4 +223,31 @@ void main() {
       expect((await g.owner.status()).members, hasLength(2));
     },
   );
+
+  test('a device joins past a second genesis planted in the folder', () async {
+    final store = _HostileFolder();
+    final g = await folderGroup(1, folder: store);
+    await _plantGenesis(store, normalizePoolId(g.poolId)!);
+    final joiner = folderDevice(
+      'member1',
+      2,
+      secrets: MemorySecretStore(),
+      folder: store,
+      peerHosts: const [],
+    );
+    await joiner.open();
+    final adapter = MemoryAdapter();
+    final offer = await joiner.openOffer(adapter: adapter);
+    final approval = await g.owner.approveOffer(
+      await g.owner.readOffer(offer.qrText),
+    );
+    final (incoming, _) = await admitOffer(g.owner, approval, joiner, offer);
+    await joiner.acceptWelcome(
+      incoming!,
+      digits: incoming.digits,
+      adapter: adapter,
+    );
+    expect((await joiner.status()).members, hasLength(2));
+    // A join that stalls waits out the invite window instead.
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

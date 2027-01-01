@@ -655,7 +655,8 @@ these limits:
 What a hostile writer of a route can no longer do, since 1.4.0:
 
 - **Plant a genesis.** A device pins the genesis entry it verified. Another genesis entry in a folder
-  is ignored, so it cannot empty the chain a device reads.
+  is ignored, so it cannot empty the chain a device reads. A joining device that pins none yet tries
+  each genesis it finds and pins the one whose chain holds the entry its welcome names.
 - **Drop routes.** A route a device holds goes only when that route's own record is deleted. A live
   record adds a route, and a delete of every route is ignored. A server route in a record or a
   welcome must be `https` with no path, or it is not read.

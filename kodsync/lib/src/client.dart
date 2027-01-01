@@ -372,6 +372,11 @@ class Kodsync {
   /// between the server's switch and ours leaves them here; the next sign-in
   /// that the old keys fail settles which ones the server holds.
   _DeviceKeys? _pendingKeys;
+
+  /// The genesis a folder join follows before the pool is stored: the one
+  /// whose chain holds the entry the welcome names. Another genesis planted in
+  /// the folder would otherwise leave two with no winner, and the join stalls.
+  Uint8List? _joinGenesis;
   _Pool? _pool;
   Map<String, MemberRecord> _members = {};
 

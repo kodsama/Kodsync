@@ -117,7 +117,8 @@ A reader builds the chain from the entries it can verify, whichever segment carr
      - Two entries of one signer: the smaller SHA-512 wins.
 
   Every fork after genesis has a winner. Only a fork among the genesis entries of a read that pins no
-  genesis has none, and it reads as an empty view.
+  genesis has none, and it reads as an empty view. A folder join pins the genesis whose chain holds
+  the entry its welcome names, so a genesis planted in the folder cannot stall it.
 
   The hash decides only between entries of one signer, and that signer can grind it by retrying.
   So the hash only picks which of one member's own entries stands. It never ranks one member over
