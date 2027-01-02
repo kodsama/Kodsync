@@ -191,7 +191,7 @@ them. Folders and peers set no limit beyond the record and blob sizes.
        git:
          url: https://github.com/kodsama/Kodsync.git
          path: kodsync
-         ref: v1.6.0
+         ref: v1.6.1
    ```
 
    OpenSSL comes with it: a build hook bundles a prebuilt OpenSSL 4.1.1 for the target, checked
