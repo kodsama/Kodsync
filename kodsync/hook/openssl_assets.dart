@@ -5,7 +5,7 @@
 // summary. A target missing here gets no bundled OpenSSL.
 
 /// The GitHub release of this repository that holds the files.
-const String kOpenSslRelease = 'openssl-4.1.1-1';
+const String kOpenSslRelease = 'openssl-4.1.1-2';
 
 /// Target, as `tool/openssl/build.sh` names it, to the SHA-256 of its file.
 const Map<String, String> kOpenSslAssets = {

@@ -172,10 +172,6 @@ package's build hook bundles, one library per target, from OpenSSL's release tar
 attestation, which names the workflow run that built it. The hook refuses a bundled file whose
 SHA-256 is not the one in that file on `main`.
 
-The release pinned now, `openssl-4.1.1-1`, was published before the workflow attested its files, so
-it has none: its files are checked by their SHA-256 pins alone. The next OpenSSL release carries
-the attestations.
-
 The workflow builds each file once, so the attestation shows where a file came from. It does not
 show that a rebuild gives the same bytes. To check a file:
 
